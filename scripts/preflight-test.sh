@@ -128,43 +128,18 @@ check "no bare 'rustup target list' probe outside toolchain-lib.sh" 0 "$st"
 grep -q 'rustup target list' "$SCRIPT_DIR/toolchain-lib.sh"
 check "guarded probe lives once in toolchain-lib.sh" 0 $?
 
-# --- Mock-PlistBuddy fixture (Info.plist init regression) ----------
-# Real failure on M1: `: > "$PLIST"` zero-length init ->
-# PlistBuddy "Cannot parse a NULL or zero-length data". The mock
-# reproduces that refusal; the helper must init a valid minimal
-# plist so all Adds succeed. Control case proves the mock bites.
-cat > "$MOCKBIN/PlistBuddy" <<'EOF'
-#!/bin/sh
-for last; do :; done
-if [ -f "$last" ] && [ ! -s "$last" ]; then
-    echo "Cannot parse a NULL or zero-length data / Error Reading File: $last" >&2
-    exit 1
-fi
-printf '%s\n' "$2" >> "$last"
-EOF
-chmod +x "$MOCKBIN/PlistBuddy"
-
-# shellcheck source=app-plist.sh
-. "$SCRIPT_DIR/app-plist.sh"
-PLISTBUDDY_BIN="$MOCKBIN/PlistBuddy" write_travelworkbench_plist "$TMP/Info.plist"
-check "plist helper succeeds against mock PlistBuddy" 0 $?
-for key in CFBundleName CFBundleDisplayName CFBundleIdentifier CFBundleExecutable \
-           CFBundlePackageType CFBundleShortVersionString LSMinimumSystemVersion \
-           NSHighResolutionCapable; do
-    grep -q ":$key " "$TMP/Info.plist"
-    check "plist contains $key" 0 $?
-done
-grep -q '<plist version="1.0">' "$TMP/Info.plist"
-check "plist initialized as valid minimal document" 0 $?
-
-: > "$TMP/Empty.plist"
-"$MOCKBIN/PlistBuddy" -c "Add :CFBundleName string TravelWorkbench" "$TMP/Empty.plist" 2>/dev/null
-check "control: mock PlistBuddy rejects zero-length plist (old bug)" 1 $?
-
+# --- Info.plist init regression (static) ---------------------------
+# Real failure on M1 at 277db4b: `: > "$PLIST"` zero-length init ->
+# PlistBuddy "Cannot parse a NULL or zero-length data". Probed on
+# the actual Mac: PlistBuddy Add on a NONEXISTENT path succeeds and
+# creates a valid plist (plutil -lint PASS), and package recreates
+# the .app dir from scratch, so the fix is simply: no empty init,
+# Add directly. Real-PlistBuddy behavior is Mac-verified; these
+# static checks only keep the empty init from creeping back.
 if grep -Fq ': > "$PLIST"' "$REPO_ROOT/scripts/package-macos.sh"; then st=1; else st=0; fi
 check "package script has no zero-length plist init" 0 "$st"
-grep -q 'write_travelworkbench_plist "$PLIST"' "$REPO_ROOT/scripts/package-macos.sh"
-check "package script uses the plist helper" 0 $?
+adds="$(grep -c '/usr/libexec/PlistBuddy -c "Add :' "$REPO_ROOT/scripts/package-macos.sh")"
+[ "$adds" = "8" ]; check "package script Adds all 8 plist keys via PlistBuddy" 0 $?
 
 if [ "$fails" = 0 ]; then
     echo "all toolchain fixture checks passed"
