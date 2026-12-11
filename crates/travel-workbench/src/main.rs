@@ -52,6 +52,10 @@ pub struct State {
     /// a failed or partial connect never blanks prior usable UI.
     staged: Option<openui_rune::Controller>,
     net_incomplete: bool,
+    /// True when the currently displayed document is still the prior
+    /// one (a staged connect failed before adoption); false once a
+    /// new (possibly partial) document has been adopted.
+    net_prior_retained: bool,
     endpoint: TextEdit,
 }
 
@@ -73,6 +77,7 @@ impl Default for State {
             net_done: false,
             staged: None,
             net_incomplete: false,
+            net_prior_retained: false,
             endpoint: TextEdit::new("http://127.0.0.1:18765/sse"),
         }
     }
@@ -135,6 +140,7 @@ fn restart(state: &mut State) {
     state.net_done = false;
     state.staged = None;
     state.net_incomplete = false;
+    state.net_prior_retained = false;
     // Host policy (image allowlists/opt-ins) survives document
     // restarts: it is host configuration, not document state.
     let policy = state.ui.controller.policy().clone();
@@ -195,6 +201,7 @@ fn connect(state: &mut State) {
     state.net_error = None;
     state.net_done = false;
     state.net_incomplete = false;
+    state.net_prior_retained = true;
 }
 
 fn stop_network(state: &mut State) {
@@ -207,13 +214,67 @@ fn stop_network(state: &mut State) {
     state.net_done = false;
 }
 
+/// Transfer canonical user values from the old controller into its
+/// replacement, for every field the user has edited and whose
+/// identity (binding, or form+name+component) still exists in the new
+/// document. Values move as typed `Value`s (select strings, switch
+/// lists, slider numbers, date maps, table rows), never as stringified
+/// drafts, and nothing emits host actions. Pristine fields are left
+/// to follow the new document. Must run BEFORE sync/queries so
+/// dependent UI and submissions agree with the visible drafts.
+fn transplant_user_values(
+    old: &openui_rune::Controller,
+    new: &mut openui_rune::Controller,
+    edited: &std::collections::HashSet<String>,
+) {
+    let new_instances = new.field_instances();
+    let mut done_binds = std::collections::HashSet::new();
+    for inst in old.field_instances() {
+        if !edited.contains(&inst.draft_key) {
+            continue;
+        }
+        if let Some(bind) = &inst.bind {
+            if done_binds.insert(bind.clone())
+                && new_instances
+                    .iter()
+                    .any(|n| n.bind.as_deref() == Some(bind.as_str()))
+            {
+                new.write(bind, old.state_value(bind));
+            }
+        } else if new_instances.iter().any(|n| {
+            n.form == inst.form
+                && n.name == inst.name
+                && n.component == inst.component
+                && n.bind.is_none()
+        }) {
+            new.set_field(
+                inst.form.as_deref(),
+                &inst.component,
+                &inst.name,
+                old.field_value(inst.form.as_deref(), &inst.name),
+            );
+        }
+    }
+}
+
+/// Whether a controller may replace the visible document: it has a
+/// usable tree, or it finished cleanly with an intentional empty
+/// (null/rootless) document. Incomplete/malformed no-root parses are
+/// never acceptable adoption targets.
+fn adoption_acceptable(c: &openui_rune::Controller, finished: bool) -> bool {
+    c.tree().is_some() || (finished && c.finished() && !c.parse_incomplete())
+}
+
 /// Swap the staged controller into view if it has produced a usable
 /// tree. Returns true when adoption happened.
 fn adopt_staged(state: &mut State) -> bool {
     let ready = state.staged.as_ref().is_some_and(|c| c.tree().is_some());
     if ready {
-        state.ui.controller = state.staged.take().expect("staged present");
+        let mut staged = state.staged.take().expect("staged present");
+        transplant_user_values(&state.ui.controller, &mut staged, &state.ui.edited_fields);
+        state.ui.controller = staged;
         state.net_incomplete = false;
+        state.net_prior_retained = false;
         true
     } else {
         false
@@ -267,11 +328,14 @@ fn feed_edit(state: &mut State, patch: &str) {
 fn finish_document(state: &mut State) {
     if let Some(mut staged) = state.staged.take() {
         staged.push_chunk("", true);
-        if staged.tree().is_some() {
+        if adoption_acceptable(&staged, true) {
             state.net_incomplete = staged.parse_incomplete();
+            transplant_user_values(&state.ui.controller, &mut staged, &state.ui.edited_fields);
             state.ui.controller = staged;
+            state.net_prior_retained = false;
         } else {
             state.net_incomplete = true;
+            state.net_prior_retained = true;
             state.net_error = Some(
                 "stream ended before a usable document arrived — previous UI retained".to_string(),
             );
@@ -317,16 +381,37 @@ fn pump_network(state: &mut State) -> bool {
             }
             TransportEvent::Final(t) => {
                 // A final document supersedes everything staged or
-                // buffered: adopt atomically, fully finished.
+                // buffered — subject to the same adoption policy as
+                // staged streams: usable tree, or clean intentional
+                // empty. A malformed/incomplete final never replaces
+                // the visible document; the prior UI is retained and
+                // the rejection is reported. Accepted finals adopt
+                // atomically, fully finished, with user values
+                // transplanted before sync/queries.
                 text_buf.clear();
                 let mut fresh = openui_rune::Controller::new();
                 *fresh.policy_mut() = state.ui.controller.policy().clone();
                 fresh.set_source(&t, true);
-                state.ui.controller = fresh;
                 state.staged = None;
-                state.ui.sync_edits();
-                resolve(state);
-                state.net_incomplete = state.ui.controller.parse_incomplete();
+                if adoption_acceptable(&fresh, true) {
+                    transplant_user_values(
+                        &state.ui.controller,
+                        &mut fresh,
+                        &state.ui.edited_fields,
+                    );
+                    state.net_incomplete = fresh.parse_incomplete();
+                    state.ui.controller = fresh;
+                    state.net_prior_retained = false;
+                    state.ui.sync_edits();
+                    resolve(state);
+                } else {
+                    state.net_incomplete = true;
+                    state.net_prior_retained = true;
+                    state.net_error = Some(
+                        "final document was malformed or incomplete — previous UI retained"
+                            .to_string(),
+                    );
+                }
                 state.net_done = true;
                 terminal = true;
                 changed = true;
@@ -348,6 +433,7 @@ fn pump_network(state: &mut State) -> bool {
                 // An adopted partial doc stays visible and usable;
                 // the error line reports the truncation honestly.
                 let discarded = state.staged.take().is_some();
+                state.net_prior_retained = discarded;
                 if !discarded && !state.ui.controller.finished() {
                     state.net_incomplete = true;
                 }
@@ -377,7 +463,7 @@ fn poll(state: &mut State, t: f64, _tx: &mut Tx) -> bool {
     match state.phase {
         Phase::Streaming => {
             if t < state.next_at {
-                return false;
+                return assets_changed;
             }
             state.next_at = t + 0.05;
             let end = next_boundary(state.sent);
@@ -404,9 +490,15 @@ fn poll(state: &mut State, t: f64, _tx: &mut Tx) -> bool {
 fn status_line(state: &State) -> String {
     if state.mode == Mode::Network {
         if let Some(err) = &state.net_error {
-            return format!(
-                "⚠ Network stream failed: {err} — previous UI retained · press Connect to retry"
-            );
+            return if state.net_prior_retained {
+                format!(
+                    "⚠ Network stream failed: {err} — previous UI retained · press Connect to retry"
+                )
+            } else {
+                format!(
+                    "⚠ Network stream failed: {err} — current (partial) document retained · press Connect to retry"
+                )
+            };
         }
         if state.transport.is_some() {
             return format!(
@@ -1520,6 +1612,214 @@ mod tests {
             assert!(
                 rt.state.ui.controller.source().contains("modalCloseBtn"),
                 "SSE last source retained"
+            );
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// Groves adoption repro (unit level): a dirty draft must stay
+    /// canonical-equal after staged adoption — editor, controller
+    /// field value, and $binding all agree; pristine fields follow
+    /// the replacement document.
+    #[test]
+    fn adoption_transplants_canonical_typed_values() {
+        let mut s = State {
+            ui: OpenUiState::new(),
+            phase: Phase::Held,
+            sent: 0,
+            next_at: 0.0,
+            edit_at: 0.0,
+            last_event: String::new(),
+            ..Default::default()
+        };
+        push_up_to(&mut s, program::PROGRAM.len());
+        let inst =
+            s.ui.controller
+                .field_instances()
+                .into_iter()
+                .find(|i| i.name == "name")
+                .expect("name field");
+        let email_before =
+            s.ui.controller
+                .field_instances()
+                .into_iter()
+                .find(|i| i.name == "email")
+                .expect("email field");
+        let email_text_before = s.ui.controller.field_text_for(&email_before);
+        s.ui.edits
+            .get_mut(&inst.draft_key)
+            .expect("name draft")
+            .replace_text("USER_CANARY");
+        s.ui.on_field_typed(
+            inst.form.as_deref(),
+            &inst.component,
+            &inst.name,
+            &inst.draft_key,
+            inst.bind.as_deref(),
+        );
+        assert_eq!(s.ui.controller.field_text_for(&inst), "USER_CANARY");
+        // Staged adoption of the identical program text.
+        s.staged = Some(openui_rune::Controller::new());
+        feed_text(&mut s, program::PROGRAM);
+        assert!(s.staged.is_none(), "staged doc adopted");
+        finish_document(&mut s);
+        assert!(s.ui.controller.finished());
+        assert_eq!(
+            s.ui.edits[&inst.draft_key].text, "USER_CANARY",
+            "visible draft retained"
+        );
+        let adopted =
+            s.ui.controller
+                .field_instances()
+                .into_iter()
+                .find(|i| i.name == "name")
+                .expect("name field after adoption");
+        assert_eq!(
+            s.ui.controller.field_text_for(&adopted),
+            "USER_CANARY",
+            "canonical field value agrees with visible draft"
+        );
+        assert_eq!(
+            s.ui.controller.state_value("$name"),
+            openui_lang::Value::Str("USER_CANARY".into()),
+            "$binding agrees after adoption"
+        );
+        assert_eq!(
+            s.ui.controller.field_value(Some("prefs"), "name"),
+            openui_lang::Value::Str("USER_CANARY".into()),
+            "submission slot agrees"
+        );
+        let email_after =
+            s.ui.controller
+                .field_instances()
+                .into_iter()
+                .find(|i| i.name == "email")
+                .expect("email after adoption");
+        assert_eq!(
+            s.ui.controller.field_text_for(&email_after),
+            email_text_before,
+            "pristine field follows the replacement document"
+        );
+    }
+
+    /// Intentional finished null/rootless documents adopt cleanly
+    /// (prior UI cleared, no error); incomplete staged chunks do not.
+    #[test]
+    fn finished_intentional_null_adopts_and_clears() {
+        let mut s = State {
+            ui: OpenUiState::new(),
+            phase: Phase::Held,
+            sent: 0,
+            next_at: 0.0,
+            edit_at: 0.0,
+            last_event: String::new(),
+            ..Default::default()
+        };
+        push_up_to(&mut s, program::PROGRAM.len());
+        assert!(s.ui.controller.tree().is_some());
+        s.staged = Some(openui_rune::Controller::new());
+        feed_text(&mut s, "root = null\n");
+        finish_document(&mut s);
+        assert!(
+            s.ui.controller.tree().is_none(),
+            "intentional finished null must clear prior document"
+        );
+        assert!(s.ui.controller.finished());
+        assert!(s.net_error.is_none(), "no error: {:?}", s.net_error);
+        assert!(!s.net_incomplete);
+        assert!(!s.net_prior_retained);
+    }
+
+    /// Runtime-level: typing survives a final-only SSE adoption with
+    /// canonical agreement and a real submission; a final null then
+    /// clears the document without error.
+    #[test]
+    fn headless_network_final_adoption_and_null() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = State {
+                ui: OpenUiState::new(),
+                phase: Phase::Held,
+                sent: 0,
+                next_at: 0.0,
+                edit_at: 0.0,
+                last_event: String::new(),
+                ..Default::default()
+            };
+            push_up_to(&mut s, program::PROGRAM.len());
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.frame(0.0);
+            let name_key = draft_of(&rt, "name");
+            tap_scrolled(&mut rt, "Input@nameInput");
+            type_text(&mut rt, "Z");
+            let email_key = draft_of(&rt, "email");
+            tap_scrolled(&mut rt, "Input@emailInput");
+            type_text(&mut rt, "a@b.co");
+            tap_scrolled(&mut rt, "Input@nameInput");
+            assert_eq!(rt.state.ui.edits[&name_key].text, "AlexZ");
+            assert_eq!(rt.state.ui.edits[&email_key].text, "a@b.co");
+            // Named-final adoption over real transport.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/final"));
+                connect(st);
+            });
+            assert!(
+                pump_until(
+                    &mut rt,
+                    |st| st.net_done && st.ui.controller.finished(),
+                    std::time::Duration::from_secs(20)
+                ),
+                "final adoption finished"
+            );
+            assert!(rt.state.net_error.is_none(), "{:?}", rt.state.net_error);
+            assert_eq!(
+                rt.state.ui.controller.state_value("$name"),
+                openui_lang::Value::Str("AlexZ".into()),
+                "canonical $name survived final adoption"
+            );
+            assert_eq!(rt.state.ui.edits[&name_key].text, "AlexZ");
+            // Real submission agrees with the visible drafts.
+            tap_scrolled(&mut rt, "Button@saveBtn");
+            assert_eq!(rt.state.ui.submissions.len(), 1, "saved after adoption");
+            let fields = &rt.state.ui.submissions[0]["fields"];
+            assert_eq!(fields["name"], "AlexZ", "payload name: {fields}");
+            assert_eq!(fields["email"], "a@b.co", "payload email: {fields}");
+            // Focused typing afterwards still converges.
+            tap_scrolled(&mut rt, "Input@nameInput");
+            type_text(&mut rt, "!");
+            assert_eq!(
+                rt.state.ui.controller.state_value("$name"),
+                openui_lang::Value::Str("AlexZ!".into())
+            );
+            // Intentional final null clears the document, no error.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/final-null"));
+                connect(st);
+            });
+            assert!(
+                pump_until(
+                    &mut rt,
+                    |st| st.net_done && st.ui.controller.finished(),
+                    std::time::Duration::from_secs(20)
+                ),
+                "final null finished"
+            );
+            assert!(rt.state.net_error.is_none(), "{:?}", rt.state.net_error);
+            assert!(
+                rt.state.ui.controller.tree().is_none(),
+                "intentional null cleared stale UI"
             );
         }));
         let _ = server.kill();
