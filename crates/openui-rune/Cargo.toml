@@ -1,0 +1,16 @@
+[package]
+name = "openui-rune"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Reusable Rune-native renderer for streaming OpenUI Lang"
+
+[dependencies]
+rune = { workspace = true }
+rune-kit = { workspace = true }
+openui-lang = { workspace = true }
+serde_json = "1"
+url = "2"
+
+[dev-dependencies]
+regex = "1"

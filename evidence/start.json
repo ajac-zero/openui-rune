@@ -1,0 +1,910 @@
+{
+  "accessibility": {
+    "bounds": [
+      0.0,
+      0.0,
+      1240.0,
+      820.0
+    ],
+    "children": [
+      {
+        "bounds": [
+          0.0,
+          0.0,
+          1240.0,
+          820.0
+        ],
+        "children": [
+          {
+            "bounds": [
+              0.0,
+              0.0,
+              1240.0,
+              77.3
+            ],
+            "children": [
+              {
+                "bounds": [
+                  18.0,
+                  17.9,
+                  1084.3,
+                  16.3
+                ],
+                "name": "Burn the Chat — OpenUI in Rune",
+                "role": "label"
+              },
+              {
+                "actions": [
+                  "click",
+                  "focus"
+                ],
+                "bounds": [
+                  1114.3,
+                  14.0,
+                  107.7,
+                  24.0
+                ],
+                "key": "play-replay",
+                "name": "▶ Play replay",
+                "role": "button"
+              },
+              {
+                "bounds": [
+                  18.0,
+                  42.0,
+                  1204.0,
+                  16.3
+                ],
+                "name": "AI answers with a native interface, not a wall of text. The OpenUI source streams in on the right; the real native UI renders on the left, progressively.",
+                "role": "label"
+              },
+              {
+                "bounds": [
+                  18.0,
+                  62.3,
+                  1204.0,
+                  15.0
+                ],
+                "key": "stream-status",
+                "name": "Press Play — deterministic replay, no model or network",
+                "role": "label"
+              }
+            ],
+            "key": "demo-header",
+            "role": "group"
+          },
+          {
+            "bounds": [
+              0.0,
+              87.3,
+              1240.0,
+              680.8
+            ],
+            "children": [
+              {
+                "actions": [
+                  "scroll-up",
+                  "scroll-down",
+                  "set-scroll-offset"
+                ],
+                "bounds": [
+                  18.0,
+                  87.3,
+                  790.0,
+                  680.8
+                ],
+                "children": [
+                  {
+                    "actions": [
+                      "scroll-into-view"
+                    ],
+                    "bounds": [
+                      32.0,
+                      101.3,
+                      762.0,
+                      16.3
+                    ],
+                    "key": "empty-state",
+                    "name": "Nothing streamed yet — press Play replay and watch native UI appear here as the OpenUI source arrives.",
+                    "role": "label"
+                  }
+                ],
+                "key": "generated-pane",
+                "role": "scroll-view",
+                "scroll": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "states": [
+                  "clips"
+                ]
+              },
+              {
+                "bounds": [
+                  822.0,
+                  87.3,
+                  400.0,
+                  680.8
+                ],
+                "children": [
+                  {
+                    "bounds": [
+                      836.0,
+                      101.3,
+                      372.0,
+                      15.0
+                    ],
+                    "name": "OpenUI source (live)",
+                    "role": "label"
+                  },
+                  {
+                    "bounds": [
+                      836.0,
+                      124.3,
+                      372.0,
+                      15.0
+                    ],
+                    "name": "0 / 4984 bytes received",
+                    "role": "label"
+                  },
+                  {
+                    "actions": [
+                      "scroll-up",
+                      "scroll-down",
+                      "set-scroll-offset"
+                    ],
+                    "bounds": [
+                      836.0,
+                      147.3,
+                      372.0,
+                      606.8
+                    ],
+                    "children": [
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          836.0,
+                          147.3,
+                          372.0,
+                          16.3
+                        ],
+                        "name": "",
+                        "role": "label"
+                      }
+                    ],
+                    "key": "source-scroll",
+                    "role": "scroll-view",
+                    "scroll": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "states": [
+                      "clips"
+                    ]
+                  }
+                ],
+                "key": "source-pane",
+                "role": "group"
+              }
+            ],
+            "key": "demo-body",
+            "role": "group"
+          },
+          {
+            "bounds": [
+              0.0,
+              778.0,
+              1240.0,
+              31.0
+            ],
+            "children": [
+              {
+                "bounds": [
+                  18.0,
+                  786.0,
+                  1076.6,
+                  15.0
+                ],
+                "name": "Host: no actions yet — press “Save preferences” in the generated form.",
+                "role": "label"
+              },
+              {
+                "bounds": [
+                  1106.6,
+                  786.0,
+                  115.4,
+                  15.0
+                ],
+                "name": "runtime problems: 0",
+                "role": "label"
+              }
+            ],
+            "key": "demo-footer",
+            "role": "group"
+          }
+        ],
+        "key": "travel-workbench",
+        "role": "group"
+      },
+      {
+        "bounds": [
+          0.0,
+          0.0,
+          1.0,
+          1.0
+        ],
+        "role": "status",
+        "states": [
+          "live-polite"
+        ]
+      }
+    ],
+    "name": "OpenUI Rune — Travel Workbench",
+    "role": "window"
+  },
+  "anim_t": 0.0,
+  "animating": false,
+  "dark_system": true,
+  "elements": [
+    {
+      "backdropBlur": 0.0,
+      "baseline": 30.38,
+      "blur": 0.0,
+      "fill": "#121314ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "travel-workbench",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        1240.0,
+        820.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 30.38,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "demo-header",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-header",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        1240.0,
+        77.25
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 30.38,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-header/#0",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        14.0,
+        1204.0,
+        24.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 30.38,
+      "blur": 0.0,
+      "color": "#eff0f2ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-header/#0/#0",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        17.88,
+        1084.34,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Burn the Chat — OpenUI in Rune",
+      "textSize": [
+        202.63,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 600.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 30.5,
+      "blur": 0.0,
+      "fill": "#eff0f2ff",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "play-replay",
+      "label": "▶ Play replay",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-header/#0/play-replay",
+      "radius": 6.0,
+      "rect": [
+        1114.34,
+        14.0,
+        107.66,
+        24.0
+      ],
+      "role": "button",
+      "scale": 1.0,
+      "shadows": [
+        {
+          "blur": 1.5,
+          "color": "#0000006b",
+          "inset": false,
+          "spread": 0.0,
+          "x": 0.0,
+          "y": 1.0
+        }
+      ]
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 30.5,
+      "blur": 0.0,
+      "color": "#1c1d20ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-header/#0/play-replay/label",
+      "radius": 0.0,
+      "rect": [
+        1126.34,
+        16.0,
+        83.66,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "▶ Play replay",
+      "textSize": [
+        83.66,
+        20.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 20.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 54.5,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-header/#1",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        42.0,
+        1204.0,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "AI answers with a native interface, not a wall of text. The OpenUI source streams in on the right; the real native UI renders on the left, progressively.",
+      "textSize": [
+        904.32,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 73.75,
+      "blur": 0.0,
+      "color": "#4392f7ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "stream-status",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-header/stream-status",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        62.25,
+        1204.0,
+        15.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Press Play — deterministic replay, no model or network",
+      "textSize": [
+        315.91,
+        15.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 15.0,
+        "size": 12.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 113.75,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "demo-body",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-body",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        87.25,
+        1240.0,
+        680.75
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 113.75,
+      "blur": 0.0,
+      "clips": true,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "generated-pane",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-body/generated-pane",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        87.25,
+        790.0,
+        680.75
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 113.75,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-body/generated-pane/#0",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        87.25,
+        790.0,
+        44.25
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 113.75,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "empty-state",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-body/generated-pane/#0/empty-state",
+      "radius": 0.0,
+      "rect": [
+        32.0,
+        101.25,
+        762.0,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Nothing streamed yet — press Play replay and watch native UI appear here as the OpenUI source arrives.",
+      "textSize": [
+        646.47,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 112.75,
+      "blur": 0.0,
+      "fill": "#1c1d20ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "source-pane",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-body/source-pane",
+      "radius": 12.0,
+      "rect": [
+        822.0,
+        87.25,
+        400.0,
+        680.75
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 112.75,
+      "blur": 0.0,
+      "color": "#eff0f2ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-body/source-pane/#0",
+      "radius": 0.0,
+      "rect": [
+        836.0,
+        101.25,
+        372.0,
+        15.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "OpenUI source (live)",
+      "textSize": [
+        117.3,
+        15.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 15.0,
+        "size": 12.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 135.75,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-body/source-pane/#1",
+      "radius": 0.0,
+      "rect": [
+        836.0,
+        124.25,
+        372.0,
+        15.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "0 / 4984 bytes received",
+      "textSize": [
+        137.2,
+        15.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 15.0,
+        "size": 12.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 159.75,
+      "blur": 0.0,
+      "clips": true,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "source-scroll",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-body/source-pane/source-scroll",
+      "radius": 0.0,
+      "rect": [
+        836.0,
+        147.25,
+        372.0,
+        606.75
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 159.75,
+      "blur": 0.0,
+      "color": "#eff0f2ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-body/source-pane/source-scroll/#0",
+      "radius": 0.0,
+      "rect": [
+        836.0,
+        147.25,
+        372.0,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "",
+      "textSize": [
+        0.0,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 797.5,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "demo-footer",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-footer",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        778.0,
+        1240.0,
+        31.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 797.5,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-footer/#0",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        786.0,
+        1076.63,
+        15.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Host: no actions yet — press “Save preferences” in the generated form.",
+      "textSize": [
+        409.88,
+        15.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 15.0,
+        "size": 12.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 797.5,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/demo-footer/#1",
+      "radius": 0.0,
+      "rect": [
+        1106.63,
+        786.0,
+        115.37,
+        15.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "runtime problems: 0",
+      "textSize": [
+        115.37,
+        15.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 15.0,
+        "size": 12.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "travel-workbench/#3",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        819.0,
+        1.0,
+        1.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    }
+  ],
+  "reduced_motion": false,
+  "scale": 2.0,
+  "t": 0.0,
+  "time_scale": 1.0,
+  "title": "OpenUI Rune — Travel Workbench",
+  "viewport": [
+    1240.0,
+    820.0
+  ],
+  "warnings": []
+}

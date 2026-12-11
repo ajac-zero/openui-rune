@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["crates/openui-rune", "crates/travel-workbench"]
+
+[workspace.dependencies]
+# Rune is pre-release on `dev`; pin one exact rev everywhere (see README).
+rune = { git = "https://github.com/anomalyco/rune", rev = "51207a2c311247898ce196c3492020029b8d1096" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "51207a2c311247898ce196c3492020029b8d1096", default-features = false }
+# MIT Rust OpenUI Lang runtime (wenod/openui-lang), pinned; see THIRD_PARTY.md.
+openui-lang = { git = "https://github.com/wenod/openui-lang", rev = "ae21983c2754a44d7ef02f576227cadeedf58559" }
+
+# Cargo does not inherit [patch.crates-io] from dependencies. Rune's root
+# Cargo.toml at the pinned rev lists exactly these five forks; keep every
+# line on the same git URL and rev as `rune` above.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "51207a2c311247898ce196c3492020029b8d1096" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "51207a2c311247898ce196c3492020029b8d1096" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "51207a2c311247898ce196c3492020029b8d1096" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "51207a2c311247898ce196c3492020029b8d1096" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "51207a2c311247898ce196c3492020029b8d1096" }
+
+[profile.dev]
+debug = 1
