@@ -589,9 +589,9 @@ impl OpenUiState {
         let dirty = self.controller.edited_fields.contains(&key);
         if dirty && matches!(mode, SyncMode::Model) {
             let value = self.controller.field_value_for(inst);
-            self.date_pickers.entry(key).or_insert_with(|| {
-                date_picker_state_for_value(&value, inst.range_mode)
-            });
+            self.date_pickers
+                .entry(key)
+                .or_insert_with(|| date_picker_state_for_value(&value, inst.range_mode));
             return;
         }
         let value = self.controller.field_value_for(inst);
@@ -659,7 +659,9 @@ impl OpenUiState {
                 }
             }
             let merged_value = rows_to_value(&merged);
-            let current = self.controller.field_value(inst.form.as_deref(), &inst.name);
+            let current = self
+                .controller
+                .field_value(inst.form.as_deref(), &inst.name);
             if current != merged_value {
                 self.controller.set_field(
                     inst.form.as_deref(),
@@ -700,7 +702,8 @@ impl OpenUiState {
                 };
                 match self.edits.get_mut(&cellkey) {
                     None => {
-                        self.edits.insert(cellkey.clone(), TextEdit::new(text.clone()));
+                        self.edits
+                            .insert(cellkey.clone(), TextEdit::new(text.clone()));
                         self.controller.seeded_fields.insert(cellkey, text);
                     }
                     Some(edit) => {
@@ -729,7 +732,7 @@ impl OpenUiState {
         }
         for inst in &instances {
             let key = inst.draft_key.clone();
-            let runtime_text = self.controller.field_text_for(&inst);
+            let runtime_text = self.controller.field_text_for(inst);
             if self.controller.edited_fields.contains(&key) {
                 let skip = match &mode {
                     SyncMode::Model => true,
@@ -1176,7 +1179,10 @@ pub fn parse_rows_value(v: &Value) -> Vec<(String, Vec<Value>)> {
         .enumerate()
         .map(|(i, row)| match row {
             Value::Map(m) => {
-                let rid = m.get("id").map(value_display).unwrap_or_else(|| i.to_string());
+                let rid = m
+                    .get("id")
+                    .map(value_display)
+                    .unwrap_or_else(|| i.to_string());
                 let vals = match m.get("values") {
                     Some(Value::List(l)) => l.clone(),
                     _ => Vec::new(),

@@ -121,7 +121,7 @@ pub const INFO: &[ComponentInfo] = &[
         name: "Table",
         support: Partial,
         props: &["columns"],
-        notes: "header + data rows rendered natively; Col.type formatting (e.g. number alignment) not applied",
+        notes: "header + data rows rendered natively; Col.type=number right-aligns scalar cells; other type formatting (currency/percent/date) not applied",
     },
     ComponentInfo {
         name: "Col",
@@ -131,9 +131,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "EditableTable",
-        support: Partial,
+        support: Native,
         props: &["name", "columns", "data"],
-        notes: "editable text cells retained as local drafts; no column-type editors and no write-back into runtime form state",
+        notes: "cell edits write the full rows value back into runtime form state (submissions carry them); row-id-keyed drafts survive model edits per dirty-cell policy; type=number columns parse numeric input",
     },
     ComponentInfo {
         name: "BarChart",
@@ -157,7 +157,7 @@ pub const INFO: &[ComponentInfo] = &[
         name: "RadarChart",
         support: Partial,
         props: &["labels", "series"],
-        notes: "rings + series polygons; no per-axis labels",
+        notes: "rings + series polygons; axis labels listed in vertex order under the chart instead of positioned at vertices",
     },
     ComponentInfo {
         name: "HorizontalBarChart",
@@ -257,9 +257,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "DatePicker",
-        support: Partial,
-        props: &["name", "rules", "value"],
-        notes: "text field (YYYY-MM-DD); no calendar widget; mode prop ignored",
+        support: Native,
+        props: &["name", "mode", "rules", "value"],
+        notes: "Rune kit calendar (mouse + keyboard grid navigation, retained per instance); single writes YYYY-MM-DD, range writes {start,end} and also reads start..end / [start,end] forms (pinned schema gives no range enum)",
     },
     ComponentInfo {
         name: "Slider",
@@ -472,7 +472,15 @@ pub const INFO: &[ComponentInfo] = &[
     ComponentInfo {
         name: "ImageText",
         support: Partial,
-        props: &["src", "alt", "title", "subtitle", "bold", "layout", "imageSize"],
+        props: &[
+            "src",
+            "alt",
+            "title",
+            "subtitle",
+            "bold",
+            "layout",
+            "imageSize",
+        ],
         notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); layout row/column and imageSize applied",
     },
     ComponentInfo {

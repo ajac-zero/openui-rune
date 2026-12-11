@@ -69,6 +69,7 @@ root = Stack([introCard, editNote, prefsCard, budgetCard, hotelsCard, itinCard, 
 
 /// Deterministic host-side answer for the `trip_data` query (stands in for
 /// a real tool call; the replay never touches a network or a model API).
+#[allow(dead_code)]
 pub fn trip_tool(tool: &str, _args: &openui_lang::Value) -> Option<openui_lang::Value> {
     if tool != "trip_data" {
         return None;

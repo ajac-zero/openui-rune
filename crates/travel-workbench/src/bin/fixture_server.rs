@@ -7,9 +7,9 @@
 //!
 //! Routes:
 //! - `GET /raw`       chunked raw UTF-8 program (one chunk boundary is
-//!                    deliberately inside a multibyte character).
+//!   deliberately inside a multibyte character).
 //! - `GET /sse`       SSE JSON-envelope deltas, heartbeat comments,
-//!                    then an `edit` event, then `done`.
+//!   then an `edit` event, then `done`.
 //! - `GET /sse-lines` SSE named events with CRLF and multi-line data.
 //! - `GET /img.png`   the fixture photo (`fixtures/test-photo.png`).
 //! - `GET /img-redirect` 302 to `/img.png`.

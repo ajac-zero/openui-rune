@@ -821,7 +821,9 @@ fn render_named<S: HostState + 'static>(
             }
             r
         }
-        "Image" | "ImageBlock" | "ImageText" | "ImageTextLarge" => render_image_like(pal, ui, el, key),
+        "Image" | "ImageBlock" | "ImageText" | "ImageTextLarge" => {
+            render_image_like(pal, ui, el, key)
+        }
         "EntityList" => render_entity_list(el, pal, ui, key, vp),
         "ListBlock" => render_list_block::<S>(el, pal, ui, key, vp),
         "ListItem" => render_list_item::<S>(el, pal, ui, key, vp),
@@ -875,7 +877,11 @@ fn image_place(
             let mut e = rune_el()
                 .key(key.to_string())
                 .role("img")
-                .label(if alt.is_empty() { src.to_string() } else { alt.to_string() })
+                .label(if alt.is_empty() {
+                    src.to_string()
+                } else {
+                    alt.to_string()
+                })
                 .radius(8.0);
             e = if fill {
                 e.pixels_fit(img.pixels(), rune::SurfaceFit::Fill)
@@ -886,28 +892,44 @@ fn image_place(
         }
         AssetView::Loading => note_panel(
             pal,
-            &format!("Loading image{}", if alt.is_empty() { String::new() } else { format!(": {alt}") }),
+            &format!(
+                "Loading image{}",
+                if alt.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {alt}")
+                }
+            ),
             key,
         ),
         AssetView::Blocked(msg) => note_panel(
             pal,
-            &format!("Image blocked by host policy ({msg}){}", if alt.is_empty() { String::new() } else { format!(": {alt}") }),
+            &format!(
+                "Image blocked by host policy ({msg}){}",
+                if alt.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {alt}")
+                }
+            ),
             key,
         ),
         AssetView::Failed(msg) => note_panel(
             pal,
-            &format!("Image failed to load ({msg}){}", if alt.is_empty() { String::new() } else { format!(": {alt}") }),
+            &format!(
+                "Image failed to load ({msg}){}",
+                if alt.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {alt}")
+                }
+            ),
             key,
         ),
     }
 }
 
-fn render_image_like(
-    pal: &Palette,
-    ui: &crate::OpenUiState,
-    el: &Element,
-    key: &str,
-) -> El {
+fn render_image_like(pal: &Palette, ui: &crate::OpenUiState, el: &Element, key: &str) -> El {
     let src = s(el, "src");
     let alt = s(el, "alt");
     let texts = |mut c: El| -> El {
@@ -932,17 +954,11 @@ fn render_image_like(
         "ImageText" => {
             let size = num(el, "imageSize");
             let box_px = if size > 0.0 { size as f32 } else { 96.0 };
-            let img = image_place(pal, ui, &src, &alt, &format!("{key}/img"), true)
-                .size(box_px, box_px);
+            let img =
+                image_place(pal, ui, &src, &alt, &format!("{key}/img"), true).size(box_px, box_px);
             let vertical = s(el, "layout").contains("col");
             if vertical {
-                texts(
-                    col()
-                        .key(key.to_string())
-                        .w_full()
-                        .gap(8.0)
-                        .child(img),
-                )
+                texts(col().key(key.to_string()).w_full().gap(8.0).child(img))
             } else {
                 texts(
                     row()
@@ -958,13 +974,7 @@ fn render_image_like(
             let img = image_place(pal, ui, &src, &alt, &format!("{key}/img"), true)
                 .w_full()
                 .h(200.0);
-            texts(
-                col()
-                    .key(key.to_string())
-                    .w_full()
-                    .gap(8.0)
-                    .child(img),
-            )
+            texts(col().key(key.to_string()).w_full().gap(8.0).child(img))
         }
         // Image / ImageBlock: contained, intrinsic aspect from pixels.
         _ => {
@@ -1035,12 +1045,13 @@ fn render_list_item<S: HostState + 'static>(
         Some(Value::Str(x)) => (x.clone(), String::new()),
         _ => (String::new(), String::new()),
     };
-    let mut text_col = col().key(format!("{key}/text")).gap(1.0).grow(1.0).shrink().min_w(0.0).child(txt(
-        pal,
-        s(el, "title"),
-        type_::LABEL,
-        pal.t.text,
-    ));
+    let mut text_col = col()
+        .key(format!("{key}/text"))
+        .gap(1.0)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .child(txt(pal, s(el, "title"), type_::LABEL, pal.t.text));
     if !s(el, "subtitle").is_empty() {
         text_col = text_col.child(muted(pal, s(el, "subtitle")));
     }
@@ -1048,8 +1059,8 @@ fn render_list_item<S: HostState + 'static>(
     if img_src.is_empty() {
         c = c.child(text_col);
     } else {
-        let thumb = image_place(pal, ui, &img_src, &img_alt, &format!("{key}/img"), true)
-            .size(56.0, 56.0);
+        let thumb =
+            image_place(pal, ui, &img_src, &img_alt, &format!("{key}/img"), true).size(56.0, 56.0);
         c = c.child(
             row()
                 .key(format!("{key}/row"))
@@ -1311,11 +1322,7 @@ fn render_rest<S: HostState + 'static>(
         "Table" => render_table::<S>(el, pal, ui, key, vp),
         "EditableTable" => render_editable_table::<S>(pal, ui, el, key, vp),
         "ImageGallery" => {
-            let mut c = row()
-                .key(key.to_string())
-                .w_full()
-                .gap(8.0)
-                .flex_wrap();
+            let mut c = row().key(key.to_string()).w_full().gap(8.0).flex_wrap();
             if let Some(Value::List(imgs)) = el.props.get("images") {
                 for (i, im) in imgs.iter().enumerate() {
                     let (src, alt) = match im {
@@ -1476,8 +1483,8 @@ fn render_date_picker<S: HostState + 'static>(
     let fkey = draft_key_of(vp, key, vp.form.as_deref(), el);
     let name = s(el, "name");
     let form = vp.form.clone();
-    let range_mode = inst_for(vp, key).is_some_and(|i| i.range_mode)
-        || s(el, "mode").contains("range");
+    let range_mode =
+        inst_for(vp, key).is_some_and(|i| i.range_mode) || s(el, "mode").contains("range");
     let local_state;
     let state_ref: &rune_kit::DatePickerState = match ui.date_pickers.get(&fkey) {
         Some(st) => st,
@@ -1498,7 +1505,10 @@ fn render_date_picker<S: HostState + 'static>(
             .map(|r| format!("{} .. {}", r.start, r.end))
             .unwrap_or_default()
     } else {
-        state_ref.selected().map(|d| d.to_string()).unwrap_or_default()
+        state_ref
+            .selected()
+            .map(|d| d.to_string())
+            .unwrap_or_default()
     };
     let fk = fkey.clone();
     let nm = name.clone();
@@ -2468,6 +2478,7 @@ fn cell_el<S: HostState + 'static>(
     }
 }
 
+#[allow(clippy::needless_range_loop)]
 fn render_table<S: HostState + 'static>(
     el: &Element,
     pal: &Palette,
@@ -2526,14 +2537,27 @@ fn render_table<S: HostState + 'static>(
                 .clone()
                 .unwrap_or_else(|| format!("{key}/row#{ri}/cell#{ci}"));
             if let Some(v) = data.get(ri) {
-                r = r.child(
-                    col()
-                        .key(format!("{cell_key}/w"))
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .child(cell_el::<S>(pal, ui, v, &cell_key, vp)),
-                );
+                let numeric = s(cols[ci], "type") == "number" && !matches!(v, Value::Element(_));
+                if numeric {
+                    r = r.child(
+                        row()
+                            .key(format!("{cell_key}/w"))
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .justify_end()
+                            .child(text(value_display(v)).font(type_::BODY).color(pal.t.text)),
+                    );
+                } else {
+                    r = r.child(
+                        col()
+                            .key(format!("{cell_key}/w"))
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .child(cell_el::<S>(pal, ui, v, &cell_key, vp)),
+                    );
+                }
             }
         }
         c = c.child(r);
@@ -2591,7 +2615,9 @@ fn render_editable_table<S: HostState + 'static>(
             None => Vec::new(),
         },
     };
-    let draft_key = inst_for(vp, key).map(|i| i.draft_key.clone()).unwrap_or_else(|| key.to_string());
+    let draft_key = inst_for(vp, key)
+        .map(|i| i.draft_key.clone())
+        .unwrap_or_else(|| key.to_string());
     let mut c = col()
         .key(key.to_string())
         .role("table")
@@ -2754,9 +2780,16 @@ fn render_card_item<S: HostState + 'static>(
             let bg_src = s(el, "bgImageSrc");
             if !bg_src.is_empty() {
                 c = c.child(
-                    image_place(pal, ui, &bg_src, &s(el, "bgImageAlt"), &format!("{key}/bgimg"), true)
-                        .w_full()
-                        .h(110.0),
+                    image_place(
+                        pal,
+                        ui,
+                        &bg_src,
+                        &s(el, "bgImageAlt"),
+                        &format!("{key}/bgimg"),
+                        true,
+                    )
+                    .w_full()
+                    .h(110.0),
                 );
             }
             if !s(el, "title").is_empty() {
@@ -2770,9 +2803,16 @@ fn render_card_item<S: HostState + 'static>(
             let bg_src = s(el, "bgImageSrc");
             if !bg_src.is_empty() {
                 c = c.child(
-                    image_place(pal, ui, &bg_src, &s(el, "bgImageAlt"), &format!("{key}/bgimg"), true)
-                        .w_full()
-                        .h(110.0),
+                    image_place(
+                        pal,
+                        ui,
+                        &bg_src,
+                        &s(el, "bgImageAlt"),
+                        &format!("{key}/bgimg"),
+                        true,
+                    )
+                    .w_full()
+                    .h(110.0),
                 );
             }
             if let Some(b) = prop_elem(el, "body") {
@@ -3465,6 +3505,10 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
         }
         _ => {
             c = c.child(canvas_el);
+            if el.name == "RadarChart" && !labels.is_empty() {
+                // Axis names in vertex order (starting at the top).
+                c = c.child(labels_row(pal, key, &labels));
+            }
         }
     }
     if !legend_names.is_empty() {

@@ -21,10 +21,11 @@
 //!   - `event: done` — explicit end of stream (required for SSE: EOF
 //!     without `done`/`final` is an error, never silent completion).
 //!   - `event: error` — `data:` is a server error message.
-//!   Events with no `event:` field may instead carry a JSON envelope:
-//!   `{"type":"delta","text":"…"}`, `{"type":"final","text":"…"}`, or
-//!   `{"type":"edit","text":"…"}`. Non-JSON default events are treated
-//!   as deltas.
+//!
+//! Events with no `event:` field may instead carry a JSON envelope:
+//! `{"type":"delta","text":"…"}`, `{"type":"final","text":"…"}`, or
+//! `{"type":"edit","text":"…"}`. Non-JSON default events are treated
+//! as deltas.
 //!
 //! Safety rules: only GET is ever issued (a stream request is replayed
 //! by nothing, automatically or otherwise). Redirects are followed
@@ -131,18 +132,13 @@ impl TransportHandle {
     /// Drain pending events for this handle's generation.
     pub fn poll(&mut self) -> Vec<TransportEvent> {
         let mut out = Vec::new();
-        loop {
-            match self.rx.try_recv() {
-                Ok((generation, ev)) => {
-                    if generation == self.generation {
-                        let done = matches!(ev, TransportEvent::Done | TransportEvent::Failed(_));
-                        out.push(ev);
-                        if done {
-                            break;
-                        }
-                    }
+        while let Ok((generation, ev)) = self.rx.try_recv() {
+            if generation == self.generation {
+                let done = matches!(ev, TransportEvent::Done | TransportEvent::Failed(_));
+                out.push(ev);
+                if done {
+                    break;
                 }
-                Err(_) => break,
             }
         }
         out

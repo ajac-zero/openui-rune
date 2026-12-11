@@ -182,7 +182,7 @@ fn cancel_and_new_generation_fence_stale_events() {
     // Generation 1: slow raw stream, cancelled mid-flight.
     let mut h1 = start_stream(StreamConfig::new(server.url("raw"), StreamFormat::Raw), 1);
     std::thread::sleep(Duration::from_millis(300));
-    let before = h1.poll();
+    let _before = h1.poll();
     h1.cancel();
     // Generation 2: fresh SSE stream. The host pattern keeps only the
     // current generation's events; h1's late events must never be

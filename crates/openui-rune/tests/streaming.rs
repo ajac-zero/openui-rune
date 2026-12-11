@@ -249,11 +249,7 @@ fn unknown_component_is_diagnostic_not_supported() {
         "ImageText",
         "ImageTextLarge",
     ] {
-        assert_eq!(
-            openui_rune::registry::support(n),
-            Support::Partial,
-            "{n}"
-        );
+        assert_eq!(openui_rune::registry::support(n), Support::Partial, "{n}");
     }
 }
 

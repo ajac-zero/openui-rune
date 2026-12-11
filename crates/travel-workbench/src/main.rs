@@ -172,10 +172,10 @@ fn connect(state: &mut State) {
     };
     state.net_origin = StreamConfig::origin_of(&url).unwrap_or_else(|| "invalid URL".to_string());
     let mut cfg = StreamConfig::new(url, format);
-    if let Ok(auth) = std::env::var("OPENUI_STREAM_AUTH") {
-        if !auth.is_empty() {
-            cfg.authorization = Some(auth);
-        }
+    if let Ok(auth) = std::env::var("OPENUI_STREAM_AUTH")
+        && !auth.is_empty()
+    {
+        cfg.authorization = Some(auth);
     }
     state.transport = Some(start_stream(cfg, state.net_gen));
     state.mode = Mode::Network;

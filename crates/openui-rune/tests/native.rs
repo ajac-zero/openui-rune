@@ -816,10 +816,7 @@ fn spawn_image_server() -> String {
     use std::io::{Read, Write};
     let mut png = Vec::new();
     image::RgbaImage::from_pixel(6, 4, image::Rgba([180, 40, 40, 255]))
-        .write_to(
-            &mut std::io::Cursor::new(&mut png),
-            image::ImageFormat::Png,
-        )
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .expect("encode test png");
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
     let port = listener.local_addr().expect("addr").port();
@@ -918,9 +915,11 @@ local = Image("missing", "{base}/nope.png")
     let mut rt = app_with_images(&prog);
     // Loading first (policy allowed, fetch enqueued).
     assert!(matches!(
-        rt.state.ui.controller.asset_view(&format!("{base}/img.png")),
-        openui_rune::assets::AssetView::Loading
-            | openui_rune::assets::AssetView::Ready(_)
+        rt.state
+            .ui
+            .controller
+            .asset_view(&format!("{base}/img.png")),
+        openui_rune::assets::AssetView::Loading | openui_rune::assets::AssetView::Ready(_)
     ));
     pump_until_asset(&mut rt, &format!("{base}/img.png"), |v| {
         matches!(v, openui_rune::assets::AssetView::Ready(_))
@@ -928,11 +927,16 @@ local = Image("missing", "{base}/nope.png")
     pump_until_asset(&mut rt, &format!("{base}/redir"), |v| {
         matches!(v, openui_rune::assets::AssetView::Ready(_))
     });
-    pump_until_asset(&mut rt, &format!("{base}/nope.png"), |v| matches!(v, openui_rune::assets::AssetView::Failed(_)));
+    pump_until_asset(&mut rt, &format!("{base}/nope.png"), |v| {
+        matches!(v, openui_rune::assets::AssetView::Failed(_))
+    });
     // Blocked: https host not allowlisted — never fetched.
     assert!(
         matches!(
-            rt.state.ui.controller.asset_view("https://example.com/x.png"),
+            rt.state
+                .ui
+                .controller
+                .asset_view("https://example.com/x.png"),
             openui_rune::assets::AssetView::Blocked(_)
         ),
         "remote https blocked by default policy"
@@ -972,17 +976,21 @@ fn datepicker_single_and_range_select_write_runtime() {
     let prog = r#"
 $v = "2026-04-15"
 $r = null
+$p = "2026-03-10"
 root = Stack([f1])
-f1 = Form("f", saveB, [dp1, dp2])
+f1 = Form("f", saveB, [dp1, dp2, dp3])
 saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
 dp1 = DatePicker("d", null, null, $v)
 dp2 = DatePicker("r", "range", null, $r)
+dp3 = DatePicker("p", null, null, $p)
 "#;
     let mut rt = app_with(prog);
     let kd = draft_of(&rt, |i| i.name == "d");
     // Calendar seeded from the runtime value; picker state retained.
     assert_eq!(
-        rt.state.ui.date_pickers[&kd].selected().map(|d| d.to_string()),
+        rt.state.ui.date_pickers[&kd]
+            .selected()
+            .map(|d| d.to_string()),
         Some("2026-04-15".to_string())
     );
     // Click day 20 of the visible April grid.
@@ -1001,30 +1009,54 @@ dp2 = DatePicker("r", "range", null, $r)
         openui_lang::Value::Str("2026-04-21".into()),
         "keyboard navigation selects the focused day"
     );
-    // Range: two picks commit a normalized {start, end} map.
-    tap(&mut rt, "-day-2026-04-22");
-    tap(&mut rt, "-day-2026-04-24");
+    // Range: two picks commit a normalized {start, end} map. Scope the
+    // frags to dp2's calendar (dp1 shows the same April grid first).
+    // dp2 has no value yet, so its calendar opens on the kit default
+    // anchor month (January 2026).
+    tap(&mut rt, "DatePicker@dp2#0-day-2026-01-22");
+    tap(&mut rt, "DatePicker@dp2#0-day-2026-01-24");
     match rt.state.ui.controller.state_value("$r") {
         openui_lang::Value::Map(m) => {
             assert_eq!(
                 m.get("start"),
-                Some(&openui_lang::Value::Str("2026-04-22".into()))
+                Some(&openui_lang::Value::Str("2026-01-22".into()))
             );
             assert_eq!(
                 m.get("end"),
-                Some(&openui_lang::Value::Str("2026-04-24".into()))
+                Some(&openui_lang::Value::Str("2026-01-24".into()))
             );
         }
         other => panic!("range value should be a map, got {other:?}"),
     }
-    // Pristine model edit moves the single picker (month follows).
+    // A dirty picker's calendar is NOT moved by a model edit...
     rt.update(|st: &mut App, _: &mut rune::Tx| {
         st.ui.controller.apply_edit("$v = \"2026-05-01\"\n");
         st.ui.sync_edits();
     });
     rt.frame(1.0 / 60.0);
-    let picked = rt.state.ui.date_pickers[&kd].selected().map(|d| d.to_string());
-    assert_eq!(picked, Some("2026-05-01".to_string()), "picker follows model edit");
+    let picked = rt.state.ui.date_pickers[&kd]
+        .selected()
+        .map(|d| d.to_string());
+    assert_eq!(
+        picked,
+        Some("2026-04-21".to_string()),
+        "dirty picker keeps user selection"
+    );
+    // ...but a pristine picker's calendar follows the model edit.
+    let kp = draft_of(&rt, |i| i.name == "p");
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("$p = \"2026-05-01\"\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    let picked = rt.state.ui.date_pickers[&kp]
+        .selected()
+        .map(|d| d.to_string());
+    assert_eq!(
+        picked,
+        Some("2026-05-01".to_string()),
+        "pristine picker follows model edit"
+    );
 }
 
 #[test]

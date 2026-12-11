@@ -54,6 +54,8 @@ pub enum AssetView {
     Blocked(String),
 }
 
+type AssetResult = (u64, String, Result<Arc<DecodedImage>, String>);
+
 #[derive(Clone)]
 enum AssetState {
     Loading,
@@ -72,7 +74,7 @@ pub(crate) struct AssetStore {
     needed: Vec<String>,
     epoch: u64,
     jobs_tx: Option<std::sync::mpsc::SyncSender<Job>>,
-    results_rx: Option<std::sync::mpsc::Receiver<(u64, String, Result<Arc<DecodedImage>, String>)>>,
+    results_rx: Option<std::sync::mpsc::Receiver<AssetResult>>,
     shutdown: Arc<AtomicBool>,
 }
 
@@ -115,17 +117,19 @@ impl AssetStore {
             let job_rx = job_rx.clone();
             let res_tx = res_tx.clone();
             let shutdown = shutdown.clone();
-            std::thread::spawn(move || loop {
-                let job = {
-                    let guard = job_rx.lock().expect("job lock");
-                    guard.recv()
-                };
-                let Ok(job) = job else { return };
-                if shutdown.load(Ordering::SeqCst) {
-                    return;
+            std::thread::spawn(move || {
+                loop {
+                    let job = {
+                        let guard = job_rx.lock().expect("job lock");
+                        guard.recv()
+                    };
+                    let Ok(job) = job else { return };
+                    if shutdown.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let result = fetch_and_decode(&job.url, &job.policy);
+                    let _ = res_tx.send((job.epoch, job.url, result));
                 }
-                let result = fetch_and_decode(&job.url, &job.policy);
-                let _ = res_tx.send((job.epoch, job.url, result));
             });
         }
         self.jobs_tx = Some(job_tx);
@@ -138,7 +142,8 @@ impl AssetStore {
     pub fn observe(&mut self, policy: &Policy, needed: &[String]) {
         self.needed = needed.to_vec();
         let needed_set: HashSet<&str> = needed.iter().map(String::as_str).collect();
-        self.states.retain(|url, _| needed_set.contains(url.as_str()));
+        self.states
+            .retain(|url, _| needed_set.contains(url.as_str()));
         let mut in_flight = self
             .states
             .values()
@@ -176,24 +181,19 @@ impl AssetStore {
         let Some(rx) = &self.results_rx else {
             return;
         };
-        loop {
-            match rx.try_recv() {
-                Ok((epoch, url, result)) => {
-                    if epoch != self.epoch {
-                        continue;
-                    }
-                    // Only adopt results still referenced by the tree.
-                    if !self.needed.iter().any(|n| n == &url) {
-                        continue;
-                    }
-                    let state = match result {
-                        Ok(img) => AssetState::Ready(img),
-                        Err(msg) => AssetState::Failed(msg),
-                    };
-                    self.states.insert(url, state);
-                }
-                Err(_) => break,
+        while let Ok((epoch, url, result)) = rx.try_recv() {
+            if epoch != self.epoch {
+                continue;
             }
+            // Only adopt results still referenced by the tree.
+            if !self.needed.iter().any(|n| n == &url) {
+                continue;
+            }
+            let state = match result {
+                Ok(img) => AssetState::Ready(img),
+                Err(msg) => AssetState::Failed(msg),
+            };
+            self.states.insert(url, state);
         }
     }
 
@@ -376,9 +376,7 @@ fn decode_image(bytes: &[u8]) -> Result<Arc<DecodedImage>, String> {
     limits.max_alloc = Some(64 * 1024 * 1024);
     let mut reader = reader;
     reader.limits(limits);
-    let img = reader
-        .decode()
-        .map_err(|e| format!("decode failed: {e}"))?;
+    let img = reader.decode().map_err(|e| format!("decode failed: {e}"))?;
     let (w, h) = (img.width(), img.height());
     if u64::from(w) * u64::from(h) > MAX_DECODED_PIXELS {
         return Err("image dimensions exceed limit".to_string());
@@ -416,12 +414,18 @@ mod tests {
         assert!(p.image_url_error("http://localhost/x.png").is_none());
         assert!(p.image_url_error("https://example.com/x.png").is_some());
         assert!(p.image_url_error("file:///etc/passwd").is_some());
-        assert!(p.image_url_error("http://127.0.0.1@evil.example/x.png").is_some());
+        assert!(
+            p.image_url_error("http://127.0.0.1@evil.example/x.png")
+                .is_some()
+        );
         let mut p2 = Policy::default();
         assert!(p2.image_url_error("http://127.0.0.1/x.png").is_some());
         p2.image_hosts.push("cdn.example".into());
         assert!(p2.image_url_error("https://cdn.example/x.png").is_none());
-        assert!(p2.image_url_error("https://sub.cdn.example/x.png").is_some());
+        assert!(
+            p2.image_url_error("https://sub.cdn.example/x.png")
+                .is_some()
+        );
     }
 
     #[test]
