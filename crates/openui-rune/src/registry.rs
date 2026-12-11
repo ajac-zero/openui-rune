@@ -324,7 +324,7 @@ pub const INFO: &[ComponentInfo] = &[
         name: "ChipItem",
         support: ViaParent,
         props: &[],
-        notes: "value/label/icon/disabled consumed by Chips (icon glyph not rendered)",
+        notes: "value/label/icon/disabled consumed by Chips; icon rendered as a lucide glyph",
     },
     ComponentInfo {
         name: "OptionCards",
@@ -353,8 +353,8 @@ pub const INFO: &[ComponentInfo] = &[
     ComponentInfo {
         name: "IconButton",
         support: Partial,
-        props: &["name", "action", "variant", "size"],
-        notes: "icon shown as its name text; no glyph font; shape ignored",
+        props: &["name", "icon", "action", "variant", "size", "shape"],
+        notes: "native lucide glyph button; shape maps circle/square/rounded approximately (no pinned upstream enum evidence); unknown icon falls back to a labelled text button naming the icon",
     },
     ComponentInfo {
         name: "Tabs",
@@ -412,15 +412,15 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "Tag",
-        support: Partial,
-        props: &["text", "size", "variant"],
-        notes: "icon glyph not rendered (icon name shown when present)",
+        support: Native,
+        props: &["text", "icon", "size", "variant"],
+        notes: "lucide glyph before text; unknown icon shows a labelled diagnostic note",
     },
     ComponentInfo {
         name: "Icon",
-        support: Diagnostic,
-        props: &[],
-        notes: "no lucide glyph rendering; standalone use shows a diagnostic panel",
+        support: Native,
+        props: &["name", "category"],
+        notes: "pinned lucide glyphs rendered natively; category accepted (lucide is the only bundled set); unknown name shows a diagnostic panel",
     },
     ComponentInfo {
         name: "EntityList",
@@ -455,8 +455,8 @@ pub const INFO: &[ComponentInfo] = &[
     ComponentInfo {
         name: "IconText",
         support: Partial,
-        props: &["title", "subtitle", "bold"],
-        notes: "icon glyph not rendered; iconVariant/iconSize/layout ignored",
+        props: &["icon", "iconSize", "title", "subtitle", "bold", "layout"],
+        notes: "lucide glyph rendered; iconSize and layout (row/column) applied; iconVariant styling ignored",
     },
     ComponentInfo {
         name: "MetricIndicatorInline",
@@ -683,7 +683,7 @@ mod tests {
     }
 
     #[test]
-    fn diagnostic_set_is_only_images_and_icon() {
+    fn diagnostic_set_is_only_images() {
         let diag: HashSet<&str> = INFO
             .iter()
             .filter(|i| i.support == Support::Diagnostic)
@@ -695,7 +695,6 @@ mod tests {
             "ImageGallery",
             "ImageText",
             "ImageTextLarge",
-            "Icon",
         ]
         .into_iter()
         .collect();

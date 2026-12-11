@@ -338,10 +338,11 @@ fn inst_for<'a>(vp: &'a Viewport, key: &str) -> Option<&'a FieldInstance> {
 }
 
 /// Draft identity for the field rendered at `key`: its canonical
-/// instance draft key (the scoped key itself). Fields reached through
-/// renderer-synthesized segments the canonical walk does not mirror
-/// (e.g. Carousel pages) fall back to their scoped key, which is still
-/// instance-unique.
+/// instance draft key (the scoped key itself). Synthesized containers
+/// (Carousel pages, Tabs panes, Modal layer, Table cells, card-item
+/// slots) key their children exactly as the canonical walk does, so
+/// this normally finds the instance; the scoped key remains as a
+/// safety-net fallback, still instance-unique.
 fn draft_key_of(vp: &Viewport, key: &str, _form: Option<&str>, _el: &Element) -> String {
     match inst_for(vp, key) {
         Some(i) => i.draft_key.clone(),
@@ -467,6 +468,66 @@ fn diagnostic(pal: &Palette, el: &Element, key: &str) -> El {
         .radius(8.0)
         .fill(pal.accent(3).alpha(0.18))
         .child(txt(pal, msg, type_::LABEL, pal.t.text))
+}
+
+/// Icon name declared by an `icon` prop: a plain string, or an `Icon`
+/// element whose `name` prop carries it.
+fn icon_name_prop(el: &Element) -> String {
+    match el.props.get("icon") {
+        Some(Value::Str(x)) => x.clone(),
+        Some(Value::Element(e)) => {
+            let n = s(e, "name");
+            if !n.is_empty() {
+                n
+            } else {
+                e.props
+                    .values()
+                    .find_map(|v| match v {
+                        Value::Str(x) => Some(x.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default()
+            }
+        }
+        Some(v) => value_display(v),
+        None => String::new(),
+    }
+}
+
+/// Native Lucide glyph for `name`, or a visible diagnostic note when
+/// the name is unknown (never a silent text-name chip).
+fn glyph_or_note(pal: &Palette, name: &str, size: f32, color: Color, key: &str) -> El {
+    match crate::icons::icon_el(name, size, color) {
+        Some(g) => g.key(key.to_string()).label(name.to_string()),
+        None => txt(
+            pal,
+            format!("[unknown icon: {name}]"),
+            type_::MONO_CAPTION,
+            pal.accent(2),
+        )
+        .key(key.to_string()),
+    }
+}
+
+fn icon_size_of(raw: &str, default: f32) -> f32 {
+    match raw {
+        "xs" | "mini" => 14.0,
+        "sm" | "small" => 16.0,
+        "lg" | "large" => 24.0,
+        "xl" => 28.0,
+        _ => raw.parse().unwrap_or(default),
+    }
+}
+
+fn note_panel(pal: &Palette, msg: &str, key: &str) -> El {
+    col()
+        .key(key.to_string())
+        .role("alert")
+        .label(msg.to_string())
+        .padding(10.0)
+        .radius(8.0)
+        .fill(pal.accent(3).alpha(0.18))
+        .child(txt(pal, msg.to_string(), type_::LABEL, pal.t.text))
 }
 
 fn render_named<S: HostState + 'static>(
@@ -638,10 +699,23 @@ fn render_named<S: HostState + 'static>(
                 "lg" | "large" => (12.0, 6.0, type_::BODY),
                 _ => (8.0, 3.0, type_::LABEL),
             };
-            let icon_txt = match prop_elem(el, "icon") {
-                Some(ic) => format!("* {} ", s(ic, "name")),
-                None => String::new(),
+            let glyph_size = match s(el, "size").as_str() {
+                "sm" | "small" => 14.0,
+                "lg" | "large" => 20.0,
+                _ => 16.0,
             };
+            let mut inner = row().key(format!("{key}/inner")).gap(4.0).center_y();
+            let iname = icon_name_prop(el);
+            if !iname.is_empty() {
+                inner = inner.child(glyph_or_note(
+                    pal,
+                    &iname,
+                    glyph_size,
+                    pal.t.text,
+                    &format!("{key}/icon"),
+                ));
+            }
+            inner = inner.child(txt(pal, s(el, "text"), font, pal.t.text));
             rune_el()
                 .key(key.to_string())
                 .role("status")
@@ -650,12 +724,7 @@ fn render_named<S: HostState + 'static>(
                 .py(py)
                 .radius(999.0)
                 .fill(acc.alpha(0.25))
-                .child(txt(
-                    pal,
-                    format!("{icon_txt}{}", s(el, "text")),
-                    font,
-                    pal.t.text,
-                ))
+                .child(inner)
         }
         "TagBlock" => {
             let mut r = row().key(key.to_string()).w_full().gap(6.0);
@@ -674,15 +743,37 @@ fn render_named<S: HostState + 'static>(
             }
             r
         }
-        "Icon" => diagnostic(pal, el, key),
+        "Icon" => {
+            let name = resolved(ui, el, "name")
+                .map(|v| value_display(&v))
+                .unwrap_or_default();
+            // `category` names an icon set upstream; Lucide is the only
+            // bundled set, so it is accepted but does not change lookup.
+            let _category = resolved(ui, el, "category");
+            if name.is_empty() {
+                note_panel(pal, "Icon element without a name", key)
+            } else {
+                match crate::icons::icon_el(&name, 20.0, pal.t.text) {
+                    Some(g) => g.key(key.to_string()).label(format!("Icon {name}")),
+                    None => note_panel(pal, &format!("Unknown icon: {name}"), key),
+                }
+            }
+        }
         "IconText" => {
-            let mut r = row().key(key.to_string()).w_full().gap(8.0).center_y();
-            if let Some(icon) = prop_elem(el, "icon") {
-                r = r.child(txt(
+            let vertical = s(el, "layout").contains("col");
+            let mut r = if vertical { col() } else { row() }
+                .key(key.to_string())
+                .w_full()
+                .gap(8.0)
+                .center_y();
+            let iname = icon_name_prop(el);
+            if !iname.is_empty() {
+                r = r.child(glyph_or_note(
                     pal,
-                    format!("* {}", s(icon, "name")),
-                    type_::MONO_CAPTION,
+                    &iname,
+                    icon_size_of(&s(el, "iconSize"), 18.0),
                     pal.accent(0),
+                    &format!("{key}/icon"),
                 ));
             }
             let mut c = col().gap(1.0);
@@ -991,24 +1082,65 @@ fn render_rest<S: HostState + 'static>(
             r
         }
         "IconButton" => {
-            let icon_name = prop_elem(el, "icon")
-                .map(|i| s(i, "name"))
-                .unwrap_or_default();
-            let lbl = if icon_name.is_empty() {
-                s(el, "name")
-            } else {
-                icon_name
+            let icon_name = icon_name_prop(el);
+            let name = s(el, "name");
+            let box_px = match s(el, "size").as_str() {
+                "xs" | "mini" => 26.0,
+                "sm" | "small" => 30.0,
+                "lg" | "large" => 40.0,
+                "xl" => 46.0,
+                _ => 34.0,
             };
-            kit_button::<S>(
-                pal,
-                format!("* {lbl}"),
-                &s(el, "variant"),
-                false,
-                control_size_of(el),
-                key,
-                vp.form.clone(),
-                plan_of(el),
-            )
+            let variant = s(el, "variant");
+            let (fill_c, ink) = match variant.as_str() {
+                "primary" => (pal.accent(0), Color::WHITE),
+                "destructive" | "danger" => (pal.accent(2), Color::WHITE),
+                "ghost" | "tertiary" => (Color::TRANSPARENT, pal.t.text),
+                _ => (pal.t.control_off, pal.t.text),
+            };
+            let radius = match s(el, "shape").as_str() {
+                "circle" | "round" => box_px / 2.0,
+                "square" => 3.0,
+                _ => 8.0,
+            };
+            match crate::icons::icon_el(&icon_name, box_px * 0.55, ink) {
+                Some(glyph) => {
+                    let form = vp.form.clone();
+                    let plan = plan_of(el);
+                    let lbl = name.clone();
+                    rune_el()
+                        .key(key.to_string())
+                        .role("button")
+                        .label(if name.is_empty() {
+                            icon_name.clone()
+                        } else {
+                            name
+                        })
+                        .focusable(true)
+                        .size(box_px, box_px)
+                        .radius(radius)
+                        .fill(fill_c)
+                        .center()
+                        .on_press(move |st: &mut S| {
+                            submit(st.openui(), form.as_deref(), &lbl, plan.as_ref());
+                        })
+                        .child(glyph.key(format!("{key}/glyph")))
+                }
+                None => kit_button::<S>(
+                    pal,
+                    if icon_name.is_empty() {
+                        name
+                    } else {
+                        format!("[unknown icon: {icon_name}]")
+                    },
+                    &variant,
+                    false,
+                    control_size_of(el),
+                    key,
+                    vp.form.clone(),
+                    plan_of(el),
+                ),
+            }
         }
         "Tabs" => render_tabs::<S>(el, pal, ui, key, vp),
         "Accordion" => {
@@ -1749,6 +1881,26 @@ fn render_chips<S: HostState + 'static>(
             }
             colwrap = colwrap.child(cc);
         } else {
+            let fg = if selected && !disabled {
+                Color::WHITE
+            } else {
+                pal.t.text_secondary
+            };
+            let mut chip_inner = row()
+                .key(format!("{key}/item#{i}/inner"))
+                .gap(5.0)
+                .center_y();
+            let chip_icon = icon_name_prop(item);
+            if !chip_icon.is_empty() {
+                chip_inner = chip_inner.child(glyph_or_note(
+                    pal,
+                    &chip_icon,
+                    14.0,
+                    fg,
+                    &format!("{key}/item#{i}/icon"),
+                ));
+            }
+            chip_inner = chip_inner.child(txt(pal, title.clone(), type_::LABEL, fg));
             let mut chip = rune_el()
                 .key(format!("{key}/item#{i}"))
                 .role("button")
@@ -1762,16 +1914,7 @@ fn render_chips<S: HostState + 'static>(
                 } else {
                     pal.t.control_off
                 })
-                .child(txt(
-                    pal,
-                    title,
-                    type_::LABEL,
-                    if selected && !disabled {
-                        Color::WHITE
-                    } else {
-                        pal.t.text_secondary
-                    },
-                ));
+                .child(chip_inner);
             if !disabled {
                 chip = chip.on_press(press);
             }
@@ -1883,10 +2026,23 @@ fn render_carousel<S: HostState + 'static>(
         .min(pages.len() - 1);
     let page_prefix = format!("{key}/page#{idx}");
     let mut page = col().key(page_prefix.clone()).w_full().gap(8.0);
+    // Canonical-walk parity: the walk flattens the nested page lists
+    // into one element order, so page children are keyed by their
+    // flattened position (no `page#` segment). Draft identity then
+    // survives paging instead of depending on the active page index.
+    let flat: Vec<&Element> = pages.iter().flat_map(|p| p.iter().copied()).collect();
+    let flat_keys = sibling_keys(key, &flat);
+    let start = pages[..idx].iter().map(|p| p.len()).sum::<usize>();
     let kids = &pages[idx];
-    let kkeys = sibling_keys(&page_prefix, kids);
     for (j, kid) in kids.iter().enumerate() {
-        page = page.child(render_named::<S>(kid, pal, ui, &kkeys[j], j, vp));
+        page = page.child(render_named::<S>(
+            kid,
+            pal,
+            ui,
+            &flat_keys[start + j],
+            j,
+            vp,
+        ));
     }
     c = c.child(page);
     let variant = s(el, "variant");
@@ -2025,6 +2181,45 @@ fn render_modal<S: HostState + 'static>(
     placeholder
 }
 
+/// Canonical scoped keys for the element values in one Table column's
+/// `data` list, parallel to the top-level items (`None` for scalars).
+/// Mirrors the walk in lib.rs: elements are collected through nested
+/// lists, then keyed by flattened position under the column's key.
+fn data_elem_keys(col_key: &str, data: &[Value]) -> Vec<Option<String>> {
+    fn collect<'a>(items: &'a [Value], out: &mut Vec<&'a Element>) {
+        for it in items {
+            match it {
+                Value::Element(e) => out.push(e.as_ref()),
+                Value::List(l) => collect(l, out),
+                _ => {}
+            }
+        }
+    }
+    let mut elems: Vec<&Element> = Vec::new();
+    collect(data, &mut elems);
+    let flat = sibling_keys(col_key, &elems);
+    let mut next = 0usize;
+    let mut out: Vec<Option<String>> = Vec::with_capacity(data.len());
+    for item in data {
+        match item {
+            Value::Element(_) => {
+                out.push(flat.get(next).cloned());
+                next += 1;
+            }
+            Value::List(_) => {
+                let mut inner: Vec<&Element> = Vec::new();
+                if let Value::List(l) = item {
+                    collect(l, &mut inner);
+                }
+                next += inner.len();
+                out.push(None);
+            }
+            _ => out.push(None),
+        }
+    }
+    out
+}
+
 fn cell_el<S: HostState + 'static>(
     pal: &Palette,
     ui: &crate::OpenUiState,
@@ -2075,6 +2270,16 @@ fn render_table<S: HostState + 'static>(
             _ => Vec::new(),
         })
         .collect();
+    // Canonical-walk parity for element cells: the walk keys a Col's
+    // data elements under the Col's own scoped key, by flattened
+    // element position. Mirror that here so inputs inside cells use
+    // their canonical instance draft (Focus/shape stay per cell).
+    let col_keys = sibling_keys(key, &cols);
+    let cell_keys: Vec<Vec<Option<String>>> = datas
+        .iter()
+        .enumerate()
+        .map(|(ci, data)| data_elem_keys(&col_keys[ci], data))
+        .collect();
     let rows = datas.iter().map(|d| d.len()).max().unwrap_or(0);
     for ri in 0..rows {
         let mut r = row()
@@ -2083,7 +2288,9 @@ fn render_table<S: HostState + 'static>(
             .gap(8.0)
             .py(5.0);
         for (ci, data) in datas.iter().enumerate() {
-            let cell_key = format!("{key}/row#{ri}/cell#{ci}");
+            let cell_key = cell_keys[ci][ri]
+                .clone()
+                .unwrap_or_else(|| format!("{key}/row#{ri}/cell#{ci}"));
             if let Some(v) = data.get(ri) {
                 r = r.child(
                     col()
@@ -2242,18 +2449,18 @@ fn render_card_item<S: HostState + 'static>(
     match el.name.as_str() {
         "SnippetCardItem" => {
             if let Some(lhs) = prop_elem(el, "lhs") {
-                c = render_one(c, lhs, &format!("{key}/lhs"), vp);
+                c = render_one(c, lhs, &node_key(key, lhs, 0, 0), vp);
             }
             if let Some(rhs) = prop_elem(el, "rhs") {
-                c = render_one(c, rhs, &format!("{key}/rhs"), vp);
+                c = render_one(c, rhs, &node_key(key, rhs, 0, 0), vp);
             }
         }
         "OverviewCardItem" => {
             if let Some(top) = prop_elem(el, "top") {
-                c = render_one(c, top, &format!("{key}/top"), vp);
+                c = render_one(c, top, &node_key(key, top, 0, 0), vp);
             }
             if let Some(bottom) = prop_elem(el, "bottom") {
-                c = render_one(c, bottom, &format!("{key}/bottom"), vp);
+                c = render_one(c, bottom, &node_key(key, bottom, 0, 0), vp);
             }
         }
         "ContextCardItem" => {
@@ -2278,15 +2485,15 @@ fn render_card_item<S: HostState + 'static>(
         }
         "VisualCardItem" => {
             if let Some(b) = prop_elem(el, "body") {
-                c = render_one(c, b, &format!("{key}/body"), vp);
+                c = render_one(c, b, &node_key(key, b, 0, 0), vp);
             }
             if let Some(t) = prop_elem(el, "tag") {
-                c = render_one(c, t, &format!("{key}/tag"), vp);
+                c = render_one(c, t, &node_key(key, t, 0, 0), vp);
             }
         }
         "CompositeCardItem" => {
             if let Some(h) = prop_elem(el, "header") {
-                c = render_one(c, h, &format!("{key}/header"), vp);
+                c = render_one(c, h, &node_key(key, h, 0, 0), vp);
             }
             let body_kids = elems(el, "body");
             let bkeys = sibling_keys(key, &body_kids);
@@ -2302,7 +2509,7 @@ fn render_card_item<S: HostState + 'static>(
                         pe,
                         pal,
                         ui,
-                        &format!("{key}/price"),
+                        &node_key(key, pe.as_ref(), 0, 0),
                         0,
                         vp,
                     ));
@@ -2312,7 +2519,7 @@ fn render_card_item<S: HostState + 'static>(
                         be,
                         pal,
                         ui,
-                        &format!("{key}/button"),
+                        &node_key(key, be.as_ref(), 0, 0),
                         0,
                         vp,
                     ));

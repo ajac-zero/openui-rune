@@ -7,6 +7,7 @@
 //! [`rune::TextEdit`] drafts keyed by stable field keys, so a streaming
 //! commit never clobbers typing or focus (see [`OpenUiState::sync_edits`]).
 
+pub mod icons;
 pub mod registry;
 pub mod render;
 pub mod transport;
@@ -133,6 +134,27 @@ impl Controller {
             edited_fields: HashSet::new(),
             seeded_fields: HashMap::new(),
         }
+    }
+
+    /// Start a fresh document on this controller: new stream/runtime,
+    /// no retained tree, no pending effects. Host-side draft state in
+    /// `OpenUiState` is untouched (drafts are keyed by scoped instance
+    /// identity, so a re-sent identical program reattaches them).
+    /// Used when a new network response supersedes the previous one.
+    pub fn restart(&mut self) {
+        self.runtime = Runtime::new(self.lib.clone());
+        self.stream = Stream::new();
+        self.source.clear();
+        self.chunks = 0;
+        self.streaming = true;
+        self.finished = false;
+        self.overflowed = false;
+        self.retained = None;
+        self.parse_incomplete = false;
+        self.has_root_statement = false;
+        self.problems.clear();
+        self.events.clear();
+        self.pending_fetches.clear();
     }
 
     pub fn with_policy(policy: Policy) -> Controller {

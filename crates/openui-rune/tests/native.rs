@@ -607,3 +607,205 @@ ic = Input("name", "C", null, null, $c)
         "distinct form binding unchanged"
     );
 }
+
+/// Canonical-walk parity for fields nested inside synthesized
+/// containers: typing, binding sync, paging/tab switches and model
+/// edits must keep working through the one canonical key space.
+#[test]
+fn carousel_field_typing_survives_page_change_and_model_edit() {
+    let prog = r#"
+$x = "Ada"
+root = Stack([car])
+car = Carousel([[ia], [tc]])
+ia = Input("x", "X field", null, null, $x)
+tc = TextContent($x, "default")
+"#;
+    let mut rt = app_with(prog);
+    let kx = draft_of(&rt, |i| i.name == "x");
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits[&kx].text, "AdaZ", "typed on page one");
+    tap(&mut rt, "/next");
+    assert!(
+        has_label(&rt, |n| n == "AdaZ"),
+        "page two shows bound value"
+    );
+    // Model edit while the field's page is hidden must not clobber the
+    // dirty draft, and returning keeps editor + caret identity.
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("$x = \"Model\"\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    tap(&mut rt, "/prev");
+    assert_eq!(
+        rt.state.ui.edits[&kx].text, "AdaZ",
+        "draft survives paging + model edit"
+    );
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Q");
+    assert_eq!(rt.state.ui.edits[&kx].text, "AdaZQ");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$x"),
+        openui_lang::Value::Str("AdaZQ".into()),
+        "binding converged after user write"
+    );
+}
+
+#[test]
+fn tab_field_typing_survives_switch_and_back() {
+    let prog = r#"
+$x = "Ada"
+root = Stack([tabs])
+tabs = Tabs([t1, t2])
+t1 = TabItem("one", "One", [ia])
+t2 = TabItem("two", "Two", [tc])
+ia = Input("x", "X field", null, null, $x)
+tc = TextContent("second pane", "default")
+"#;
+    let mut rt = app_with(prog);
+    let kx = draft_of(&rt, |i| i.name == "x");
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits[&kx].text, "AdaZ");
+    tap(&mut rt, "/tab#1");
+    assert!(has_label(&rt, |n| n == "second pane"));
+    tap(&mut rt, "/tab#0");
+    assert_eq!(
+        rt.state.ui.edits[&kx].text, "AdaZ",
+        "draft survives tab switch away and back"
+    );
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Q");
+    assert_eq!(rt.state.ui.edits[&kx].text, "AdaZQ");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$x"),
+        openui_lang::Value::Str("AdaZQ".into())
+    );
+}
+
+#[test]
+fn modal_field_typing_survives_close_reopen_and_binding_syncs() {
+    let prog = r#"
+$open = false
+$x = "Ada"
+root = Stack([openB, mo])
+openB = Button("Open", Action([@Set($open, true)]))
+mo = Modal("Edit", $open, [ia, tc], "md")
+ia = Input("x", "X field", null, null, $x)
+tc = TextContent($x, "default")
+"#;
+    let mut rt = app_with(prog);
+    let kx = draft_of(&rt, |i| i.name == "x");
+    tap(&mut rt, "Button@openB");
+    rt.frame(1.0 / 60.0);
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits[&kx].text, "AdaZ", "typed inside modal");
+    assert!(
+        has_label(&rt, |n| n == "AdaZ"),
+        "sibling text follows binding"
+    );
+    press(&mut rt, Key::Escape);
+    rt.frame(1.0 / 60.0);
+    assert!(!has_label(&rt, |n| n == "AdaZ"), "Escape closed the modal");
+    tap(&mut rt, "Button@openB");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.ui.edits[&kx].text, "AdaZ",
+        "draft survives modal close/reopen"
+    );
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Q");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$x"),
+        openui_lang::Value::Str("AdaZQ".into()),
+        "typing after reopen writes the binding"
+    );
+}
+
+#[test]
+fn accordion_field_typing_survives_collapse_reopen() {
+    let prog = r#"
+$x = "Ada"
+root = Stack([acc])
+acc = Accordion([a1])
+a1 = AccordionItem("one", "One", [ia])
+ia = Input("x", "X field", null, null, $x)
+"#;
+    let mut rt = app_with(prog);
+    let kx = draft_of(&rt, |i| i.name == "x");
+    tap(&mut rt, "/toggle");
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits[&kx].text, "AdaZ");
+    tap(&mut rt, "/toggle");
+    tap(&mut rt, "/toggle");
+    assert_eq!(
+        rt.state.ui.edits[&kx].text, "AdaZ",
+        "draft survives collapse/reopen"
+    );
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Q");
+    assert_eq!(rt.state.ui.edits[&kx].text, "AdaZQ");
+}
+
+#[test]
+fn icons_render_native_glyphs_and_unknown_is_diagnostic() {
+    let prog = r#"
+root = Stack([icp, bad, it, tg, ib])
+icp = Icon("plane")
+bad = Icon("definitely-not-lucide")
+it = IconText(Icon("heart"), null, "sm", "Loved", null, true)
+tg = Tag("flight", Icon("Plane"), "sm", "info")
+ib = IconButton("window seat", Icon("Star"), Action([@Set($picked, true)]), "primary", "md", "circle")
+$picked = false
+"#;
+    let mut rt = app_with(prog);
+    let icons = rt.find_all_by_role("icon", "Icon plane");
+    assert_eq!(icons.len(), 1, "standalone Icon renders a glyph: {icons:?}");
+    assert!(
+        has_label(&rt, |n| n.contains("Unknown icon: definitely-not-lucide")),
+        "unknown icon is an honest diagnostic"
+    );
+    assert_eq!(
+        rt.find_all_by_role("icon", "heart").len(),
+        1,
+        "IconText glyph present"
+    );
+    assert_eq!(
+        rt.find_all_by_role("icon", "Plane").len(),
+        1,
+        "Tag glyph resolves PascalCase names"
+    );
+    // IconButton glyph presses through the normal action path.
+    tap(&mut rt, "IconButton@ib");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$picked"),
+        openui_lang::Value::Bool(true),
+        "IconButton action ran"
+    );
+}
+
+#[test]
+fn table_cell_element_field_uses_canonical_instance() {
+    let prog = r#"
+$x = "Ada"
+root = Stack([tb])
+tb = Table([c1])
+c1 = Col("Name", [ia, "plain"])
+ia = Input("x", "X field", null, null, $x)
+"#;
+    let mut rt = app_with(prog);
+    let kx = draft_of(&rt, |i| i.name == "x");
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Z");
+    assert_eq!(
+        rt.state.ui.edits[&kx].text, "AdaZ",
+        "cell input draft is the canonical instance draft"
+    );
+    assert_eq!(
+        rt.state.ui.controller.state_value("$x"),
+        openui_lang::Value::Str("AdaZ".into())
+    );
+}

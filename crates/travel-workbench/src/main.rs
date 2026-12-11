@@ -1,14 +1,20 @@
 //! Travel-planning workbench: a deterministic, keyless replay of a model
-//! streaming OpenUI Lang. The left pane is the native Rune UI produced by
-//! the `openui-rune` renderer; the right pane shows the exact OpenUI source
-//! arriving so far. No model API, no network: fetches are answered by a
-//! fixed host tool (`trip_data` in program.rs).
+//! streaming OpenUI Lang by default, or the same renderer fed over real
+//! HTTP (raw or SSE) from a host-configured endpoint. The left pane is
+//! the native Rune UI produced by the `openui-rune` renderer; the right
+//! pane shows the exact OpenUI source arriving so far. The bundled
+//! fixture server is synthetic source over real localhost transport —
+//! never a live model. Fetches are answered by a fixed host tool
+//! (`trip_data` in program.rs).
 
 mod program;
 
+use openui_rune::transport::{
+    StreamConfig, StreamFormat, TransportEvent, TransportHandle, start_stream,
+};
 use openui_rune::{Controller, HostState, OpenUiState};
 use rune::tok::{self, type_};
-use rune::{AppSpec, Cx, El, ScrollSpec, Tx, col, el, row, text};
+use rune::{AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -20,6 +26,12 @@ enum Phase {
     Done,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mode {
+    Replay,
+    Network,
+}
+
 pub struct State {
     ui: OpenUiState,
     phase: Phase,
@@ -27,6 +39,37 @@ pub struct State {
     next_at: f64,
     edit_at: f64,
     last_event: String,
+    mode: Mode,
+    transport: Option<TransportHandle>,
+    net_gen: u64,
+    net_origin: String,
+    net_format_label: String,
+    net_error: Option<String>,
+    net_done: bool,
+    pending_restart: bool,
+    endpoint: TextEdit,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            ui: OpenUiState::new(),
+            phase: Phase::Idle,
+            sent: 0,
+            next_at: 0.0,
+            edit_at: 0.0,
+            last_event: String::new(),
+            mode: Mode::Replay,
+            transport: None,
+            net_gen: 0,
+            net_origin: String::new(),
+            net_format_label: "SSE".to_string(),
+            net_error: None,
+            net_done: false,
+            pending_restart: false,
+            endpoint: TextEdit::new("http://127.0.0.1:18765/sse"),
+        }
+    }
 }
 
 impl HostState for State {
@@ -77,6 +120,14 @@ fn push_up_to(state: &mut State, target: usize) {
 }
 
 fn restart(state: &mut State) {
+    if let Some(h) = state.transport.take() {
+        h.cancel();
+    }
+    state.net_gen += 1;
+    state.mode = Mode::Replay;
+    state.net_error = None;
+    state.net_done = false;
+    state.pending_restart = false;
     state.ui = OpenUiState {
         controller: Controller::new(),
         ..OpenUiState::new()
@@ -87,7 +138,130 @@ fn restart(state: &mut State) {
     state.last_event = String::new();
 }
 
+/// Host-selected stream endpoint format: explicit env override wins,
+/// else a `/raw` path selects raw and everything else SSE.
+fn endpoint_format(url: &str) -> StreamFormat {
+    match std::env::var("OPENUI_STREAM_FORMAT").as_deref() {
+        Ok("raw") => StreamFormat::Raw,
+        Ok("sse") => StreamFormat::Sse,
+        _ => {
+            if url.contains("/raw") {
+                StreamFormat::Raw
+            } else {
+                StreamFormat::Sse
+            }
+        }
+    }
+}
+
+/// Start (or restart) a network stream from the endpoint field. The
+/// previous document stays visible until the first bytes of the new
+/// response arrive (pending restart), so a failed connect never blanks
+/// usable UI. Any credential comes from the host's local environment
+/// (`OPENUI_STREAM_AUTH`) and is never displayed.
+fn connect(state: &mut State) {
+    if let Some(h) = state.transport.take() {
+        h.cancel();
+    }
+    state.net_gen += 1;
+    let url = state.endpoint.text.trim().to_string();
+    let format = endpoint_format(&url);
+    state.net_format_label = match format {
+        StreamFormat::Raw => "raw".to_string(),
+        StreamFormat::Sse => "SSE".to_string(),
+    };
+    state.net_origin = StreamConfig::origin_of(&url).unwrap_or_else(|| "invalid URL".to_string());
+    let mut cfg = StreamConfig::new(url, format);
+    if let Ok(auth) = std::env::var("OPENUI_STREAM_AUTH") {
+        if !auth.is_empty() {
+            cfg.authorization = Some(auth);
+        }
+    }
+    state.transport = Some(start_stream(cfg, state.net_gen));
+    state.mode = Mode::Network;
+    state.pending_restart = true;
+    state.net_error = None;
+    state.net_done = false;
+}
+
+fn stop_network(state: &mut State) {
+    if let Some(h) = state.transport.take() {
+        h.cancel();
+    }
+    state.net_gen += 1;
+    state.pending_restart = false;
+    state.net_error = Some("cancelled by user".to_string());
+    state.net_done = false;
+}
+
+/// Drain transport events into the controller. Returns true when UI
+/// state changed. Generation fencing lives in the handle: after a
+/// restart/stop, stale events are dropped by generation mismatch.
+fn pump_network(state: &mut State) -> bool {
+    let Some(handle) = state.transport.as_mut() else {
+        return false;
+    };
+    let events = handle.poll();
+    if events.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    let mut terminal = false;
+    for ev in events {
+        match ev {
+            TransportEvent::Text(t) => {
+                if state.pending_restart {
+                    state.ui.controller.restart();
+                    state.pending_restart = false;
+                }
+                state.ui.controller.push_chunk(&t, false);
+                state.ui.sync_edits();
+                resolve(state);
+                changed = true;
+            }
+            TransportEvent::Final(t) => {
+                if state.pending_restart {
+                    state.ui.controller.restart();
+                    state.pending_restart = false;
+                }
+                state.ui.controller.set_source(&t, true);
+                state.ui.sync_edits();
+                resolve(state);
+                state.net_done = true;
+                terminal = true;
+                changed = true;
+            }
+            TransportEvent::Edit(patch) => {
+                if state.pending_restart {
+                    state.ui.controller.restart();
+                    state.pending_restart = false;
+                }
+                state.ui.controller.apply_edit(&patch);
+                state.ui.sync_edits();
+                changed = true;
+            }
+            TransportEvent::Done => {
+                state.net_done = true;
+                terminal = true;
+                changed = true;
+            }
+            TransportEvent::Failed(m) => {
+                state.net_error = Some(m);
+                terminal = true;
+                changed = true;
+            }
+        }
+    }
+    if terminal {
+        state.transport = None;
+    }
+    changed
+}
+
 fn poll(state: &mut State, t: f64, _tx: &mut Tx) -> bool {
+    if state.mode == Mode::Network {
+        return pump_network(state);
+    }
     match state.phase {
         Phase::Streaming => {
             if t < state.next_at {
@@ -116,6 +290,27 @@ fn poll(state: &mut State, t: f64, _tx: &mut Tx) -> bool {
 }
 
 fn status_line(state: &State) -> String {
+    if state.mode == Mode::Network {
+        if let Some(err) = &state.net_error {
+            return format!(
+                "⚠ Network stream failed: {err} — previous UI retained · press Connect to retry"
+            );
+        }
+        if state.transport.is_some() {
+            return format!(
+                "● Network {} stream from {} — real HTTP transport of a synthetic fixture source, not a live model · try typing in the form now",
+                state.net_format_label, state.net_origin
+            );
+        }
+        if state.net_done {
+            return format!(
+                "✓ Network stream complete from {} — synthetic fixture source over real HTTP, not live AI · try the form",
+                state.net_origin
+            );
+        }
+        return "Network mode — press Connect to stream from the endpoint (Play replay stays keyless and offline)"
+            .to_string();
+    }
     let total = program::PROGRAM.len();
     let pct = (state.sent * 100).checked_div(total).unwrap_or(0);
     match state.phase {
@@ -136,6 +331,48 @@ fn status_line(state: &State) -> String {
                 .to_string()
         }
     }
+}
+
+fn net_row(state: &State, kit: &Kit, dark: bool) -> El {
+    let active = state.transport.is_some();
+    let (label, variant) = if active {
+        ("Stop", ButtonVariant::Danger)
+    } else {
+        ("Connect", ButtonVariant::Neutral)
+    };
+    let btn = Button::new(label)
+        .variant(variant)
+        .control_size(ControlSize::Regular)
+        .on_press(|s: &mut State, _tx: &mut Tx| {
+            if s.transport.is_some() {
+                stop_network(s);
+            } else {
+                connect(s);
+            }
+            s.mode = Mode::Network;
+        })
+        .build(kit)
+        .key("net-toggle");
+    let input = text_input(&state.endpoint, type_::BODY)
+        .key("endpoint-input")
+        .label("Stream endpoint URL")
+        .role("textbox")
+        .grow(1.0)
+        .h(36.0)
+        .px(10.0)
+        .on_edit(|s: &mut State| &mut s.endpoint);
+    row()
+        .key("net-row")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(input)
+        .child(
+            text(state.net_format_label.clone())
+                .font(type_::LABEL)
+                .color(tok::theme(dark).text_secondary),
+        )
+        .child(btn)
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
@@ -162,13 +399,18 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .child(play))
         .child(text("AI answers with a native interface, not a wall of text. The OpenUI source streams in on the right; the real native UI renders on the left, progressively.")
             .font(type_::BODY).color(t.text_secondary).w_full().wrap())
-        .child(text(status_line(state)).font(type_::LABEL).color(tok::accent(0, dark)).w_full().key("stream-status"));
+        .child(text(status_line(state)).font(type_::LABEL).color(tok::accent(0, dark)).w_full().key("stream-status"))
+        .child(net_row(state, &kit, dark));
 
     // Left: generated native UI. Modal dialogs mount into the overlay
     // layer returned alongside the base tree.
     let (generated, layer) = if ui.controller.tree().is_none() {
         (
-            text("Nothing streamed yet — press Play replay and watch native UI appear here as the OpenUI source arrives.")
+            text(if state.mode == Mode::Network {
+                "Nothing streamed yet — press Connect and watch native UI appear here as the OpenUI source arrives over HTTP."
+            } else {
+                "Nothing streamed yet — press Play replay and watch native UI appear here as the OpenUI source arrives."
+            })
                 .font(type_::BODY).color(t.text_secondary).w_full().wrap().key("empty-state"),
             Vec::new(),
         )
@@ -270,11 +512,15 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 .w_full(),
         )
         .child(
-            text(format!(
-                "{} / {} bytes received",
-                received.len(),
-                program::PROGRAM.len().max(received.len())
-            ))
+            text(if state.mode == Mode::Network {
+                format!("{} bytes received", received.len())
+            } else {
+                format!(
+                    "{} / {} bytes received",
+                    received.len(),
+                    program::PROGRAM.len().max(received.len())
+                )
+            })
             .font(type_::MONO_CAPTION)
             .color(t.text_secondary)
             .w_full(),
@@ -341,14 +587,31 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
 }
 
 fn init() -> State {
-    State {
-        ui: OpenUiState::new(),
-        phase: Phase::Streaming,
-        sent: 0,
-        next_at: 0.4,
-        edit_at: 0.0,
-        last_event: String::new(),
+    let mut st = State::default();
+    st.phase = Phase::Streaming;
+    st.next_at = 0.4;
+    // Host selects the initial endpoint via CLI (--url) or environment
+    // (OPENUI_STREAM_URL); the header field stays editable either way.
+    let args: Vec<String> = std::env::args().collect();
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--url" && i + 1 < args.len() {
+            st.endpoint = TextEdit::new(args[i + 1].clone());
+            i += 2;
+        } else {
+            i += 1;
+        }
     }
+    if let Ok(url) = std::env::var("OPENUI_STREAM_URL")
+        && !url.is_empty()
+    {
+        st.endpoint = TextEdit::new(url);
+    }
+    st.net_format_label = match endpoint_format(&st.endpoint.text) {
+        StreamFormat::Raw => "raw".to_string(),
+        StreamFormat::Sse => "SSE".to_string(),
+    };
+    st
 }
 
 fn scene_idle(s: &mut State) {
@@ -410,6 +673,7 @@ mod tests {
             next_at: 0.0,
             edit_at: 0.0,
             last_event: String::new(),
+            ..Default::default()
         };
         push_up_to(&mut s, program::PROGRAM.len());
         let tree = s.ui.controller.tree().expect("root");
@@ -525,6 +789,7 @@ mod tests {
             next_at: 0.0,
             edit_at: 0.0,
             last_event: String::new(),
+            ..Default::default()
         };
         // Stream most of the program (form present), hold before the end.
         push_up_to(&mut s, program::PROGRAM.len() * 93 / 100);
@@ -626,6 +891,7 @@ mod tests {
             next_at: 0.0,
             edit_at: 0.0,
             last_event: String::new(),
+            ..Default::default()
         };
         push_up_to(&mut s, program::PROGRAM.len());
         // Normal 1240x820 window: every target is reached by scrolling
@@ -715,5 +981,217 @@ mod tests {
             !has_label(&rt, |n| n.starts_with("Flights land 11:40")),
             "Close button closed the modal"
         );
+    }
+
+    /// Spawn the loopback fixture server (`--port 0`) and return its
+    /// base URL and child handle. The binary sits next to the test
+    /// binary's debug dir; build it first (`cargo build --bin
+    /// fixture_server`) when running this one test in isolation.
+    fn spawn_fixture() -> (String, std::process::Child) {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        let exe = std::env::current_exe().expect("test exe");
+        // Test binaries may live in `target/debug/deps/` or under
+        // `target/debug/build/<pkg>/<hash>/`; walk up to the profile
+        // dir that holds the sibling `fixture_server` binary.
+        let mut dir = exe.parent().expect("test exe dir").to_path_buf();
+        let mut server = dir.join("fixture_server");
+        for _ in 0..6 {
+            if server.exists() {
+                break;
+            }
+            match dir.parent() {
+                Some(parent) => {
+                    dir = parent.to_path_buf();
+                    server = dir.join("fixture_server");
+                }
+                None => break,
+            }
+        }
+        assert!(
+            server.exists(),
+            "fixture_server binary missing at {server:?}; \
+             run `cargo build -p travel-workbench --bin fixture_server` first"
+        );
+        let mut child = Command::new(server)
+            .arg("--port")
+            .arg("0")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn fixture server");
+        let stdout = child.stdout.take().expect("server stdout");
+        let mut line = String::new();
+        BufReader::new(stdout)
+            .read_line(&mut line)
+            .expect("read listening line");
+        let port = line
+            .trim()
+            .rsplit(':')
+            .next()
+            .expect("port in listening line")
+            .to_string();
+        (format!("http://127.0.0.1:{port}"), child)
+    }
+
+    /// Pump transport events (the headless Runtime does not run the
+    /// windowed poll callback) until `pred` holds or the real-time
+    /// budget runs out. Returns the final predicate value.
+    fn pump_until(
+        rt: &mut Runtime<State>,
+        pred: impl Fn(&State) -> bool,
+        budget: std::time::Duration,
+    ) -> bool {
+        let start = std::time::Instant::now();
+        loop {
+            rt.update(|st: &mut State, _: &mut Tx| {
+                pump_network(st);
+            });
+            rt.frame(1.0 / 60.0);
+            if pred(&rt.state) {
+                return true;
+            }
+            if start.elapsed() >= budget {
+                return pred(&rt.state);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    }
+
+    #[test]
+    fn headless_network_typing_cancel_and_failure_keep_ui() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = State {
+                ui: OpenUiState::new(),
+                phase: Phase::Idle,
+                sent: 0,
+                next_at: 0.0,
+                edit_at: 0.0,
+                last_event: String::new(),
+                ..Default::default()
+            };
+            s.endpoint = TextEdit::new(format!("{base}/raw"));
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.frame(0.0);
+            rt.update(|st: &mut State, _: &mut Tx| connect(st));
+            assert_eq!(rt.state.mode, Mode::Network);
+            // Wait until the streamed form exists, then type while the
+            // rest of the /raw stream is still in flight.
+            let form_ready = pump_until(
+                &mut rt,
+                |st| {
+                    st.ui
+                        .controller
+                        .field_instances()
+                        .iter()
+                        .any(|i| i.form.as_deref() == Some("prefs") && i.name == "name")
+                },
+                std::time::Duration::from_secs(15),
+            );
+            assert!(form_ready, "network stream produced the prefs form");
+            let name_key = draft_of(&rt, "name");
+            tap_scrolled(&mut rt, "Input@nameInput");
+            assert!(
+                focused(&rt).contains("Input@nameInput"),
+                "runtime focus on name input during transport: {}",
+                focused(&rt)
+            );
+            type_text(&mut rt, "Z");
+            let during = rt.state.ui.edits[&name_key].text.clone();
+            assert!(during.contains('Z'), "typed during stream: {during:?}");
+            // Stream completes (raw EOF ends it); the draft and focus
+            // must survive the later commits.
+            let done = pump_until(
+                &mut rt,
+                |st| st.net_done || st.net_error.is_some(),
+                std::time::Duration::from_secs(15),
+            );
+            assert!(done, "stream reached a terminal state");
+            assert!(
+                rt.state.net_error.is_none(),
+                "clean stream, no error: {:?}",
+                rt.state.net_error
+            );
+            assert!(rt.state.net_done, "stream marked done");
+            assert!(
+                focused(&rt).contains("Input@nameInput"),
+                "focus retained after stream end: {}",
+                focused(&rt)
+            );
+            assert_eq!(
+                rt.state.ui.edits[&name_key].text, during,
+                "draft survives stream completion"
+            );
+            type_text(&mut rt, "!");
+            assert_eq!(
+                rt.state.ui.edits[&name_key].text,
+                format!("{during}!"),
+                "typing continues in the same field after transport"
+            );
+            let kept = rt.state.ui.edits[&name_key].text.clone();
+
+            // Cancel/restart fencing: start a new stream, cancel it at
+            // once; nothing stale may mutate the current document.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/raw"));
+                connect(st);
+                stop_network(st);
+            });
+            let fenced = pump_until(
+                &mut rt,
+                |st| st.mode == Mode::Network && st.transport.is_none(),
+                std::time::Duration::from_secs(5),
+            );
+            assert!(fenced, "cancelled stream is no longer live");
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            rt.update(|st: &mut State, _: &mut Tx| {
+                pump_network(st);
+            });
+            rt.frame(1.0 / 60.0);
+            assert_eq!(
+                rt.state.ui.edits[&name_key].text, kept,
+                "cancelled stream did not mutate the document"
+            );
+            assert_eq!(
+                rt.state.ui.controller.tree().map(|t| t.name.as_str()),
+                Some("Stack"),
+                "prior UI intact after cancel"
+            );
+
+            // Network failure leaves the usable prior UI in place.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/fail"));
+                connect(st);
+            });
+            let failed = pump_until(
+                &mut rt,
+                |st| st.net_error.is_some(),
+                std::time::Duration::from_secs(15),
+            );
+            assert!(failed, "HTTP 500 surfaced as a transport error");
+            assert_eq!(
+                rt.state.ui.edits[&name_key].text, kept,
+                "draft intact after network failure"
+            );
+            assert_eq!(
+                rt.state.ui.controller.tree().map(|t| t.name.as_str()),
+                Some("Stack"),
+                "prior UI intact after network failure"
+            );
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
     }
 }

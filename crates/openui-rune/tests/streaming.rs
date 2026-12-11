@@ -239,15 +239,14 @@ fn unknown_component_is_diagnostic_not_supported() {
         82,
         "native={native} partial={partial} diagnostic={diag} via-parent={via}"
     );
-    // Image components render no pixels and Icon no glyphs: diagnostic
-    // only, never partial support.
+    // Image components render no pixels yet: diagnostic only, never
+    // partial support.
     for n in [
         "Image",
         "ImageBlock",
         "ImageGallery",
         "ImageText",
         "ImageTextLarge",
-        "Icon",
     ] {
         assert_eq!(
             openui_rune::registry::support(n),
