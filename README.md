@@ -20,7 +20,10 @@ Anomaly. Third-party pins and licences: [THIRD_PARTY.md](THIRD_PARTY.md).
   host-tool query answer followed by an incremental model-style edit.
 
 The replay is deterministic and keyless: no model API, no network. The
-`trip_data` query is answered by a fixed host tool in the demo.
+`trip_data` query is answered by a fixed host tool in the demo. A header
+endpoint field plus **Connect / Stop** switches the same window to real
+HTTP streaming (see below); the status line always says which mode is
+live — deterministic replay is never dressed up as a live model.
 
 ## Prerequisites
 
@@ -60,6 +63,45 @@ Keyless CLI replay of any OpenUI file through the same runtime/renderer tree:
 cargo run -p travel-workbench --bin openui-replay -- my.oui --chunk 64 --edit edit.oui
 ```
 
+## Real HTTP/SSE streaming (localhost fixture, no model)
+
+Two commands: start the keyless fixture server (serves the demo program
+in delayed raw/SSE chunks, an edit, and a PNG photo), then connect the
+windowed demo to it.
+
+```sh
+cargo run -p travel-workbench --bin fixture_server -- --port 18765
+cargo run -p travel-workbench -- --url http://127.0.0.1:18765/sse
+```
+
+`--url` (or `OPENUI_STREAM_URL`, or typing in the header field and
+pressing Connect) selects the endpoint; model output never chooses URLs.
+Routes: `/raw` chunked UTF-8, `/sse` JSON-envelope deltas + heartbeat +
+edit + done, `/sse-lines` named events with CRLF/multi-line data,
+`/img.png`, `/img-redirect`, `/fail` (HTTP 500), `/drop` (SSE EOF with
+no `done`). This is **real transport of synthetic source, not a live
+model**; the UI labels it "network" honestly.
+
+Wire format (host-configured, GET only):
+
+- **raw**: the response body is the OpenUI source as UTF-8, streamed;
+  clean EOF ends the document.
+- **SSE**: `text/event-stream`. Events: `delta` (default `data:` lines
+  carry source text; a `{"type":"delta","text":…}` JSON envelope is also
+  accepted), `final` (complete replacement document), `edit`
+  (incremental patch), `done` (explicit end), `error` (server message).
+  Comments/heartbeats are ignored. EOF without `done`/`final` is a
+  failure, never silent completion.
+
+Transport rules: worker thread (render/input never block), incremental
+UTF-8 across byte boundaries, bounded 4 MiB / 64-event buffering, manual
+redirects (max 3, every hop re-validated http(s)), optional
+`OPENUI_STREAM_AUTH` bearer from the local environment only (dropped on
+cross-origin redirects, never shown), generation fencing so a
+cancelled/restarted stream can never mutate the current document, and
+no automatic replay of requests. A failed connect leaves the previous
+UI fully usable with the error shown.
+
 ## Test
 
 ```sh
@@ -80,7 +122,14 @@ blocks Save, a valid submit records a payload and shows the success callout,
 and Select/Modal (Escape and Close) really change runtime state.
 `tests/native.rs` adds repeated-statement instance identity, reorder focus
 retention, slider drag/keyboard, modal backdrop/trap, carousel paging, and
-Reset-while-invalid regressions through the same headless Runtime.
+Reset-while-invalid regressions through the same headless Runtime, plus
+canonical-walk parity for fields inside Carousel/Tabs/Modal/Accordion/
+Table cells, Lucide glyph rendering with unknown-icon diagnostics,
+loopback image loading (pixels/redirect/blocked/404/SVG-failed),
+DatePicker single+range selection with dirty/pristine model-edit
+policy, EditableTable runtime write-back into submissions, and a
+windowed-path network test (typing during `/raw` transport on the real
+Runtime, cancel fencing, `/fail` keeps prior UI).
 
 ## Architecture
 
@@ -105,13 +154,19 @@ model chunks ─► openui-lang Stream ─► Runtime (state/forms/queries/actio
 - `crates/travel-workbench` — demo app (host chrome + replay clock + scenes)
   and the `openui-replay` CLI. The demo UI itself is 100% OpenUI Lang in
   `src/program.rs`; there is no hand-built parallel dashboard.
-- Later real HTTP/SSE input just calls `Controller::push_chunk` from a
-  network task; the renderer and edit policy do not change.
+- `transport` — host-configured HTTP streaming (`StreamConfig`,
+  worker thread, bounded channels, generation fencing); hosts pump it
+  and feed `Controller::{push_chunk,set_source,apply_edit}`.
+- `assets` — host-policy image fetching/decoding on a bounded worker
+  pool with a URL cache; the renderer reads `Controller::asset_view`.
+- `icons` — pinned Lucide catalog (normalized lookup, restricted-SVG
+  admission, cached `OwnedIcon` identity).
 
 Security: model output is untrusted. The runtime is effect-based (no
 eval/shell/network by itself); fetches only run through the host's tool
 function, `@OpenUrl` is emitted only for allowlisted https hosts
-(default: burnthechat.com), and source/chunk/event counts are bounded in
+(default: burnthechat.com), image URLs fetch only under the host image
+policy above, and source/chunk/event/image counts are bounded in
 `Controller`.
 
 ## Support matrix
@@ -128,10 +183,16 @@ explicit diagnostic and count as unsupported.
 
 | Class | Count | Components (supported props / gaps) |
 |---|---|---|
-| Native | 38 | Stack, Card (all layout props incl. align/justify/wrap), CardHeader, TextContent, Callout, TextCallout, CodeBlock, InlineHeader, BarChart (grouped/stacked, y ticks), LineChart, AreaChart (linear/smooth, y ticks), HorizontalBarChart (category labels, x ticks), SingleStackedBarChart, ScatterChart (x/y ticks), Form, FormControl, Label, Input (password masks), TextArea, Select (inline list; size), Slider (kit drag/keyboard/range), CheckBoxGroup, RadioGroup, Chips, OptionCards (disabled honoured), Button (size), Buttons, Tabs, Accordion, Steps, Separator (orientation), TagBlock, EntityList, Text, BoldText, MetricIndicatorInline, MetricIndicatorWithStrikethrough (trend), Modal (kit Dialog: backdrop, Escape, focus trap/restore) |
-| Partial | 19 | MarkDownRenderer (kit-parsed; variant ignored, links inert), Table (Col.type formatting not applied), EditableTable (draft-only cells; no write-back), PieChart (appearance ignored), RadialChart (variant/appearance ignored), RadarChart (no axis labels), DatePicker (text field; no calendar), SwitchGroup (variant ignored), IconButton (icon name text, no glyphs; shape ignored), Carousel (real paging; variant presentation approximated), Tag (icon glyph missing), ListBlock (image variant: no pixels), ListItem (image prop unrendered), IconText (icon glyph missing), Snippet/Overview/Context/Composite/Visual CardBlocks (responsive/action ignored; item gaps assessed via blocks) |
-| Diagnostic | 6 | Image, ImageBlock, ImageGallery, ImageText, ImageTextLarge, Icon — no pixels/glyphs are loaded; labelled diagnostic panels only, never counted as support |
+| Native | 42 | Stack, Card (all layout props incl. align/justify/wrap), CardHeader, TextContent, Callout, TextCallout, CodeBlock, InlineHeader, BarChart (grouped/stacked, y ticks), LineChart, AreaChart (linear/smooth, y ticks), HorizontalBarChart (category labels, x ticks), SingleStackedBarChart, ScatterChart (x/y ticks), Form, FormControl, Label, Input (password masks), TextArea, Select (inline list; size), DatePicker (kit calendar, keyboard nav; single + range), Slider (kit drag/keyboard/range), CheckBoxGroup, RadioGroup, Chips (item icons), OptionCards (disabled honoured), Button (size), Buttons, Tabs, Accordion, Steps, Separator (orientation), TagBlock, Tag (lucide glyph), Icon (lucide glyph; unknown = diagnostic), EditableTable (runtime write-back; submissions carry edits; number columns), EntityList, Text, BoldText, MetricIndicatorInline, MetricIndicatorWithStrikethrough (trend), Modal (kit Dialog: backdrop, Escape, focus trap/restore) |
+| Partial | 21 | MarkDownRenderer (kit-parsed; variant ignored, links inert), Table (number alignment only; other Col.type formatting not applied), PieChart (appearance ignored), RadialChart (variant/appearance ignored), RadarChart (axis labels listed under chart), SwitchGroup (variant styling ignored), IconButton (real glyph; shape approximated; unknown icon = labelled fallback button), Carousel (real paging; variant presentation approximated), ListBlock (size ignored), ListItem (image thumb via policy), IconText (glyph real; iconVariant ignored), Image, ImageBlock, ImageGallery, ImageText, ImageTextLarge (real raster pixels under host policy; SVG sources not decoded), Snippet/Overview/Context/Composite/Visual CardBlocks (responsive/action ignored; item gaps assessed via blocks) |
+| Diagnostic | 0 | No catalog component is diagnostic-only. Unknown component names still render a labelled diagnostic and count as unsupported. |
 | Via parent | 19 | Col (Table), Series, Slice, ScatterSeries, Point (charts), SelectItem (Select), CheckBoxItem, RadioItem, SwitchItem, ChipItem, OptionCard, TabItem, AccordionItem, StepsItem, SnippetCardItem, OverviewCardItem, ContextCardItem, CompositeCardItem, VisualCardItem — data-only children assessed through their parents; standalone use renders a diagnostic note |
+
+Synthesized containers (Carousel pages, Tabs panes, Modal layer, Table
+element cells, card-item slots) key their children with the same
+canonical walk `Controller::field_instances` uses, so inputs nested in
+them keep one draft identity through paging, tab switches, modal
+open/close and model edits (covered by native tests).
 
 Field identity: draft/caret/focus state is owned by the canonical scoped
 instance key (`Controller::field_instances` — scope path + statement +
@@ -152,12 +213,35 @@ Language/runtime conformance is the pinned runtime's (59 program + 12
 interaction fixture cases, vendored and green here) and is separate from
 the component classes above.
 
+## macOS playtest packaging (prepared, not yet run on a Mac)
+
+The Mac Outpost was offline for this milestone, so no macOS binary has
+been built or tested yet — Linux cannot produce or prove one. When a
+Mac is available:
+
+```sh
+scripts/preflight-macos.sh    # read-only prerequisite report
+scripts/package-macos.sh      # builds (locked), bundles .app, ad-hoc signs
+```
+
+`package-macos.sh` refuses to run off macOS, targets the host arch by
+default (`--arch arm64|x86_64`), stages `dist/TravelWorkbench.app`
+with the offline demo program, notices and fixture photo, and mirrors
+the Info.plist shape Rune's own `scripts/mac-app` writes
+(LSMinimumSystemVersion 13.0). The bundle is ad-hoc signed, **not**
+notarized (no credentials, no paid services): first launch needs
+right-click → Open or `xattr -dr com.apple.quarantine`. Actual
+macOS windowed/GPU acceptance remains pending real Mac execution.
+
 ## Limitations / not yet
 
-- No live model/HTTP input in this milestone (replay is labelled as such);
-  prompt generation and `dataSources` are upstream runtime gaps.
-- No remote images (image components are diagnostic panels), no lucide
-  glyph rendering; markdown is parsed by the Rune kit widget with links
-  inert.
+- No live model endpoint is bundled (any host-configured OpenAI-style
+  SSE endpoint that speaks the documented envelope can be used via
+  `--url`); prompt generation and `dataSources` are upstream runtime gaps.
+- SVG **images** are not decoded (failed state shown); SVG **icons**
+  render natively. Markdown is parsed by the Rune kit widget with links
+  inert. Card-block responsive/action props and a few cosmetic props
+  (Pie/Radial appearance, SwitchGroup variant, IconText iconVariant)
+  remain Partial — see the matrix.
 - Linux software-Vulkan (SwiftShader) captures only; macOS/Windows/GPU
   windows not verified from this environment.

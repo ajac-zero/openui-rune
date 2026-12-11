@@ -355,6 +355,7 @@ fn net_row(state: &State, kit: &Kit, dark: bool) -> El {
         })
         .build(kit)
         .key("net-toggle");
+    let theme = tok::theme(dark);
     let input = text_input(&state.endpoint, type_::BODY)
         .key("endpoint-input")
         .label("Stream endpoint URL")
@@ -362,6 +363,8 @@ fn net_row(state: &State, kit: &Kit, dark: bool) -> El {
         .grow(1.0)
         .h(36.0)
         .px(10.0)
+        .fill(theme.control_off)
+        .color(theme.text)
         .on_edit(|s: &mut State| &mut s.endpoint);
     row()
         .key("net-row")

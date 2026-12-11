@@ -28,7 +28,7 @@
                   0.0,
                   0.0,
                   1240.0,
-                  77.3
+                  117.3
                 ],
                 "children": [
                   {
@@ -76,6 +76,68 @@
                     "key": "stream-status",
                     "name": "Press Play — deterministic replay, no model or network",
                     "role": "label"
+                  },
+                  {
+                    "bounds": [
+                      18.0,
+                      81.3,
+                      1204.0,
+                      36.0
+                    ],
+                    "children": [
+                      {
+                        "actions": [
+                          "click",
+                          "focus",
+                          "set-value",
+                          "replace-selected-text",
+                          "set-text-selection"
+                        ],
+                        "bounds": [
+                          18.0,
+                          81.3,
+                          1088.7,
+                          36.0
+                        ],
+                        "key": "endpoint-input",
+                        "name": "Stream endpoint URL",
+                        "role": "multiline-text-input",
+                        "selection": [
+                          1,
+                          26,
+                          1,
+                          26
+                        ],
+                        "value": "http://127.0.0.1:18765/sse"
+                      },
+                      {
+                        "bounds": [
+                          1114.7,
+                          91.8,
+                          22.8,
+                          15.0
+                        ],
+                        "name": "SSE",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "click",
+                          "focus"
+                        ],
+                        "bounds": [
+                          1145.4,
+                          87.3,
+                          76.6,
+                          24.0
+                        ],
+                        "key": "net-toggle",
+                        "name": "Connect",
+                        "role": "button"
+                      }
+                    ],
+                    "key": "net-row",
+                    "role": "group"
                   }
                 ],
                 "key": "demo-header",
@@ -84,9 +146,9 @@
               {
                 "bounds": [
                   0.0,
-                  87.3,
+                  127.3,
                   1240.0,
-                  680.8
+                  640.8
                 ],
                 "children": [
                   {
@@ -97,9 +159,9 @@
                     ],
                     "bounds": [
                       18.0,
-                      87.3,
+                      127.3,
                       790.0,
-                      680.8
+                      640.8
                     ],
                     "children": [
                       {
@@ -108,7 +170,7 @@
                         ],
                         "bounds": [
                           32.0,
-                          101.3,
+                          141.3,
                           762.0,
                           16.3
                         ],
@@ -131,15 +193,15 @@
                   {
                     "bounds": [
                       822.0,
-                      87.3,
+                      127.3,
                       400.0,
-                      680.8
+                      640.8
                     ],
                     "children": [
                       {
                         "bounds": [
                           836.0,
-                          101.3,
+                          141.3,
                           372.0,
                           15.0
                         ],
@@ -149,7 +211,7 @@
                       {
                         "bounds": [
                           836.0,
-                          124.3,
+                          164.3,
                           372.0,
                           15.0
                         ],
@@ -159,9 +221,9 @@
                       {
                         "bounds": [
                           836.0,
-                          147.3,
+                          187.3,
                           372.0,
-                          606.8
+                          566.8
                         ],
                         "key": "source-lines",
                         "role": "group"
@@ -301,7 +363,7 @@
         0.0,
         0.0,
         1240.0,
-        77.25
+        117.25
       ],
       "role": "group",
       "scale": 1.0
@@ -516,7 +578,188 @@
     },
     {
       "backdropBlur": 0.0,
-      "baseline": 113.75,
+      "baseline": 93.75,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "net-row",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/travel-workbench/demo-header/net-row",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        81.25,
+        1204.0,
+        36.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 93.75,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "endpoint-input",
+      "label": "Stream endpoint URL",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/travel-workbench/demo-header/net-row/endpoint-input",
+      "radius": 0.0,
+      "rect": [
+        18.0,
+        81.25,
+        1088.66,
+        36.0
+      ],
+      "role": "textbox",
+      "scale": 1.0,
+      "text": "http://127.0.0.1:18765/sse",
+      "textSize": [
+        152.69,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 103.25,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/travel-workbench/demo-header/net-row/#1",
+      "radius": 0.0,
+      "rect": [
+        1114.66,
+        91.75,
+        22.74,
+        15.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "SSE",
+      "textSize": [
+        22.74,
+        15.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 15.0,
+        "size": 12.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 103.75,
+      "blur": 0.0,
+      "fill": "#1c1d20ff",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "net-toggle",
+      "label": "Connect",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/travel-workbench/demo-header/net-row/net-toggle",
+      "radius": 6.0,
+      "rect": [
+        1145.41,
+        87.25,
+        76.59,
+        24.0
+      ],
+      "role": "button",
+      "scale": 1.0,
+      "shadows": [
+        {
+          "blur": 0.0,
+          "color": "#ffffff0d",
+          "inset": false,
+          "spread": 0.5,
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "blur": 1.5,
+          "color": "#0000006b",
+          "inset": false,
+          "spread": 0.0,
+          "x": 0.0,
+          "y": 1.0
+        }
+      ]
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 103.75,
+      "blur": 0.0,
+      "color": "#eff0f2ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/travel-workbench/demo-header/net-row/net-toggle/label",
+      "radius": 0.0,
+      "rect": [
+        1157.41,
+        89.25,
+        52.59,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Connect",
+      "textSize": [
+        52.59,
+        20.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 20.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 153.75,
       "blur": 0.0,
       "fill": "#00000000",
       "focusVisible": false,
@@ -531,16 +774,16 @@
       "radius": 0.0,
       "rect": [
         0.0,
-        87.25,
+        127.25,
         1240.0,
-        680.75
+        640.75
       ],
       "role": "group",
       "scale": 1.0
     },
     {
       "backdropBlur": 0.0,
-      "baseline": 113.75,
+      "baseline": 153.75,
       "blur": 0.0,
       "clips": true,
       "fill": "#00000000",
@@ -556,16 +799,16 @@
       "radius": 0.0,
       "rect": [
         18.0,
-        87.25,
+        127.25,
         790.0,
-        680.75
+        640.75
       ],
       "role": "group",
       "scale": 1.0
     },
     {
       "backdropBlur": 0.0,
-      "baseline": 113.75,
+      "baseline": 153.75,
       "blur": 0.0,
       "fill": "#00000000",
       "focusVisible": false,
@@ -579,7 +822,7 @@
       "radius": 0.0,
       "rect": [
         18.0,
-        87.25,
+        127.25,
         790.0,
         44.25
       ],
@@ -588,7 +831,7 @@
     },
     {
       "backdropBlur": 0.0,
-      "baseline": 113.75,
+      "baseline": 153.75,
       "blur": 0.0,
       "color": "#a2a5aaff",
       "fill": "#00000000",
@@ -604,7 +847,7 @@
       "radius": 0.0,
       "rect": [
         32.0,
-        101.25,
+        141.25,
         762.0,
         16.25
       ],
@@ -626,7 +869,7 @@
     },
     {
       "backdropBlur": 0.0,
-      "baseline": 112.75,
+      "baseline": 152.75,
       "blur": 0.0,
       "fill": "#1c1d20ff",
       "focusVisible": false,
@@ -641,16 +884,16 @@
       "radius": 12.0,
       "rect": [
         822.0,
-        87.25,
+        127.25,
         400.0,
-        680.75
+        640.75
       ],
       "role": "group",
       "scale": 1.0
     },
     {
       "backdropBlur": 0.0,
-      "baseline": 112.75,
+      "baseline": 152.75,
       "blur": 0.0,
       "color": "#eff0f2ff",
       "fill": "#00000000",
@@ -665,7 +908,7 @@
       "radius": 0.0,
       "rect": [
         836.0,
-        101.25,
+        141.25,
         372.0,
         15.0
       ],
@@ -687,7 +930,7 @@
     },
     {
       "backdropBlur": 0.0,
-      "baseline": 135.75,
+      "baseline": 175.75,
       "blur": 0.0,
       "color": "#a2a5aaff",
       "fill": "#00000000",
@@ -702,7 +945,7 @@
       "radius": 0.0,
       "rect": [
         836.0,
-        124.25,
+        164.25,
         372.0,
         15.0
       ],
@@ -738,9 +981,9 @@
       "radius": 0.0,
       "rect": [
         836.0,
-        147.25,
+        187.25,
         372.0,
-        606.75
+        566.75
       ],
       "role": "group",
       "scale": 1.0
