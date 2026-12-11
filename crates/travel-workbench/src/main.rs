@@ -473,6 +473,16 @@ mod tests {
     fn focused(rt: &Runtime<State>) -> String {
         rt.presented_focus_key().unwrap_or("").to_string()
     }
+    fn draft_of(rt: &Runtime<State>, field: &str) -> String {
+        rt.state
+            .ui
+            .controller
+            .field_instances()
+            .into_iter()
+            .find(|i| i.name == field)
+            .unwrap_or_else(|| panic!("draft for field {field}"))
+            .draft_key
+    }
     /// Wheel the generated pane until `frag` is inside the normal
     /// 1240x820 window, using real wheel events on the scroll pane.
     /// Wheel sign is probed from actual element movement first.
@@ -520,8 +530,9 @@ mod tests {
         push_up_to(&mut s, program::PROGRAM.len() * 93 / 100);
         assert!(
             s.ui.controller
-                .collect_field_keys()
-                .contains(&"prefs/name".to_string()),
+                .field_instances()
+                .iter()
+                .any(|i| i.form.as_deref() == Some("prefs") && i.name == "name"),
             "form field present mid-stream: {:?}",
             s.ui.controller.collect_field_keys()
         );
@@ -537,6 +548,8 @@ mod tests {
             },
         );
         rt.frame(0.0);
+        let name_key = draft_of(&rt, "name");
+        let email_key = draft_of(&rt, "email");
         tap_scrolled(&mut rt, "Input@nameInput");
         assert!(
             focused(&rt).contains("Input@nameInput"),
@@ -544,9 +557,9 @@ mod tests {
             focused(&rt)
         );
         type_text(&mut rt, "ZZ");
-        let draft = rt.state.ui.edits["prefs/name"].text.clone();
+        let draft = rt.state.ui.edits[&name_key].text.clone();
         assert!(draft.contains("ZZ"), "typed text in draft: {draft:?}");
-        let caret = rt.state.ui.edits["prefs/name"].focus;
+        let caret = rt.state.ui.edits[&name_key].focus;
         assert_eq!(caret, draft.len(), "caret at end after typing");
         // Finish the stream, then apply the incremental model edit.
         rt.update(|st: &mut State, _: &mut Tx| {
@@ -561,18 +574,13 @@ mod tests {
             "runtime focus retained across stream end + edit: {}",
             focused(&rt)
         );
-        let edit = rt
-            .state
-            .ui
-            .edits
-            .get("prefs/name")
-            .expect("draft after edit");
+        let edit = rt.state.ui.edits.get(&name_key).expect("draft after edit");
         assert_eq!(edit.text, draft, "draft survives stream end + model edit");
         assert_eq!(edit.focus, caret, "caret preserved across commits");
         // Type a distinct suffix AFTER the update with no re-click: it
         // must land in the still-focused field at the caret.
         type_text(&mut rt, "!");
-        let after = rt.state.ui.edits["prefs/name"].text.clone();
+        let after = rt.state.ui.edits[&name_key].text.clone();
         assert_eq!(after, format!("{draft}!"), "suffix landed in focused field");
         let val = rt.state.ui.controller.field_value(Some("prefs"), "name");
         assert!(
@@ -584,14 +592,14 @@ mod tests {
         press(&mut rt, rune::Key::Right);
         press(&mut rt, rune::Key::Right);
         type_text(&mut rt, "q");
-        let mid = rt.state.ui.edits["prefs/name"].text.clone();
+        let mid = rt.state.ui.edits[&name_key].text.clone();
         assert_eq!(
             mid.as_bytes()[2],
             b'q',
             "mid-text insertion at caret: {mid:?}"
         );
         assert_eq!(
-            rt.state.ui.edits["prefs/name"].focus, 3,
+            rt.state.ui.edits[&name_key].focus, 3,
             "caret after inserted char"
         );
         // Tab routing moves focus to the next field (email); typing goes there.
@@ -602,9 +610,9 @@ mod tests {
             focused(&rt)
         );
         type_text(&mut rt, "a@b.co");
-        assert_eq!(rt.state.ui.edits["prefs/email"].text, "a@b.co");
+        assert_eq!(rt.state.ui.edits[&email_key].text, "a@b.co");
         assert_eq!(
-            rt.state.ui.edits["prefs/name"].text, mid,
+            rt.state.ui.edits[&name_key].text, mid,
             "name draft unchanged while typing in email"
         );
     }

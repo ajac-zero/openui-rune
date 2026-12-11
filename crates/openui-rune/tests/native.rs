@@ -102,6 +102,17 @@ fn focused(rt: &Runtime<App>) -> String {
     rt.presented_focus_key().unwrap_or("").to_string()
 }
 
+fn draft_of(rt: &Runtime<App>, pred: impl Fn(&openui_rune::FieldInstance) -> bool) -> String {
+    rt.state
+        .ui
+        .controller
+        .field_instances()
+        .into_iter()
+        .find(pred)
+        .unwrap_or_else(|| panic!("field instance matching pred"))
+        .draft_key
+}
+
 #[test]
 fn repeated_statement_instances_have_independent_editors() {
     let prog = r#"
@@ -111,11 +122,13 @@ ni = Input("name", "Name", null, null, $name)
 tc = TextContent($name, "default")
 "#;
     let mut rt = app_with(prog);
+    let k0 = draft_of(&rt, |i| i.scoped_key.contains("Input@ni#0"));
+    let k1 = draft_of(&rt, |i| i.scoped_key.contains("Input@ni#1"));
+    assert_ne!(k0, k1, "distinct draft identities");
     let keys = rt.state.ui.controller.collect_field_keys();
-    assert_eq!(
-        keys,
-        vec!["name".to_string(), "name#2".to_string()],
-        "distinct draft identities"
+    assert!(
+        keys.contains(&k0) && keys.contains(&k1),
+        "collect_field_keys: {keys:?}"
     );
     tap(&mut rt, "Input@ni#0");
     type_text(&mut rt, "Z");
@@ -124,11 +137,11 @@ tc = TextContent($name, "default")
         "focus on first instance: {}",
         focused(&rt)
     );
-    assert_eq!(rt.state.ui.edits["name"].text, "AlexZ");
+    assert_eq!(rt.state.ui.edits[&k0].text, "AlexZ");
     // Shared $binding: the second instance's value follows, but its
     // editor/caret are its own and focus never moved.
     assert_eq!(
-        rt.state.ui.edits["name#2"].text, "AlexZ",
+        rt.state.ui.edits[&k1].text, "AlexZ",
         "shared binding value follows"
     );
     assert_eq!(
@@ -152,9 +165,11 @@ ia = Input("a", "A", null, null, $a)
 ib = Input("b", "B", null, null, $b)
 "#;
     let mut rt = app_with(prog);
+    let ka = draft_of(&rt, |i| i.scoped_key.contains("Input@ia"));
+    let kb = draft_of(&rt, |i| i.scoped_key.contains("Input@ib"));
     tap(&mut rt, "Input@ia#0");
     type_text(&mut rt, "Z");
-    assert_eq!(rt.state.ui.edits["a"].text, "A0Z");
+    assert_eq!(rt.state.ui.edits[&ka].text, "A0Z");
     // Model edit reorders the root's children; identities follow the
     // statements, not their positions.
     rt.update(|st: &mut App, _: &mut rune::Tx| {
@@ -170,8 +185,8 @@ ib = Input("b", "B", null, null, $b)
     );
     // Type more with no re-click: it must land in ia at the caret.
     type_text(&mut rt, "Q");
-    assert_eq!(rt.state.ui.edits["a"].text, "A0ZQ");
-    assert_eq!(rt.state.ui.edits["b"].text, "B0", "sibling untouched");
+    assert_eq!(rt.state.ui.edits[&ka].text, "A0ZQ");
+    assert_eq!(rt.state.ui.edits[&kb].text, "B0", "sibling untouched");
 }
 
 #[test]
@@ -328,6 +343,7 @@ saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
 resetB = Button("Reset", Action([@Reset($name)]), "secondary")
 "#;
     let mut rt = app_with(prog);
+    let name_key = draft_of(&rt, |i| i.name == "name");
     // Type an invalid one-char value, then Reset: reset is auxiliary, so
     // it must run despite the invalid form and resync editor + runtime.
     tap(&mut rt, "Input#0");
@@ -335,10 +351,10 @@ resetB = Button("Reset", Action([@Reset($name)]), "secondary")
         press(&mut rt, Key::Backspace);
     }
     type_text(&mut rt, "Z");
-    assert_eq!(rt.state.ui.edits["f/name"].text, "Z");
+    assert_eq!(rt.state.ui.edits[&name_key].text, "Z");
     tap(&mut rt, "Button@resetB#0");
     assert_eq!(
-        rt.state.ui.edits["f/name"].text, "Alex",
+        rt.state.ui.edits[&name_key].text, "Alex",
         "editor resynced by Reset"
     );
     assert_eq!(
@@ -351,7 +367,7 @@ resetB = Button("Reset", Action([@Reset($name)]), "secondary")
         "Reset records no submission"
     );
     assert!(
-        !rt.state.ui.field_errors.contains_key("f/name"),
+        !rt.state.ui.field_errors.contains_key(&name_key),
         "Reset shows no validation error"
     );
     // Now type a valid name and Save: one validated submission + event.
@@ -408,5 +424,186 @@ cc = Callout("info", "Aux ran", "toggled", $flag)
         has_label(&rt, |n| n.contains("valid email")),
         "validation error shown on submit: errors={:?}",
         rt.state.ui.field_errors
+    );
+}
+
+#[test]
+fn shared_binding_both_edited_stays_in_sync() {
+    // Regression: after BOTH instances of a shared $binding are edited,
+    // the first draft must converge on the latest user-originated
+    // binding value (dirty suppression is for model edits only), and
+    // later typing in the first must not roll back the second's input.
+    let prog = r#"
+$name = "Alex"
+root = Stack([ni, ni, tc])
+ni = Input("name", "Name", null, null, $name)
+tc = TextContent($name, "default")
+"#;
+    let mut rt = app_with(prog);
+    let k0 = draft_of(&rt, |i| i.scoped_key.contains("Input@ni#0"));
+    let k1 = draft_of(&rt, |i| i.scoped_key.contains("Input@ni#1"));
+    tap(&mut rt, "Input@ni#0");
+    type_text(&mut rt, "Z");
+    tap(&mut rt, "Input@ni#1");
+    type_text(&mut rt, "Q");
+    let openui_lang::Value::Str(value) = rt.state.ui.controller.state_value("$name") else {
+        panic!("$name is a string");
+    };
+    assert_eq!(value, "AlexZQ");
+    assert_eq!(
+        rt.state.ui.edits[&k0].text, value,
+        "first (dirty) instance converged on sibling's user write"
+    );
+    assert_eq!(rt.state.ui.edits[&k1].text, value);
+    assert_eq!(
+        rt.state.ui.edits[&k1].focus,
+        value.len(),
+        "second instance caret retained at its own end"
+    );
+    // Typing again in the first instance must not roll back Q.
+    tap(&mut rt, "Input@ni#0");
+    type_text(&mut rt, "!");
+    let openui_lang::Value::Str(value2) = rt.state.ui.controller.state_value("$name") else {
+        panic!("$name is a string");
+    };
+    assert!(
+        value2.contains("Q"),
+        "Q retained after first-instance typing: {value2:?}"
+    );
+    assert!(value2.contains('!'), "new char landed: {value2:?}");
+    assert_eq!(rt.state.ui.edits[&k0].text, value2);
+    assert_eq!(
+        rt.state.ui.edits[&k1].text, value2,
+        "second instance converged again (still dirty, user-originated)"
+    );
+}
+
+#[test]
+fn reorder_same_name_distinct_bindings_keeps_drafts() {
+    // Regression: two distinct statements sharing one field name but
+    // different $bindings must not exchange drafts when reordered.
+    // Draft identity is the scoped statement instance, never a global
+    // tree-order ordinal.
+    let prog = r#"
+$a = "A0"
+$b = "B0"
+root = Stack([ia, ib])
+ia = Input("sharedname", "A", null, null, $a)
+ib = Input("sharedname", "B", null, null, $b)
+"#;
+    let mut rt = app_with(prog);
+    let ka = draft_of(&rt, |i| i.scoped_key.contains("Input@ia"));
+    let kb = draft_of(&rt, |i| i.scoped_key.contains("Input@ib"));
+    assert_ne!(ka, kb);
+    tap(&mut rt, "Input@ia#0");
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits[&ka].text, "A0Z");
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("root = Stack([ib, ia])\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    let instances = rt.state.ui.controller.field_instances();
+    let a = instances
+        .iter()
+        .find(|i| i.scoped_key.contains("Input@ia"))
+        .unwrap();
+    let b = instances
+        .iter()
+        .find(|i| i.scoped_key.contains("Input@ib"))
+        .unwrap();
+    assert_eq!(rt.state.ui.edits[&a.draft_key].text, "A0Z");
+    assert_eq!(rt.state.ui.edits[&b.draft_key].text, "B0");
+    // Focus and caret retained on ia across the reorder; typing after
+    // the reorder (no re-click) continues in ia only.
+    assert!(
+        focused(&rt).contains("Input@ia#0"),
+        "focus retained on ia: {}",
+        focused(&rt)
+    );
+    type_text(&mut rt, "Q");
+    assert_eq!(rt.state.ui.edits[&ka].text, "A0ZQ");
+    assert_eq!(rt.state.ui.edits[&kb].text, "B0");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$a"),
+        openui_lang::Value::Str("A0ZQ".into())
+    );
+    assert_eq!(
+        rt.state.ui.controller.state_value("$b"),
+        openui_lang::Value::Str("B0".into())
+    );
+    // Remove and reinsert ia in the same scope: its draft (owned by the
+    // scoped identity) survives the round-trip.
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("root = Stack([ib])\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("root = Stack([ib, ia])\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.ui.edits[&ka].text, "A0ZQ",
+        "draft survives remove/reinsert at the same scoped identity"
+    );
+}
+
+#[test]
+fn same_name_distinct_forms_and_insert_before_keep_drafts() {
+    // Same field name in two different forms (different $bindings), plus
+    // a new distinct field inserted before both: existing draft owners
+    // and focus must not move.
+    let prog = r#"
+$a = "A0"
+$b = "B0"
+$c = "C0"
+root = Stack([f1, f2])
+f1 = Form("one", bb, [ca])
+f2 = Form("two", bb, [cb])
+bb = Buttons([b])
+b = Button("Save", Action([@ToAssistant("save")]), "primary")
+ca = FormControl("A", Input("name", "A", null, null, $a))
+cb = FormControl("B", Input("name", "B", null, null, $b))
+ic = Input("name", "C", null, null, $c)
+"#;
+    let mut rt = app_with(prog);
+    let ka = draft_of(&rt, |i| i.bind.as_deref() == Some("$a"));
+    let kb = draft_of(&rt, |i| i.bind.as_deref() == Some("$b"));
+    assert_ne!(ka, kb, "distinct forms own distinct drafts");
+    tap(&mut rt, "FormControl@ca");
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits[&ka].text, "A0Z");
+    assert_eq!(rt.state.ui.edits[&kb].text, "B0", "other form untouched");
+    // Insert a new distinct same-name field BEFORE both forms.
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("root = Stack([ic, f1, f2])\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.ui.edits[&ka].text, "A0Z",
+        "insert-before did not steal the draft"
+    );
+    assert_eq!(rt.state.ui.edits[&kb].text, "B0");
+    assert!(
+        focused(&rt).contains("FormControl@ca"),
+        "focus retained on f1 field: {}",
+        focused(&rt)
+    );
+    type_text(&mut rt, "Q");
+    assert_eq!(rt.state.ui.edits[&ka].text, "A0ZQ");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$a"),
+        openui_lang::Value::Str("A0ZQ".into())
+    );
+    assert_eq!(
+        rt.state.ui.controller.state_value("$b"),
+        openui_lang::Value::Str("B0".into()),
+        "distinct form binding unchanged"
     );
 }

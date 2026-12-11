@@ -133,11 +133,18 @@ explicit diagnostic and count as unsupported.
 | Diagnostic | 6 | Image, ImageBlock, ImageGallery, ImageText, ImageTextLarge, Icon — no pixels/glyphs are loaded; labelled diagnostic panels only, never counted as support |
 | Via parent | 19 | Col (Table), Series, Slice, ScatterSeries, Point (charts), SelectItem (Select), CheckBoxItem, RadioItem, SwitchItem, ChipItem, OptionCard, TabItem, AccordionItem, StepsItem, SnippetCardItem, OverviewCardItem, ContextCardItem, CompositeCardItem, VisualCardItem — data-only children assessed through their parents; standalone use renders a diagnostic note |
 
-Field identity: draft/caret/focus state is per scoped instance (canonical
-keys in `Controller::field_instances`, e.g. a repeated field gets
-`form/name`, `form/name#2`); the runtime value slot stays per (form, name)
-plus the `$binding` variable when bound, so instances sharing a `$binding`
-share the value but never the caret. Validation gates only submitting
+Field identity: draft/caret/focus state is owned by the canonical scoped
+instance key (`Controller::field_instances` — scope path + statement +
+occurrence), never by a global tree-order ordinal, so reordering distinct
+instances, inserting a new distinct field before an existing one, or
+removing and reinserting a field keeps draft ownership. Truly
+indistinguishable repeated references to one statement use their occurrence
+ordinal (upstream supplies no per-item key); swapping two identical
+references swaps their local editors — a documented limit. The runtime
+value slot stays canonical per (form, name) plus the `$binding` variable
+when bound: instances sharing a `$binding` share the value (user writes in
+one instance converge in all of them, dirty or not) but never the caret,
+and distinct bindings never exchange drafts. Validation gates only submitting
 actions (plans containing `@ToAssistant`, or a bare in-form button);
 auxiliary `@Set`/`@Reset` actions always run and record no submission.
 

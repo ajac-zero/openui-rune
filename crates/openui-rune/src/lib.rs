@@ -447,7 +447,7 @@ impl OpenUiState {
     ///   which keeps the edit buffer's identity and clamps the caret;
     /// - a new field is seeded from its runtime/default value.
     pub fn sync_edits(&mut self) {
-        self.sync_edits_mode(false);
+        self.sync_edits_mode(SyncMode::Model);
     }
 
     /// Reconcile after an explicit user action (`@Set`/`@Reset`/button
@@ -457,15 +457,42 @@ impl OpenUiState {
     /// user-edited marker cleared. Fields the action did not change are
     /// untouched, so typing in one field survives actions on others.
     pub fn sync_edits_after_action(&mut self) {
-        self.sync_edits_mode(true);
+        self.sync_edits_mode(SyncMode::AfterAction);
     }
 
-    fn sync_edits_mode(&mut self, after_action: bool) {
+    /// Reconcile after a user-originated field write (typing or choosing
+    /// in some instance). Instances sharing the origin's `$binding`, or
+    /// the same canonical (form, name) slot, must converge on the new
+    /// value even when already dirty — dirty suppression is only for
+    /// model-originated changes, never for sibling user writes. Caret
+    /// and selection stay per instance (`replace_text` clamps, it does
+    /// not reset position), and dirty markers are kept.
+    fn sync_edits_after_user_write(&mut self, bind: Option<&str>, form: Option<&str>, name: &str) {
+        self.sync_edits_mode(SyncMode::UserWrite {
+            bind: bind.map(str::to_string),
+            form: form.map(str::to_string),
+            name: name.to_string(),
+        });
+    }
+
+    fn sync_edits_mode(&mut self, mode: SyncMode) {
         for inst in self.controller.field_instances() {
             let key = inst.draft_key.clone();
             let runtime_text = self.controller.field_text_for(&inst);
-            if !after_action && self.controller.edited_fields.contains(&key) {
-                continue;
+            if self.controller.edited_fields.contains(&key) {
+                let skip = match &mode {
+                    SyncMode::Model => true,
+                    SyncMode::AfterAction => false,
+                    SyncMode::UserWrite { bind, form, name } => {
+                        let same_bind = bind.is_some() && inst.bind.as_deref() == bind.as_deref();
+                        let same_slot =
+                            inst.form.as_deref() == form.as_deref() && &inst.name == name;
+                        !(same_bind || same_slot)
+                    }
+                };
+                if skip {
+                    continue;
+                }
             }
             match self.edits.get_mut(&key) {
                 None => {
@@ -479,7 +506,7 @@ impl OpenUiState {
                         self.controller
                             .seeded_fields
                             .insert(key.clone(), runtime_text);
-                        if after_action {
+                        if matches!(mode, SyncMode::AfterAction) {
                             self.controller.edited_fields.remove(&key);
                         }
                     }
@@ -515,7 +542,7 @@ impl OpenUiState {
             self.controller.write(b, Value::Str(text));
         }
         self.field_errors.remove(key);
-        self.sync_edits();
+        self.sync_edits_after_user_write(bind, form, name);
     }
 
     /// Set a non-text field (select/switch/checkbox/radio/slider/chips)
@@ -551,7 +578,18 @@ impl OpenUiState {
                 .insert(key.to_string(), seeded);
         }
         self.field_errors.remove(key);
+        self.sync_edits_after_user_write(bind, form, name);
     }
+}
+
+enum SyncMode {
+    Model,
+    AfterAction,
+    UserWrite {
+        bind: Option<String>,
+        form: Option<String>,
+        name: String,
+    },
 }
 
 /// Implemented by host app state that embeds [`OpenUiState`].
@@ -576,12 +614,19 @@ impl HostState for OpenUiState {
 ///   statement reference keeps its statement name plus an occurrence
 ///   ordinal among same-statement siblings, so repeated references are
 ///   distinct instances and distinct statements survive reordering.
-/// - `draft_key` is the retained-draft identity: `form/name` for the
-///   first field with that form+name, `form/name#2`, `#3`, … for repeats.
-///   Editor/caret/focus state is per instance (draft key); the runtime
-///   value slot stays canonical per (form, name) plus the `$binding`
-///   variable when bound — instances sharing a `$binding` intentionally
-///   share the value, never the caret.
+/// - `draft_key` IS the canonical scoped instance key (same string).
+///   It is structural identity, never a global tree-order ordinal:
+///   reordering distinct statements, inserting a new distinct field
+///   before an existing one, or removing and reinserting it keeps the
+///   same draft owner. Truly indistinguishable repeated references to
+///   one statement use their occurrence ordinal among same-statement
+///   siblings (upstream supplies no per-item key), so swapping two
+///   identical references swaps their local editors — a documented
+///   limit, not arbitrary-list-reorder identity. Editor/caret/focus
+///   state is per instance (draft key); the runtime value slot stays
+///   canonical per (form, name) plus the `$binding` variable when
+///   bound — instances sharing a `$binding` intentionally share the
+///   value, never the caret.
 #[derive(Clone, Debug)]
 pub struct FieldInstance {
     pub scoped_key: String,
@@ -603,8 +648,7 @@ impl Controller {
     pub fn field_instances(&self) -> Vec<FieldInstance> {
         let mut out = Vec::new();
         if let Some(root) = &self.retained {
-            let mut counts: HashMap<String, usize> = HashMap::new();
-            walk_fields(root, "root", None, &mut counts, &mut out);
+            walk_fields(root, "root", None, &mut out);
         }
         out
     }
@@ -684,13 +728,7 @@ fn segment(el: &Element, index: usize, occ: usize) -> String {
     }
 }
 
-fn walk_fields(
-    el: &Element,
-    scoped: &str,
-    form: Option<&str>,
-    counts: &mut HashMap<String, usize>,
-    out: &mut Vec<FieldInstance>,
-) {
+fn walk_fields(el: &Element, scoped: &str, form: Option<&str>, out: &mut Vec<FieldInstance>) {
     let my_form = if el.name == "Form" {
         match el.props.get("name") {
             Some(Value::Str(n)) => Some(n.clone()),
@@ -703,19 +741,12 @@ fn walk_fields(
         && el.name != "EditableTable"
         && let Some(Value::Str(name)) = el.props.get("name")
     {
-        let base = match &my_form {
-            Some(f) => format!("{f}/{name}"),
-            None => name.clone(),
-        };
-        let n = counts.entry(base.clone()).or_insert(0);
-        *n += 1;
-        let draft_key = if *n == 1 { base } else { format!("{base}#{n}") };
         out.push(FieldInstance {
             scoped_key: scoped.to_string(),
             form: my_form.clone(),
             name: name.clone(),
             component: el.name.clone(),
-            draft_key,
+            draft_key: scoped.to_string(),
             bind: match el.props.get("value") {
                 Some(Value::Bind(b)) => Some(b.clone()),
                 _ => None,
@@ -725,21 +756,15 @@ fn walk_fields(
         });
     }
     for v in el.props.values() {
-        walk_value(v, scoped, my_form.as_deref(), counts, out);
+        walk_value(v, scoped, my_form.as_deref(), out);
     }
 }
 
-fn walk_value(
-    v: &Value,
-    prefix: &str,
-    form: Option<&str>,
-    counts: &mut HashMap<String, usize>,
-    out: &mut Vec<FieldInstance>,
-) {
+fn walk_value(v: &Value, prefix: &str, form: Option<&str>, out: &mut Vec<FieldInstance>) {
     match v {
         Value::Element(e) => {
             let seg = segment(e, 0, 0);
-            walk_fields(e, &format!("{prefix}/{seg}"), form, counts, out);
+            walk_fields(e, &format!("{prefix}/{seg}"), form, out);
         }
         Value::List(items) => {
             let mut elems: Vec<&Element> = Vec::new();
@@ -759,12 +784,12 @@ fn walk_value(
                     o
                 };
                 let seg = segment(e, i, occ);
-                walk_fields(e, &format!("{prefix}/{seg}"), form, counts, out);
+                walk_fields(e, &format!("{prefix}/{seg}"), form, out);
             }
         }
         Value::Map(m) => {
             for mv in m.values() {
-                walk_value(mv, prefix, form, counts, out);
+                walk_value(mv, prefix, form, out);
             }
         }
         _ => {}

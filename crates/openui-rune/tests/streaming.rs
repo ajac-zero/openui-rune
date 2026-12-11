@@ -85,6 +85,15 @@ fn bounds_stop_runaway_streams() {
     );
 }
 
+fn draft_key_of(ui: &OpenUiState, frag: &str) -> String {
+    ui.controller
+        .field_instances()
+        .into_iter()
+        .find(|i| i.scoped_key.contains(frag))
+        .unwrap_or_else(|| panic!("field instance {frag}"))
+        .draft_key
+}
+
 #[test]
 fn user_edit_wins_over_model_edit_untouched_field_follows() {
     let prog = r#"
@@ -99,9 +108,11 @@ ci = FormControl("City", Input("city", "City", null, null, $city))
     let mut ui = OpenUiState::new();
     ui.controller.set_source(prog, true);
     ui.sync_edits();
+    let name_key = draft_key_of(&ui, "FormControl@ni");
+    let city_key = draft_key_of(&ui, "FormControl@ci");
     // User types into name (draft + runtime), leaves city untouched.
-    ui.edits.get_mut("f/name").unwrap().replace_text("Jordan");
-    ui.on_field_typed(Some("f"), "Input", "name", "f/name", Some("$name"));
+    ui.edits.get_mut(&name_key).unwrap().replace_text("Jordan");
+    ui.on_field_typed(Some("f"), "Input", "name", &name_key, Some("$name"));
     // Model re-sends with different defaults for both (incremental edit).
     let patch = r#"
 $name = "ModelName"
@@ -109,9 +120,9 @@ $city = "Osaka"
 "#;
     ui.controller.apply_edit(patch);
     ui.sync_edits();
-    assert_eq!(ui.edits["f/name"].text, "Jordan", "user edit retained");
+    assert_eq!(ui.edits[&name_key].text, "Jordan", "user edit retained");
     assert_eq!(
-        ui.edits["f/city"].text, "Osaka",
+        ui.edits[&city_key].text, "Osaka",
         "untouched field follows model edit"
     );
     assert_eq!(
@@ -133,7 +144,12 @@ ei = FormControl("Email", Input("email", "Email", "email", {required: true, emai
     c.set_source(prog, true);
     let specs = c.form_field_specs(Some("f"));
     assert_eq!(specs.len(), 1);
-    assert_eq!(specs[0].0, "f/email");
+    assert_eq!(specs[0].1, "email");
+    assert!(
+        specs[0].0.contains("Input"),
+        "spec key is the scoped instance key: {}",
+        specs[0].0
+    );
     let bad = openui_lang::Value::Str("bad".into());
     assert!(Controller::validate(&specs[0].3, &bad).is_some());
     let good = openui_lang::Value::Str("a@b.co".into());
@@ -340,8 +356,9 @@ rb = Button("Reset", Action([@Reset($name)]), "secondary")
     }
     let plan = find_plan(&root, "Reset").expect("reset plan in tree");
     // User types an invalid one-char name.
-    ui.edits.get_mut("f/name").unwrap().replace_text("Z");
-    ui.on_field_typed(Some("f"), "Input", "name", "f/name", Some("$name"));
+    let name_key = draft_key_of(&ui, "FormControl@ni");
+    ui.edits.get_mut(&name_key).unwrap().replace_text("Z");
+    ui.on_field_typed(Some("f"), "Input", "name", &name_key, Some("$name"));
     assert_eq!(
         ui.controller.state_value("$name"),
         openui_lang::Value::Str("Z".into())
@@ -350,7 +367,7 @@ rb = Button("Reset", Action([@Reset($name)]), "secondary")
     ui.controller.act("Reset", Some("f"), Some(&plan));
     ui.sync_edits_after_action();
     assert_eq!(
-        ui.edits["f/name"].text, "Alex",
+        ui.edits[&name_key].text, "Alex",
         "editor resynced after Reset"
     );
     assert_eq!(

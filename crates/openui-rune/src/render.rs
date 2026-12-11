@@ -338,11 +338,14 @@ fn inst_for<'a>(vp: &'a Viewport, key: &str) -> Option<&'a FieldInstance> {
 }
 
 /// Draft identity for the field rendered at `key`: its canonical
-/// instance draft key, else the legacy `form/name` base.
-fn draft_key_of(vp: &Viewport, key: &str, form: Option<&str>, el: &Element) -> String {
+/// instance draft key (the scoped key itself). Fields reached through
+/// renderer-synthesized segments the canonical walk does not mirror
+/// (e.g. Carousel pages) fall back to their scoped key, which is still
+/// instance-unique.
+fn draft_key_of(vp: &Viewport, key: &str, _form: Option<&str>, _el: &Element) -> String {
     match inst_for(vp, key) {
         Some(i) => i.draft_key.clone(),
-        None => field_key(form, el),
+        None => key.to_string(),
     }
 }
 
