@@ -88,7 +88,13 @@ if [ -z "$ACTIVE" ] || ! toolchain_version_ge "$ACTIVE" "$REQUIRED"; then
 fi
 echo "using rustc $ACTIVE (pinned $REQUIRED)"
 
-if ! rustup target list --installed 2>/dev/null | grep -qx "$TARGET"; then
+# Read-only target probe via the guarded lib helper (inline
+# RUSTUP_AUTO_INSTALL=0): with an overridden/missing pin context
+# this check must never auto-install a toolchain. The only
+# unguarded rustup calls in this script are the explicit opt-ins
+# (--install-toolchain above, --install-target below). Deliberately
+# no script-wide export here: it would neuter those opt-ins.
+if ! toolchain_target_installed "$TARGET"; then
     if [ "$INSTALL_TARGET" = 1 ]; then
         echo "installing Rust target $TARGET ..."
         rustup target add "$TARGET"

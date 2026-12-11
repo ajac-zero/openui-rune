@@ -12,6 +12,14 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source=toolchain-lib.sh
 . "$SCRIPT_DIR/toolchain-lib.sh"
 
+# Read-only contract for the WHOLE run: exported here, before any
+# rustc/rustup probe below, so every present and future probe in
+# this script inherits it. A bare rustup target-list probe with
+# the project pin missing would otherwise auto-install the pinned
+# toolchain during a supposedly read-only check. Exporting
+# changes no user/global config; nothing in preflight installs.
+export RUSTUP_AUTO_INSTALL=0
+
 fail=0
 pass() { printf 'PASS  %s\n' "$1"; }
 warn() { printf 'WARN  %s\n' "$1"; }
@@ -63,11 +71,13 @@ if [ "$(uname -s)" = "Darwin" ]; then
 fi
 
 # Rust toolchain: the project pins an exact tested channel in
-# rust-toolchain.toml. This preflight is read-only — every probe runs
-# with RUSTUP_AUTO_INSTALL=0 so checking versions never downloads a
-# toolchain. (Cargo itself, run inside the repo, follows the pin and
-# installs it minimal-profile on first use; that is rustup's project
-# pin behavior and never changes your global default.)
+# rust-toolchain.toml. This preflight is read-only — the export at
+# the top sets RUSTUP_AUTO_INSTALL=0 for the whole run (and lib
+# helpers guard inline too), so checking versions — including the
+# rustup target probe below — never downloads a toolchain. (Cargo
+# itself, run inside the repo, follows the pin and installs it
+# minimal-profile on first use; that is rustup's project pin
+# behavior and never changes your global default.)
 REQUIRED="$(toolchain_required_channel "$REPO_ROOT/rust-toolchain.toml")"
 ACTIVE="$(toolchain_active_rustc_version)"
 if ! command -v rustc >/dev/null; then
@@ -82,11 +92,11 @@ else
     bad "rustc $ACTIVE is below pinned $REQUIRED (rust-toolchain.toml); locked deps need newer (e.g. parlance 0.1.2 requires rustc 1.96). Install the project toolchain with: rustup toolchain install $REQUIRED --profile minimal"
 fi
 if command -v rustup >/dev/null; then
-    active_show="$(RUSTUP_AUTO_INSTALL=0 rustup show active-toolchain 2>/dev/null || true)"
+    active_show="$(rustup show active-toolchain 2>/dev/null || true)"
     [ -n "$active_show" ] && pass "active toolchain: $active_show"
 fi
 if command -v rustup >/dev/null; then
-    if [ -n "$HOST_TARGET" ] && rustup target list --installed 2>/dev/null | grep -qx "$HOST_TARGET"; then
+    if [ -n "$HOST_TARGET" ] && toolchain_target_installed "$HOST_TARGET"; then
         pass "Rust target installed: $HOST_TARGET"
     elif [ -n "$HOST_TARGET" ]; then
         bad "Rust target $HOST_TARGET missing (rustup target add $HOST_TARGET)"
