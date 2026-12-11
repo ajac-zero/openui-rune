@@ -9,6 +9,7 @@
 
 pub mod registry;
 pub mod render;
+pub mod transport;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

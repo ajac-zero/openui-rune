@@ -1,6 +1,6 @@
-//! The demo's OpenUI Lang program. This is plain model-style output: it
-//! only becomes UI by passing through `openui-lang` evaluation and the
-//! `openui-rune` renderer. No hand-built dashboard.
+// The demo's OpenUI Lang program. This is plain model-style output: it
+// only becomes UI by passing through `openui-lang` evaluation and the
+// `openui-rune` renderer. No hand-built dashboard.
 
 /// Main streamed program (chunked by the replay clock in the app).
 pub const PROGRAM: &str = r##"
