@@ -8,23 +8,36 @@
 # No notarization, no App Store submission, no credentials.
 #
 # Usage:
-#   scripts/package-macos.sh [--arch arm64|x86_64|host] [--install-target]
+#   scripts/package-macos.sh [--arch arm64|x86_64|host] [--install-target] [--install-toolchain]
+#
+# Toolchain: the repo pins an exact tested Rust in
+# rust-toolchain.toml. This script checks it (without installing)
+# and fails actionably when it is missing/too old, unless
+# --install-toolchain is given explicitly. It never changes your
+# rustup default toolchain.
+#
+# Metal: `xcrun metal` is NOT required to build this app — Rune
+# embeds committed .metallib files (its build script only warns if
+# they are stale). The offline Metal compiler is only needed to
+# regenerate Rune's shader libraries, which this packaging does not do.
 #
 # First run on the target Mac: the bundle is ad-hoc signed, not
-# notarized, so Gatekeeper may refuse a plain double-click. Either
-# right-click the app and choose Open, or run:
-#   xattr -dr com.apple.quarantine TravelWorkbench.app
-# then open it normally.
+# notarized, so Gatekeeper may refuse a plain double-click:
+# right-click the app and choose Open.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# shellcheck source=toolchain-lib.sh
+. scripts/toolchain-lib.sh
 
 ARCH=host
 INSTALL_TARGET=0
+INSTALL_TOOLCHAIN=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --arch) ARCH="$2"; shift 2 ;;
         --install-target) INSTALL_TARGET=1; shift ;;
+        --install-toolchain) INSTALL_TOOLCHAIN=1; shift ;;
         *) echo "unknown arg: $1" >&2; exit 2 ;;
     esac
 done
@@ -50,6 +63,30 @@ case "$ARCH" in
 esac
 
 command -v cargo >/dev/null || { echo "error: cargo not on PATH (install Rust via rustup, then re-run)" >&2; exit 2; }
+
+# Pinned toolchain gate (read-only probe unless --install-toolchain).
+REQUIRED="$(toolchain_required_channel rust-toolchain.toml)"
+ACTIVE="$(toolchain_active_rustc_version)"
+if [ -z "$REQUIRED" ]; then
+    echo "error: no channel pin in rust-toolchain.toml" >&2
+    exit 2
+fi
+if [ -z "$ACTIVE" ] || ! toolchain_version_ge "$ACTIVE" "$REQUIRED"; then
+    CURRENT="${ACTIVE:-<pinned toolchain not installed>}"
+    if [ "$INSTALL_TOOLCHAIN" = 1 ]; then
+        echo "installing pinned Rust toolchain $REQUIRED (minimal profile) ..."
+        rustup toolchain install "$REQUIRED" --profile minimal
+        ACTIVE="$(toolchain_active_rustc_version)"
+    fi
+    if [ -z "$ACTIVE" ] || ! toolchain_version_ge "$ACTIVE" "$REQUIRED"; then
+        echo "error: active rustc is $CURRENT, but this repo pins $REQUIRED (locked deps require it; e.g. parlance 0.1.2 needs rustc >= 1.96)." >&2
+        echo "Install the project toolchain (does not change your rustup default):" >&2
+        echo "  rustup toolchain install $REQUIRED --profile minimal" >&2
+        echo "or re-run with --install-toolchain. Script downloads nothing by itself." >&2
+        exit 2
+    fi
+fi
+echo "using rustc $ACTIVE (pinned $REQUIRED)"
 
 if ! rustup target list --installed 2>/dev/null | grep -qx "$TARGET"; then
     if [ "$INSTALL_TARGET" = 1 ]; then
@@ -89,21 +126,17 @@ cp THIRD_PARTY.md "$APP/Contents/Resources/"
 cp crates/openui-rune/lucide-LICENSE.txt "$APP/Contents/Resources/"
 cp crates/travel-workbench/fixtures/test-photo.png "$APP/Contents/Resources/"
 
-python3 - "$APP/Contents/Info.plist" <<'PY'
-import plistlib, sys
-plist = dict(
-    CFBundleName="TravelWorkbench",
-    CFBundleDisplayName="TravelWorkbench",
-    CFBundleIdentifier="dev.local.openui-rune.travelworkbench",
-    CFBundleExecutable="travel-workbench",
-    CFBundlePackageType="APPL",
-    CFBundleShortVersionString="0.1.0",
-    LSMinimumSystemVersion="13.0",
-    NSHighResolutionCapable=True,
-)
-with open(sys.argv[1], "wb") as f:
-    plistlib.dump(plist, f)
-PY
+# Info.plist via macOS-native PlistBuddy (no python3 dependency).
+PLIST="$APP/Contents/Info.plist"
+: > "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleName string TravelWorkbench" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string TravelWorkbench" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string dev.local.openui-rune.travelworkbench" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string travel-workbench" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string 0.1.0" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 13.0" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :NSHighResolutionCapable bool true" "$PLIST"
 
 IDENTITY="${MAC_APP_SIGN:--}"
 echo "signing with identity: $IDENTITY"

@@ -27,8 +27,21 @@ live — deterministic replay is never dressed up as a live model.
 
 ## Prerequisites
 
-- Rust (stable, edition 2024) — see `rust-toolchain` expectations in the
-  pinned Rune rev: any recent stable works (developed with rustc 1.100).
+- Rust **1.100.0, pinned** in `rust-toolchain.toml` at the repo root.
+  Locked dependencies demand newer rustc than older stables provide
+  (e.g. `parlance 0.1.2` via parley requires rustc 1.96), and this
+  workspace is developed/gate-tested on 1.100.x. Install the exact
+  project toolchain once (minimal profile; this never changes your
+  rustup default):
+  ```sh
+  rustup toolchain install 1.100.0 --profile minimal
+  ```
+  With the pin in place, `cargo`/`rustc` inside the repo select
+  1.100.0 automatically (rustup installs it minimal-profile on first
+  use if missing — deliberate project-pin behavior). The read-only
+  `scripts/preflight-macos.sh` probes with `RUSTUP_AUTO_INSTALL=0` so
+  checking never downloads anything, and rejects older actives (such
+  as a 1.86/1.95 default) by name.
 - Linux windowed runs need the usual Rune runtime libraries
   (`libxkbcommon0`, `libwayland-client0`, mesa Vulkan for GPU windows) per
   Rune's own README. Headless `--snap` needs a Vulkan adapter; with no GPU
@@ -237,12 +250,16 @@ the component classes above.
 
 ## macOS playtest packaging (prepared, not yet run on a Mac)
 
-The Mac Outpost was offline for this milestone, so no macOS binary has
-been built or tested yet — Linux cannot produce or prove one. When a
-Mac is available:
+These scripts were prepared and fixture-tested on Linux (including the
+toolchain version gate in `scripts/preflight-test.sh`); the actual
+macOS build and windowed playtest run on the Mac itself. Linux work
+here makes no macOS binary claim. `xcrun metal` is not required for
+the app build — Rune embeds committed `.metallib` files (its build
+script only warns when they are stale); the offline Metal compiler
+is only needed to regenerate Rune shader libraries.
 
 ```sh
-scripts/preflight-macos.sh    # read-only prerequisite report
+scripts/preflight-macos.sh    # read-only prerequisite report (pinned-toolchain gate included)
 scripts/package-macos.sh      # builds (locked), bundles .app, ad-hoc signs
 ```
 
