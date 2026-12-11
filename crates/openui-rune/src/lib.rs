@@ -88,6 +88,13 @@ pub struct Controller {
     finished: bool,
     overflowed: bool,
     retained: Option<Element>,
+    /// Last parse ended inside a string/bracket: the current chunk is
+    /// transient, so the last good tree is retained (see `refresh_tree`).
+    parse_incomplete: bool,
+    /// The last parse contained a root statement (component or root
+    /// expression). A rootless parse only means "nothing yet" while
+    /// streaming; a finished rootless document is intentionally empty.
+    has_root_statement: bool,
     problems: Vec<Problem>,
     events: Vec<HostEvent>,
     pending_fetches: Vec<Effect>,
@@ -117,6 +124,8 @@ impl Controller {
             finished: false,
             overflowed: false,
             retained: None,
+            parse_incomplete: false,
+            has_root_statement: false,
             problems: Vec::new(),
             events: Vec::new(),
             pending_fetches: Vec::new(),
@@ -205,13 +214,27 @@ impl Controller {
 
     fn refresh_tree(&mut self) {
         let (tree, _) = self.runtime.tree();
-        if tree.is_some() {
-            self.retained = tree;
+        match tree {
+            Some(t) => self.retained = Some(t),
+            // The latest chunk ended mid-string/mid-bracket: transient
+            // malformed input must never replace good UI.
+            None if self.parse_incomplete => {}
+            // A complete parse whose root evaluates to nothing (e.g. a
+            // conditional root that is currently null) is an intentional
+            // removal, not a transient: drop the stale tree.
+            None if self.has_root_statement => self.retained = None,
+            // A finished document with no root statement is legitimately
+            // empty. While still streaming, a root may simply not have
+            // arrived yet, so the retained tree (if any) stays.
+            None if self.finished => self.retained = None,
+            None => {}
         }
         self.problems = self.runtime.problems();
     }
 
     fn set_program(&mut self, parsed: openui_lang::Parsed, streaming: bool) {
+        self.parse_incomplete = parsed.incomplete;
+        self.has_root_statement = parsed.root.is_some() || parsed.root_expr.is_some();
         let fx = self.runtime.set_program(parsed, streaming);
         self.process(fx);
         self.refresh_tree();
@@ -360,14 +383,17 @@ impl Controller {
         openui_lang::rules::check(value, &openui_lang::rules::parse(rules))
     }
 
-    /// `(key, field name, component, rules)` for every field of `form`
-    /// (or every field when `form` is None), in tree order.
+    /// `(draft key, field name, component, rules)` for every field of
+    /// `form` (or every field when `form` is None), in canonical tree
+    /// order. Draft keys are the instance-scoped keys from
+    /// [`Controller::field_instances`], so repeated same-name fields in
+    /// one form each validate against their own rules.
     pub fn form_field_specs(&self, form: Option<&str>) -> Vec<(String, String, String, Value)> {
-        let mut out = Vec::new();
-        if let Some(root) = &self.retained {
-            collect_specs(root, form, None, &mut out);
-        }
-        out
+        self.field_instances()
+            .into_iter()
+            .filter(|i| form.is_none() || i.form.as_deref() == form)
+            .map(|i| (i.draft_key, i.name, i.component, i.rules))
+            .collect()
     }
 
     /// Validate every field of `form` that carries rules. The renderer calls
@@ -403,6 +429,8 @@ pub struct OpenUiState {
     pub focused_field: Option<String>,
     /// Select dropdowns currently expanded (by stable field key).
     pub open_selects: HashSet<String>,
+    /// Active page index per Carousel scoped key.
+    pub carousel: HashMap<String, usize>,
 }
 
 impl OpenUiState {
@@ -410,18 +438,33 @@ impl OpenUiState {
         OpenUiState::default()
     }
 
-    /// Reconcile retained drafts with runtime values after any streaming
-    /// commit. Rules (tested in `tests/streaming.rs`):
+    /// Reconcile retained drafts with runtime values after a streaming
+    /// commit (model-originated change). Rules (tested in
+    /// `tests/streaming.rs`):
     /// - a field the user edited keeps its draft verbatim (text + caret);
     /// - a field the user has not edited follows the runtime value when it
     ///   changed (model re-send / incremental edit), via `replace_text`,
     ///   which keeps the edit buffer's identity and clamps the caret;
     /// - a new field is seeded from its runtime/default value.
     pub fn sync_edits(&mut self) {
-        let keys = self.controller.collect_field_keys();
-        for key in keys {
-            let runtime_text = self.controller.field_text(&key);
-            if self.controller.edited_fields.contains(&key) {
+        self.sync_edits_mode(false);
+    }
+
+    /// Reconcile after an explicit user action (`@Set`/`@Reset`/button
+    /// plan) ran through the runtime. An intentional reset or set must
+    /// win over a retained draft: fields whose runtime value diverged
+    /// from the last seeded text have their drafts replaced and their
+    /// user-edited marker cleared. Fields the action did not change are
+    /// untouched, so typing in one field survives actions on others.
+    pub fn sync_edits_after_action(&mut self) {
+        self.sync_edits_mode(true);
+    }
+
+    fn sync_edits_mode(&mut self, after_action: bool) {
+        for inst in self.controller.field_instances() {
+            let key = inst.draft_key.clone();
+            let runtime_text = self.controller.field_text_for(&inst);
+            if !after_action && self.controller.edited_fields.contains(&key) {
                 continue;
             }
             match self.edits.get_mut(&key) {
@@ -433,7 +476,12 @@ impl OpenUiState {
                 Some(edit) => {
                     if self.controller.seeded_fields.get(&key) != Some(&runtime_text) {
                         edit.replace_text(runtime_text.clone());
-                        self.controller.seeded_fields.insert(key, runtime_text);
+                        self.controller
+                            .seeded_fields
+                            .insert(key.clone(), runtime_text);
+                        if after_action {
+                            self.controller.edited_fields.remove(&key);
+                        }
                     }
                 }
             }
@@ -441,8 +489,17 @@ impl OpenUiState {
     }
 
     /// Called from a field's input-change callback: record the draft as
-    /// user-edited, push it to the runtime store, clear its error.
-    pub fn on_field_typed(&mut self, form: Option<&str>, component: &str, name: &str, key: &str) {
+    /// user-edited, push it to the runtime store (and to its `$binding`
+    /// variable when the control is two-way bound, so other readers of
+    /// the same binding stay in sync), and clear its error.
+    pub fn on_field_typed(
+        &mut self,
+        form: Option<&str>,
+        component: &str,
+        name: &str,
+        key: &str,
+        bind: Option<&str>,
+    ) {
         let text = self
             .edits
             .get(key)
@@ -453,14 +510,20 @@ impl OpenUiState {
             .seeded_fields
             .insert(key.to_string(), text.clone());
         self.controller
-            .set_field(form, component, name, Value::Str(text));
+            .set_field(form, component, name, Value::Str(text.clone()));
+        if let Some(b) = bind {
+            self.controller.write(b, Value::Str(text));
+        }
         self.field_errors.remove(key);
         self.sync_edits();
     }
 
     /// Set a non-text field (select/switch/checkbox/radio/slider/chips)
     /// through the runtime store, marking it user-edited so streaming
-    /// commits cannot revert the choice.
+    /// commits cannot revert the choice. When bound, the `$binding`
+    /// variable is written too (shared-binding semantics: every instance
+    /// of the same binding reflects the choice; per-instance drafts keep
+    /// their own caret/focus).
     pub fn on_field_chosen(
         &mut self,
         form: Option<&str>,
@@ -468,9 +531,25 @@ impl OpenUiState {
         name: &str,
         key: &str,
         value: Value,
+        bind: Option<&str>,
     ) {
         self.controller.edited_fields.insert(key.to_string());
-        self.controller.set_field(form, component, name, value);
+        self.controller
+            .set_field(form, component, name, value.clone());
+        if let Some(b) = bind {
+            self.controller.write(b, value);
+        }
+        if let Some(inst) = self
+            .controller
+            .field_instances()
+            .into_iter()
+            .find(|i| i.draft_key == key)
+        {
+            let seeded = self.controller.field_text_for(&inst);
+            self.controller
+                .seeded_fields
+                .insert(key.to_string(), seeded);
+        }
         self.field_errors.remove(key);
     }
 }
@@ -490,20 +569,67 @@ impl HostState for OpenUiState {
     }
 }
 
+/// One bindable field occurrence in the current tree, with its stable
+/// scoped identity. Identity rules, shared with the renderer:
+///
+/// - `scoped_key` is the renderer's node-key path (`root/...`): a shared
+///   statement reference keeps its statement name plus an occurrence
+///   ordinal among same-statement siblings, so repeated references are
+///   distinct instances and distinct statements survive reordering.
+/// - `draft_key` is the retained-draft identity: `form/name` for the
+///   first field with that form+name, `form/name#2`, `#3`, … for repeats.
+///   Editor/caret/focus state is per instance (draft key); the runtime
+///   value slot stays canonical per (form, name) plus the `$binding`
+///   variable when bound — instances sharing a `$binding` intentionally
+///   share the value, never the caret.
+#[derive(Clone, Debug)]
+pub struct FieldInstance {
+    pub scoped_key: String,
+    pub form: Option<String>,
+    pub name: String,
+    pub component: String,
+    pub draft_key: String,
+    /// `$binding` variable name when the control's value prop is a bind.
+    pub bind: Option<String>,
+    pub rules: Value,
+    /// Declared `defaultValue` prop, when present.
+    pub default: Option<Value>,
+}
+
 impl Controller {
-    /// Stable field keys (`form/field` or `field`) for every bindable input
-    /// in the current tree, in tree order.
-    pub fn collect_field_keys(&self) -> Vec<String> {
+    /// Every bindable field occurrence in the current tree, in canonical
+    /// (props DFS) order. This is the single source both draft sync and
+    /// the renderer subscribe to.
+    pub fn field_instances(&self) -> Vec<FieldInstance> {
         let mut out = Vec::new();
         if let Some(root) = &self.retained {
-            collect_fields(root, None, &mut out);
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            walk_fields(root, "root", None, &mut counts, &mut out);
         }
+        out
+    }
+
+    /// Stable draft keys for every bindable input in the current tree.
+    pub fn collect_field_keys(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .field_instances()
+            .into_iter()
+            .map(|i| i.draft_key)
+            .collect();
         out.sort();
         out.dedup();
         out
     }
 
+    /// Display text of a draft key's current runtime value.
     pub fn field_text(&self, key: &str) -> String {
+        if let Some(inst) = self
+            .field_instances()
+            .into_iter()
+            .find(|i| i.draft_key == key)
+        {
+            return self.field_text_for(&inst);
+        }
         let (form, name) = match key.split_once('/') {
             Some((f, n)) => (Some(f), n),
             None => (None, key),
@@ -518,6 +644,139 @@ impl Controller {
             Value::Str(s) => s,
             Value::Null => String::new(),
             other => value_display(&other),
+        }
+    }
+
+    /// Display text of one field instance's current value: its `$binding`
+    /// variable when bound, else the (form, name) store slot, else its
+    /// declared default.
+    pub fn field_text_for(&self, inst: &FieldInstance) -> String {
+        let v = match &inst.bind {
+            Some(b) => {
+                let v = self.state_value(b);
+                if matches!(v, Value::Null) {
+                    self.field_value(inst.form.as_deref(), &inst.name)
+                } else {
+                    v
+                }
+            }
+            None => self.field_value(inst.form.as_deref(), &inst.name),
+        };
+        let v = match (v, &inst.default) {
+            (Value::Null, Some(d)) => d.clone(),
+            (v, _) => v,
+        };
+        match v {
+            Value::Str(s) => s,
+            Value::Null => String::new(),
+            other => value_display(&other),
+        }
+    }
+}
+
+/// Scoped-key segment for one element among siblings: statement identity
+/// plus occurrence ordinal when the runtime kept a statement, else the
+/// sibling index. Mirrors `render::sibling_keys` exactly.
+fn segment(el: &Element, index: usize, occ: usize) -> String {
+    match &el.statement {
+        Some(st) => format!("{}@{st}#{occ}", el.name),
+        None => format!("{}#{index}", el.name),
+    }
+}
+
+fn walk_fields(
+    el: &Element,
+    scoped: &str,
+    form: Option<&str>,
+    counts: &mut HashMap<String, usize>,
+    out: &mut Vec<FieldInstance>,
+) {
+    let my_form = if el.name == "Form" {
+        match el.props.get("name") {
+            Some(Value::Str(n)) => Some(n.clone()),
+            _ => form.map(str::to_string),
+        }
+    } else {
+        form.map(str::to_string)
+    };
+    if registry::is_field(&el.name)
+        && el.name != "EditableTable"
+        && let Some(Value::Str(name)) = el.props.get("name")
+    {
+        let base = match &my_form {
+            Some(f) => format!("{f}/{name}"),
+            None => name.clone(),
+        };
+        let n = counts.entry(base.clone()).or_insert(0);
+        *n += 1;
+        let draft_key = if *n == 1 { base } else { format!("{base}#{n}") };
+        out.push(FieldInstance {
+            scoped_key: scoped.to_string(),
+            form: my_form.clone(),
+            name: name.clone(),
+            component: el.name.clone(),
+            draft_key,
+            bind: match el.props.get("value") {
+                Some(Value::Bind(b)) => Some(b.clone()),
+                _ => None,
+            },
+            rules: el.props.get("rules").cloned().unwrap_or(Value::Null),
+            default: el.props.get("defaultValue").cloned(),
+        });
+    }
+    for v in el.props.values() {
+        walk_value(v, scoped, my_form.as_deref(), counts, out);
+    }
+}
+
+fn walk_value(
+    v: &Value,
+    prefix: &str,
+    form: Option<&str>,
+    counts: &mut HashMap<String, usize>,
+    out: &mut Vec<FieldInstance>,
+) {
+    match v {
+        Value::Element(e) => {
+            let seg = segment(e, 0, 0);
+            walk_fields(e, &format!("{prefix}/{seg}"), form, counts, out);
+        }
+        Value::List(items) => {
+            let mut elems: Vec<&Element> = Vec::new();
+            collect_elem_refs(items, &mut elems);
+            let mut occs: HashMap<String, usize> = HashMap::new();
+            for (i, e) in elems.iter().enumerate() {
+                let occ = {
+                    let c = occs
+                        .entry(format!(
+                            "{}@{}",
+                            e.name,
+                            e.statement.clone().unwrap_or_default()
+                        ))
+                        .or_insert(0);
+                    let o = *c;
+                    *c += 1;
+                    o
+                };
+                let seg = segment(e, i, occ);
+                walk_fields(e, &format!("{prefix}/{seg}"), form, counts, out);
+            }
+        }
+        Value::Map(m) => {
+            for mv in m.values() {
+                walk_value(mv, prefix, form, counts, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_elem_refs<'a>(items: &'a [Value], out: &mut Vec<&'a Element>) {
+    for it in items {
+        match it {
+            Value::Element(e) => out.push(e.as_ref()),
+            Value::List(l) => collect_elem_refs(l, out),
+            _ => {}
         }
     }
 }
@@ -571,112 +830,6 @@ impl Controller {
         self.retained
             .as_ref()
             .and_then(|r| find(r, None, form, name, self))
-    }
-}
-
-fn collect_fields(el: &Element, form: Option<&str>, out: &mut Vec<String>) {
-    let form = if el.name == "Form" {
-        el.props
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .or_else(|| form.map(str::to_string))
-    } else {
-        form.map(str::to_string)
-    };
-    if registry::is_field(&el.name)
-        && let Some(name) = el.props.get("name").and_then(|v| v.as_str())
-    {
-        let key = match &form {
-            Some(f) => format!("{f}/{name}"),
-            None => name.to_string(),
-        };
-        if !out.contains(&key) {
-            out.push(key);
-        }
-    }
-    for v in el.props.values() {
-        collect_fields_value(v, form.as_deref(), out);
-    }
-}
-
-fn collect_specs(
-    el: &Element,
-    want_form: Option<&str>,
-    in_form: Option<&str>,
-    out: &mut Vec<(String, String, String, Value)>,
-) {
-    let my_form = if el.name == "Form" {
-        el.props
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-    } else {
-        in_form.map(str::to_string)
-    };
-    let in_scope = match want_form {
-        None => true,
-        Some(f) => my_form.as_deref() == Some(f),
-    };
-    if in_scope
-        && registry::is_field(&el.name)
-        && el.name != "EditableTable"
-        && let Some(name) = el.props.get("name").and_then(|v| v.as_str())
-    {
-        let key = match &my_form {
-            Some(f) => format!("{f}/{name}"),
-            None => name.to_string(),
-        };
-        if !out.iter().any(|(k, _, _, _)| k == &key) {
-            out.push((
-                key,
-                name.to_string(),
-                el.name.clone(),
-                el.props.get("rules").cloned().unwrap_or(Value::Null),
-            ));
-        }
-    }
-    for v in el.props.values() {
-        collect_specs_value(v, want_form, my_form.as_deref(), out);
-    }
-}
-
-fn collect_specs_value(
-    v: &Value,
-    want: Option<&str>,
-    in_form: Option<&str>,
-    out: &mut Vec<(String, String, String, Value)>,
-) {
-    match v {
-        Value::Element(e) => collect_specs(e, want, in_form, out),
-        Value::List(items) => {
-            for i in items {
-                collect_specs_value(i, want, in_form, out);
-            }
-        }
-        Value::Map(m) => {
-            for v in m.values() {
-                collect_specs_value(v, want, in_form, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn collect_fields_value(v: &Value, form: Option<&str>, out: &mut Vec<String>) {
-    match v {
-        Value::Element(e) => collect_fields(e, form, out),
-        Value::List(items) => {
-            for i in items {
-                collect_fields_value(i, form, out);
-            }
-        }
-        Value::Map(m) => {
-            for v in m.values() {
-                collect_fields_value(v, form, out);
-            }
-        }
-        _ => {}
     }
 }
 

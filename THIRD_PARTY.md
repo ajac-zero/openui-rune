@@ -45,6 +45,14 @@
 - Fixture licence: `crates/openui-rune/tests/fixtures/openui-1.0/LICENSE`
   (MIT, Thesys).
 
+## Rune kit markdown feature
+
+- The workspace `rune-kit` dependency enables its `markdown` feature
+  (same pinned Rune rev), which pulls `pulldown-cmark` (MIT/Apache-2.0)
+  into `Cargo.lock` for the kit Markdown widget used by
+  `MarkDownRenderer`. Link activation is not wired to any host
+  navigation.
+
 ## Rune forks
 
 The five `[patch.crates-io]` entries point at the same Rune git rev

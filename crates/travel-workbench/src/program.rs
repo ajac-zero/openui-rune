@@ -13,7 +13,7 @@ $seating = {window: true, late: false}
 $saved = false
 $showDetails = false
 trip = Query("trip_data", {}, {days: ["Day 1", "Day 2", "Day 3", "Day 4", "Day 5"], lodging: [120, 120, 110, 110, 95], food: [80, 95, 70, 88, 76], transit: [22, 18, 30, 15, 24], hotels: {name: ["Hotel Sakura Inn"], nightly: [128], walk: ["6 min"], breakfast: ["Included"]}, itin: [{day: "Day 1", title: "Arrive and Gion at dusk", detail: "Land at KIX, train to Kyoto Station, evening walk in Gion."}, {day: "Day 2", title: "Arashiyama bamboo grove", detail: "Early start to beat the crowds, river picnic lunch."}, {day: "Day 3", title: "Fushimi Inari at sunrise", detail: "Ten thousand torii gates before the heat, back streets of Higashiyama."}]})
-root = Stack([introCard, budgetCard, hotelsCard, itinCard, prefsCard, detailsModal], "column", "m")
+root = Stack([introCard, prefsCard, budgetCard, hotelsCard, itinCard, detailsModal], "column", "m")
 introCard = Card([CardHeader("Kyoto in spring · 5 nights", "Two travellers · mid-April · calm pace"), TextContent("A first travel plan, streamed in as a native interface — hotels, budget and preferences you can edit right now, while the stream is still arriving. Try typing in the form below.", "default")])
 budgetCard = Card([CardHeader("Budget by day", "USD per traveller, from the trip_data query"), BarChart(trip.days, [lodgingSeries, foodSeries, transitSeries], null, "Day", "USD")])
 lodgingSeries = Series("Lodging", trip.lodging)
@@ -40,7 +40,7 @@ travelersSelect = Select("travelers", [selSolo, selTwo, selFamily], "How many tr
 selSolo = SelectItem("1", "Just me")
 selTwo = SelectItem("2", "Two travellers")
 selFamily = SelectItem("4", "Family of four")
-budgetControl = FormControl("Total budget (USD)", budgetSlider, "Drag with − and + while streaming — your value sticks")
+budgetControl = FormControl("Total budget (USD)", budgetSlider, "Drag the slider or use arrow keys while streaming — your value sticks")
 budgetSlider = Slider("budget", "discrete", 800, 4000, 100, [1800], "Total budget", null, $budget)
 interestsControl = FormControl("Interests", interestsCheck, "Pick at least one")
 interestsCheck = CheckBoxGroup("interests", [cbTemples, cbFood, cbHikes], {required: true}, $interests)
@@ -64,7 +64,7 @@ modalCloseBtn = Button("Close", Action([@Set($showDetails, false)]), "secondary"
 pub const EDIT_PATCH: &str = r##"
 introCard = Card([CardHeader("Kyoto in spring · 5 nights · updated", "Two travellers · mid-April · calm pace"), TextContent("Updated plan: cherry-blossom timing looks perfect this week, so Day 2 starts an hour earlier. Your edits below are untouched.", "default")])
 editNote = Callout("info", "Model edit applied", "This banner and the new heading arrived as an incremental edit — statements you did not change were not resent.")
-root = Stack([introCard, editNote, budgetCard, hotelsCard, itinCard, prefsCard, detailsModal], "column", "m")
+root = Stack([introCard, editNote, prefsCard, budgetCard, hotelsCard, itinCard, detailsModal], "column", "m")
 "##;
 
 /// Deterministic host-side answer for the `trip_data` query (stands in for

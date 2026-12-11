@@ -1,0 +1,412 @@
+//! Native Rune interaction tests through the headless Runtime: real
+//! pointer/key events against the rendered element tree, asserting
+//! runtime state, retained drafts, focus, and visible labels.
+
+use openui_rune::{HostState, OpenUiState};
+use rune::{Cx, El, Env, Key, KeyEvent, Runtime, col};
+use rune_kit::root;
+
+pub struct App {
+    ui: OpenUiState,
+}
+
+impl HostState for App {
+    fn openui(&mut self) -> &mut OpenUiState {
+        &mut self.ui
+    }
+    fn openui_ref(&self) -> &OpenUiState {
+        &self.ui
+    }
+}
+
+fn view(state: &App, _cx: &mut Cx<App>) -> El {
+    let (base, layer) = openui_rune::render::render_root_layered::<App>(state, true);
+    root(
+        col()
+            .key("app")
+            .w_full()
+            .h_full()
+            .padding(8.0)
+            .gap(8.0)
+            .child(base),
+        layer,
+    )
+}
+
+fn app_with(prog: &str) -> Runtime<App> {
+    let mut ui = OpenUiState::new();
+    ui.controller.set_source(prog, true);
+    ui.sync_edits();
+    let mut rt = Runtime::new(App { ui }, view, (800.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn find_key(node: &serde_json::Value, frag: &str) -> Option<String> {
+    if let Some(k) = node.get("key").and_then(|v| v.as_str())
+        && k.contains(frag)
+    {
+        return Some(k.to_string());
+    }
+    node.get("children")?
+        .as_array()?
+        .iter()
+        .find_map(|c| find_key(c, frag))
+}
+
+fn tap(rt: &mut Runtime<App>, frag: &str) {
+    let key =
+        find_key(&rt.accessibility_json(), frag).unwrap_or_else(|| panic!("key {frag} in tree"));
+    let (x, y) = rt.find(&key).unwrap_or_else(|| panic!("rect {frag}"));
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+}
+
+fn tap_key(rt: &mut Runtime<App>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("rect {key}"));
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+}
+
+fn type_text(rt: &mut Runtime<App>, text: &str) {
+    for ch in text.chars() {
+        rt.key(KeyEvent::from(Key::Text(ch.to_string())));
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn press(rt: &mut Runtime<App>, key: Key) {
+    rt.key(KeyEvent::from(key));
+    rt.frame(1.0 / 60.0);
+}
+
+fn has_label(rt: &Runtime<App>, pred: impl Fn(&str) -> bool) -> bool {
+    fn walk(node: &serde_json::Value, pred: &dyn Fn(&str) -> bool) -> bool {
+        if let Some(name) = node.get("name").and_then(|v| v.as_str())
+            && pred(name)
+        {
+            return true;
+        }
+        node.get("children")
+            .and_then(|c| c.as_array())
+            .is_some_and(|cs| cs.iter().any(|c| walk(c, pred)))
+    }
+    walk(&rt.accessibility_json(), &pred)
+}
+
+fn focused(rt: &Runtime<App>) -> String {
+    rt.presented_focus_key().unwrap_or("").to_string()
+}
+
+#[test]
+fn repeated_statement_instances_have_independent_editors() {
+    let prog = r#"
+$name = "Alex"
+root = Stack([ni, ni, tc])
+ni = Input("name", "Name", null, null, $name)
+tc = TextContent($name, "default")
+"#;
+    let mut rt = app_with(prog);
+    let keys = rt.state.ui.controller.collect_field_keys();
+    assert_eq!(
+        keys,
+        vec!["name".to_string(), "name#2".to_string()],
+        "distinct draft identities"
+    );
+    tap(&mut rt, "Input@ni#0");
+    type_text(&mut rt, "Z");
+    assert!(
+        focused(&rt).contains("Input@ni#0"),
+        "focus on first instance: {}",
+        focused(&rt)
+    );
+    assert_eq!(rt.state.ui.edits["name"].text, "AlexZ");
+    // Shared $binding: the second instance's value follows, but its
+    // editor/caret are its own and focus never moved.
+    assert_eq!(
+        rt.state.ui.edits["name#2"].text, "AlexZ",
+        "shared binding value follows"
+    );
+    assert_eq!(
+        rt.state.ui.controller.state_value("$name"),
+        openui_lang::Value::Str("AlexZ".into())
+    );
+    // Two distinct textbox elements exist in the tree.
+    let all = rt.find_all_by_role("textbox", "Name");
+    assert_eq!(all.len(), 2, "two textbox instances: {all:?}");
+    let ks: Vec<&str> = all.iter().filter_map(|e| e.key.as_deref()).collect();
+    assert_ne!(ks[0], ks[1], "instance keys differ: {ks:?}");
+}
+
+#[test]
+fn reorder_preserves_focus_and_typing_continues() {
+    let prog = r#"
+$a = "A0"
+$b = "B0"
+root = Stack([ia, ib])
+ia = Input("a", "A", null, null, $a)
+ib = Input("b", "B", null, null, $b)
+"#;
+    let mut rt = app_with(prog);
+    tap(&mut rt, "Input@ia#0");
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits["a"].text, "A0Z");
+    // Model edit reorders the root's children; identities follow the
+    // statements, not their positions.
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("root = Stack([ib, ia])\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        focused(&rt).contains("Input@ia#0"),
+        "focus retained on ia after reorder: {}",
+        focused(&rt)
+    );
+    // Type more with no re-click: it must land in ia at the caret.
+    type_text(&mut rt, "Q");
+    assert_eq!(rt.state.ui.edits["a"].text, "A0ZQ");
+    assert_eq!(rt.state.ui.edits["b"].text, "B0", "sibling untouched");
+}
+
+#[test]
+fn slider_keyboard_and_drag() {
+    let prog = r#"
+$vol = [50]
+root = Stack([sl])
+sl = Slider("vol", "discrete", 0, 100, 10, [50], "Volume", null, $vol)
+"#;
+    let mut rt = app_with(prog);
+    tap(&mut rt, "Slider@sl#0");
+    let slider_info = rt
+        .find_all_by_role("slider", "Volume")
+        .into_iter()
+        .next()
+        .expect("slider role element");
+    let slider_key = slider_info.key.clone().expect("slider key");
+    rt.update(|_, tx| tx.focus(&slider_key, true));
+    rt.frame(0.0);
+    assert!(
+        focused(&rt).contains("Slider@sl"),
+        "slider focused: {}",
+        focused(&rt)
+    );
+    press(&mut rt, Key::Right);
+    assert_eq!(
+        rt.state.ui.controller.state_value("$vol"),
+        openui_lang::Value::List(vec![openui_lang::Value::Num(60.0)]),
+        "ArrowRight steps the kit slider by the discrete step"
+    );
+    // Drag to near the right edge: quantized discrete value >= 90.
+    let rect = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(slider_key.as_str()))
+        .expect("slider element info")
+        .rect;
+    assert!(rect[2] > 40.0, "slider rect sane: {rect:?}");
+    let (x, y, w, h) = (rect[0], rect[1], rect[2], rect[3]);
+    let cy = y + h / 2.0;
+    rt.pointer_down(x + w - 9.0, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(x + w - 10.0, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x + w - 10.0, cy);
+    rt.frame(1.0 / 60.0);
+    let v = rt.state.ui.controller.state_value("$vol");
+    let n = match &v {
+        openui_lang::Value::List(l) => match &l[0] {
+            openui_lang::Value::Num(n) => *n,
+            other => panic!("volume value {other:?}"),
+        },
+        other => panic!("volume {other:?}"),
+    };
+    assert!(
+        n >= 90.0,
+        "drag near right edge lands >= 90, got {n} ({v:?})"
+    );
+    assert_eq!(n % 10.0, 0.0, "discrete step quantization, got {n}");
+}
+
+#[test]
+fn modal_escape_backdrop_and_focus_trap() {
+    let prog = r#"
+$open = false
+root = Stack([ob, m])
+ob = Button("Open dialog", Action([@Set($open, true)]), "primary")
+m = Modal("Details", $open, [TextContent("Modal body text", "default")], "md")
+"#;
+    let mut rt = app_with(prog);
+    assert!(
+        !has_label(&rt, |n| n.starts_with("Modal body text")),
+        "closed initially"
+    );
+    tap(&mut rt, "Button@ob#0");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has_label(&rt, |n| n.starts_with("Modal body text")),
+        "modal content shown"
+    );
+    // The kit Dialog focuses its close button on open (key "close").
+    assert_eq!(focused(&rt), "close", "focus moved into the modal");
+    // Tab must stay trapped inside the modal (only the close button is
+    // focusable in this dialog body).
+    for _ in 0..3 {
+        press(&mut rt, Key::Tab);
+    }
+    assert_eq!(focused(&rt), "close", "tab trapped in modal");
+    press(&mut rt, Key::Escape);
+    assert!(
+        !has_label(&rt, |n| n.starts_with("Modal body text")),
+        "Escape closes the modal"
+    );
+    assert_eq!(
+        rt.state.ui.controller.state_value("$open"),
+        openui_lang::Value::Bool(false)
+    );
+    // Reopen and dismiss via backdrop click.
+    tap(&mut rt, "Button@ob#0");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has_label(&rt, |n| n.starts_with("Modal body text")),
+        "reopened"
+    );
+    rt.pointer_down(6.0, 6.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(6.0, 6.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !has_label(&rt, |n| n.starts_with("Modal body text")),
+        "backdrop click closes the modal"
+    );
+}
+
+#[test]
+fn carousel_pages_one_at_a_time() {
+    let prog = r#"
+root = Stack([car])
+car = Carousel([[p1], [p2]])
+p1 = TextContent("Page one", "default")
+p2 = TextContent("Page two", "default")
+"#;
+    let mut rt = app_with(prog);
+    assert!(has_label(&rt, |n| n == "Page one"));
+    assert!(
+        !has_label(&rt, |n| n == "Page two"),
+        "second page hidden initially"
+    );
+    tap(&mut rt, "/next");
+    assert!(has_label(&rt, |n| n == "Page two"), "next shows page two");
+    assert!(!has_label(&rt, |n| n == "Page one"), "page one gone");
+    tap(&mut rt, "/dot#0");
+    assert!(
+        has_label(&rt, |n| n == "Page one"),
+        "dot returns to page one"
+    );
+    let car_key = find_key(&rt.accessibility_json(), "Carousel@car#0").unwrap();
+    tap_key(&mut rt, &format!("{car_key}/prev"));
+    assert!(
+        has_label(&rt, |n| n == "Page one"),
+        "prev at first page stays"
+    );
+}
+
+#[test]
+fn reset_button_works_while_invalid_then_valid_save_submits() {
+    let prog = r#"
+$name = "Alex"
+root = Stack([Form("f", bb, [ni])])
+bb = Buttons([saveB, resetB])
+ni = FormControl("Name", Input("name", "Name", null, {required: true, minLength: 2}, $name))
+saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
+resetB = Button("Reset", Action([@Reset($name)]), "secondary")
+"#;
+    let mut rt = app_with(prog);
+    // Type an invalid one-char value, then Reset: reset is auxiliary, so
+    // it must run despite the invalid form and resync editor + runtime.
+    tap(&mut rt, "Input#0");
+    for _ in 0..4 {
+        press(&mut rt, Key::Backspace);
+    }
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits["f/name"].text, "Z");
+    tap(&mut rt, "Button@resetB#0");
+    assert_eq!(
+        rt.state.ui.edits["f/name"].text, "Alex",
+        "editor resynced by Reset"
+    );
+    assert_eq!(
+        rt.state.ui.controller.state_value("$name"),
+        openui_lang::Value::Str("Alex".into()),
+        "runtime resynced by Reset"
+    );
+    assert!(
+        rt.state.ui.submissions.is_empty(),
+        "Reset records no submission"
+    );
+    assert!(
+        !rt.state.ui.field_errors.contains_key("f/name"),
+        "Reset shows no validation error"
+    );
+    // Now type a valid name and Save: one validated submission + event.
+    tap(&mut rt, "Input#0");
+    for _ in 0..4 {
+        press(&mut rt, Key::Backspace);
+    }
+    type_text(&mut rt, "Zoe");
+    tap(&mut rt, "Button@saveB#0");
+    assert_eq!(rt.state.ui.submissions.len(), 1, "valid save recorded once");
+    assert_eq!(rt.state.ui.submissions[0]["fields"]["name"], "Zoe");
+    let events = rt.state.ui.controller.drain_events();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            openui_rune::HostEvent::ToAssistant { message, .. } if message == "save"
+        )),
+        "host event emitted: {events:?}"
+    );
+}
+
+#[test]
+fn auxiliary_set_button_is_not_gated_or_a_submission() {
+    let prog = r#"
+$email = ""
+$flag = false
+root = Stack([Form("f", bb, [ei]), cc])
+bb = Buttons([auxB, saveB])
+ei = FormControl("Email", Input("email", "Email", "email", {required: true, email: true}, $email))
+auxB = Button("Aux toggle", Action([@Set($flag, true)]), "secondary")
+saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
+cc = Callout("info", "Aux ran", "toggled", $flag)
+"#;
+    let mut rt = app_with(prog);
+    tap(&mut rt, "Input#0");
+    type_text(&mut rt, "bad");
+    tap(&mut rt, "Button@auxB#0");
+    assert!(
+        has_label(&rt, |n| n == "Aux ran"),
+        "auxiliary @Set ran despite invalid form"
+    );
+    assert!(
+        rt.state.ui.submissions.is_empty(),
+        "auxiliary button records no submission"
+    );
+    assert!(
+        !has_label(&rt, |n| n.contains("valid email")),
+        "auxiliary button shows no validation error"
+    );
+    // The submitting button still gates on the invalid field.
+    tap(&mut rt, "Button@saveB#0");
+    assert!(rt.state.ui.submissions.is_empty(), "invalid submit blocked");
+    assert!(
+        has_label(&rt, |n| n.contains("valid email")),
+        "validation error shown on submit: errors={:?}",
+        rt.state.ui.field_errors
+    );
+}

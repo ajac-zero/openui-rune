@@ -20,134 +20,75 @@
               0.0,
               0.0,
               1240.0,
-              77.3
+              820.0
             ],
             "children": [
               {
                 "bounds": [
-                  18.0,
-                  17.9,
-                  1084.3,
-                  16.3
-                ],
-                "name": "Burn the Chat — OpenUI in Rune",
-                "role": "label"
-              },
-              {
-                "actions": [
-                  "click",
-                  "focus"
-                ],
-                "bounds": [
-                  1114.3,
-                  14.0,
-                  107.7,
-                  24.0
-                ],
-                "key": "play-replay",
-                "name": "▶ Play replay",
-                "role": "button"
-              },
-              {
-                "bounds": [
-                  18.0,
-                  42.0,
-                  1204.0,
-                  16.3
-                ],
-                "name": "AI answers with a native interface, not a wall of text. The OpenUI source streams in on the right; the real native UI renders on the left, progressively.",
-                "role": "label"
-              },
-              {
-                "bounds": [
-                  18.0,
-                  62.3,
-                  1204.0,
-                  15.0
-                ],
-                "key": "stream-status",
-                "name": "Press Play — deterministic replay, no model or network",
-                "role": "label"
-              }
-            ],
-            "key": "demo-header",
-            "role": "group"
-          },
-          {
-            "bounds": [
-              0.0,
-              87.3,
-              1240.0,
-              680.8
-            ],
-            "children": [
-              {
-                "actions": [
-                  "scroll-up",
-                  "scroll-down",
-                  "set-scroll-offset"
-                ],
-                "bounds": [
-                  18.0,
-                  87.3,
-                  790.0,
-                  680.8
+                  0.0,
+                  0.0,
+                  1240.0,
+                  77.3
                 ],
                 "children": [
                   {
-                    "actions": [
-                      "scroll-into-view"
-                    ],
                     "bounds": [
-                      32.0,
-                      101.3,
-                      762.0,
+                      18.0,
+                      17.9,
+                      1084.3,
                       16.3
                     ],
-                    "key": "empty-state",
-                    "name": "Nothing streamed yet — press Play replay and watch native UI appear here as the OpenUI source arrives.",
+                    "name": "Burn the Chat — OpenUI in Rune",
+                    "role": "label"
+                  },
+                  {
+                    "actions": [
+                      "click",
+                      "focus"
+                    ],
+                    "bounds": [
+                      1114.3,
+                      14.0,
+                      107.7,
+                      24.0
+                    ],
+                    "key": "play-replay",
+                    "name": "▶ Play replay",
+                    "role": "button"
+                  },
+                  {
+                    "bounds": [
+                      18.0,
+                      42.0,
+                      1204.0,
+                      16.3
+                    ],
+                    "name": "AI answers with a native interface, not a wall of text. The OpenUI source streams in on the right; the real native UI renders on the left, progressively.",
+                    "role": "label"
+                  },
+                  {
+                    "bounds": [
+                      18.0,
+                      62.3,
+                      1204.0,
+                      15.0
+                    ],
+                    "key": "stream-status",
+                    "name": "Press Play — deterministic replay, no model or network",
                     "role": "label"
                   }
                 ],
-                "key": "generated-pane",
-                "role": "scroll-view",
-                "scroll": [
-                  0.0,
-                  0.0,
-                  0.0
-                ],
-                "states": [
-                  "clips"
-                ]
+                "key": "demo-header",
+                "role": "group"
               },
               {
                 "bounds": [
-                  822.0,
+                  0.0,
                   87.3,
-                  400.0,
+                  1240.0,
                   680.8
                 ],
                 "children": [
-                  {
-                    "bounds": [
-                      836.0,
-                      101.3,
-                      372.0,
-                      15.0
-                    ],
-                    "name": "OpenUI source (live)",
-                    "role": "label"
-                  },
-                  {
-                    "bounds": [
-                      836.0,
-                      124.3,
-                      372.0,
-                      15.0
-                    ],
-                    "name": "0 / 4984 bytes received",
-                    "role": "label"
-                  },
                   {
                     "actions": [
                       "scroll-up",
@@ -155,10 +96,10 @@
                       "set-scroll-offset"
                     ],
                     "bounds": [
-                      836.0,
-                      147.3,
-                      372.0,
-                      606.8
+                      18.0,
+                      87.3,
+                      790.0,
+                      680.8
                     ],
                     "children": [
                       {
@@ -166,16 +107,17 @@
                           "scroll-into-view"
                         ],
                         "bounds": [
-                          836.0,
-                          147.3,
-                          372.0,
+                          32.0,
+                          101.3,
+                          762.0,
                           16.3
                         ],
-                        "name": "",
+                        "key": "empty-state",
+                        "name": "Nothing streamed yet — press Play replay and watch native UI appear here as the OpenUI source arrives.",
                         "role": "label"
                       }
                     ],
-                    "key": "source-scroll",
+                    "key": "generated-pane",
                     "role": "scroll-view",
                     "scroll": [
                       0.0,
@@ -185,49 +127,91 @@
                     "states": [
                       "clips"
                     ]
+                  },
+                  {
+                    "bounds": [
+                      822.0,
+                      87.3,
+                      400.0,
+                      680.8
+                    ],
+                    "children": [
+                      {
+                        "bounds": [
+                          836.0,
+                          101.3,
+                          372.0,
+                          15.0
+                        ],
+                        "name": "OpenUI source (live)",
+                        "role": "label"
+                      },
+                      {
+                        "bounds": [
+                          836.0,
+                          124.3,
+                          372.0,
+                          15.0
+                        ],
+                        "name": "0 / 4998 bytes received",
+                        "role": "label"
+                      },
+                      {
+                        "bounds": [
+                          836.0,
+                          147.3,
+                          372.0,
+                          606.8
+                        ],
+                        "key": "source-lines",
+                        "role": "group"
+                      }
+                    ],
+                    "key": "source-pane",
+                    "role": "group"
                   }
                 ],
-                "key": "source-pane",
+                "key": "demo-body",
                 "role": "group"
-              }
-            ],
-            "key": "demo-body",
-            "role": "group"
-          },
-          {
-            "bounds": [
-              0.0,
-              778.0,
-              1240.0,
-              31.0
-            ],
-            "children": [
-              {
-                "bounds": [
-                  18.0,
-                  786.0,
-                  1076.6,
-                  15.0
-                ],
-                "name": "Host: no actions yet — press “Save preferences” in the generated form.",
-                "role": "label"
               },
               {
                 "bounds": [
-                  1106.6,
-                  786.0,
-                  115.4,
-                  15.0
+                  0.0,
+                  778.0,
+                  1240.0,
+                  31.0
                 ],
-                "name": "runtime problems: 0",
-                "role": "label"
+                "children": [
+                  {
+                    "bounds": [
+                      18.0,
+                      786.0,
+                      1076.6,
+                      15.0
+                    ],
+                    "name": "Host: no actions yet — press “Save preferences” in the generated form.",
+                    "role": "label"
+                  },
+                  {
+                    "bounds": [
+                      1106.6,
+                      786.0,
+                      115.4,
+                      15.0
+                    ],
+                    "name": "runtime problems: 0",
+                    "role": "label"
+                  }
+                ],
+                "key": "demo-footer",
+                "role": "group"
               }
             ],
-            "key": "demo-footer",
+            "key": "travel-workbench",
             "role": "group"
           }
         ],
-        "key": "travel-workbench",
+        "key": "kit-root",
         "role": "group"
       },
       {
@@ -254,6 +238,30 @@
       "backdropBlur": 0.0,
       "baseline": 30.38,
       "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "kit-root",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        1240.0,
+        820.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "baseline": 30.38,
+      "blur": 0.0,
       "fill": "#121314ff",
       "focusVisible": false,
       "focusable": false,
@@ -263,7 +271,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench",
+      "path": "kit-root/travel-workbench",
       "radius": 0.0,
       "rect": [
         0.0,
@@ -287,7 +295,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-header",
+      "path": "kit-root/travel-workbench/demo-header",
       "radius": 0.0,
       "rect": [
         0.0,
@@ -310,7 +318,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-header/#0",
+      "path": "kit-root/travel-workbench/demo-header/#0",
       "radius": 0.0,
       "rect": [
         18.0,
@@ -334,7 +342,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-header/#0/#0",
+      "path": "kit-root/travel-workbench/demo-header/#0/#0",
       "radius": 0.0,
       "rect": [
         18.0,
@@ -372,7 +380,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-header/#0/play-replay",
+      "path": "kit-root/travel-workbench/demo-header/#0/play-replay",
       "radius": 6.0,
       "rect": [
         1114.34,
@@ -407,7 +415,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-header/#0/play-replay/label",
+      "path": "kit-root/travel-workbench/demo-header/#0/play-replay/label",
       "radius": 0.0,
       "rect": [
         1126.34,
@@ -444,7 +452,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-header/#1",
+      "path": "kit-root/travel-workbench/demo-header/#1",
       "radius": 0.0,
       "rect": [
         18.0,
@@ -482,7 +490,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-header/stream-status",
+      "path": "kit-root/travel-workbench/demo-header/stream-status",
       "radius": 0.0,
       "rect": [
         18.0,
@@ -519,7 +527,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-body",
+      "path": "kit-root/travel-workbench/demo-body",
       "radius": 0.0,
       "rect": [
         0.0,
@@ -544,7 +552,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-body/generated-pane",
+      "path": "kit-root/travel-workbench/demo-body/generated-pane",
       "radius": 0.0,
       "rect": [
         18.0,
@@ -567,7 +575,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-body/generated-pane/#0",
+      "path": "kit-root/travel-workbench/demo-body/generated-pane/#0",
       "radius": 0.0,
       "rect": [
         18.0,
@@ -592,7 +600,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-body/generated-pane/#0/empty-state",
+      "path": "kit-root/travel-workbench/demo-body/generated-pane/#0/empty-state",
       "radius": 0.0,
       "rect": [
         32.0,
@@ -629,7 +637,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-body/source-pane",
+      "path": "kit-root/travel-workbench/demo-body/source-pane",
       "radius": 12.0,
       "rect": [
         822.0,
@@ -653,7 +661,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-body/source-pane/#0",
+      "path": "kit-root/travel-workbench/demo-body/source-pane/#0",
       "radius": 0.0,
       "rect": [
         836.0,
@@ -690,7 +698,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-body/source-pane/#1",
+      "path": "kit-root/travel-workbench/demo-body/source-pane/#1",
       "radius": 0.0,
       "rect": [
         836.0,
@@ -700,9 +708,9 @@
       ],
       "role": "text",
       "scale": 1.0,
-      "text": "0 / 4984 bytes received",
+      "text": "0 / 4998 bytes received",
       "textSize": [
-        137.2,
+        136.88,
         15.0
       ],
       "textStyle": {
@@ -716,19 +724,17 @@
     },
     {
       "backdropBlur": 0.0,
-      "baseline": 159.75,
       "blur": 0.0,
-      "clips": true,
       "fill": "#00000000",
       "focusVisible": false,
       "focusable": false,
       "focused": false,
       "inert": false,
-      "key": "source-scroll",
+      "key": "source-lines",
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-body/source-pane/source-scroll",
+      "path": "kit-root/travel-workbench/demo-body/source-pane/source-lines",
       "radius": 0.0,
       "rect": [
         836.0,
@@ -738,43 +744,6 @@
       ],
       "role": "group",
       "scale": 1.0
-    },
-    {
-      "backdropBlur": 0.0,
-      "baseline": 159.75,
-      "blur": 0.0,
-      "color": "#eff0f2ff",
-      "fill": "#00000000",
-      "focusVisible": false,
-      "focusable": false,
-      "focused": false,
-      "inert": false,
-      "layerOpacity": 1.0,
-      "loopPhase": null,
-      "opacity": 1.0,
-      "path": "travel-workbench/demo-body/source-pane/source-scroll/#0",
-      "radius": 0.0,
-      "rect": [
-        836.0,
-        147.25,
-        372.0,
-        16.25
-      ],
-      "role": "text",
-      "scale": 1.0,
-      "text": "",
-      "textSize": [
-        0.0,
-        16.25
-      ],
-      "textStyle": {
-        "family": "Inter",
-        "italic": false,
-        "lineHeight": 16.25,
-        "size": 13.0,
-        "tracking": 0.0,
-        "weight": 400.0
-      }
     },
     {
       "backdropBlur": 0.0,
@@ -789,7 +758,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-footer",
+      "path": "kit-root/travel-workbench/demo-footer",
       "radius": 0.0,
       "rect": [
         0.0,
@@ -813,7 +782,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-footer/#0",
+      "path": "kit-root/travel-workbench/demo-footer/#0",
       "radius": 0.0,
       "rect": [
         18.0,
@@ -850,7 +819,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/demo-footer/#1",
+      "path": "kit-root/travel-workbench/demo-footer/#1",
       "radius": 0.0,
       "rect": [
         1106.63,
@@ -885,7 +854,7 @@
       "layerOpacity": 1.0,
       "loopPhase": null,
       "opacity": 1.0,
-      "path": "travel-workbench/#3",
+      "path": "kit-root/travel-workbench/#3",
       "radius": 0.0,
       "rect": [
         0.0,

@@ -6,10 +6,18 @@
 //! the [`crate::Controller`]; model output itself gets no host powers
 //! beyond the runtime's effect list (fetches/events are host-mediated).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use openui_lang::{Element, Plan, Value};
 use rune::tok::{self, type_};
 use rune::{Color, El, Shape, TextEdit, canvas, col, el as rune_el, row, text, text_input};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Dialog, Kit, RangeHandle, RangeSlider, Slider as KitSlider,
+};
+
+use crate::FieldInstance;
 
 use crate::{HostState, value_display};
 
@@ -76,6 +84,18 @@ fn nums(v: &Value) -> Vec<f64> {
     }
 }
 
+fn collect_elems_value<'a>(v: &'a Value, out: &mut Vec<&'a Element>) {
+    match v {
+        Value::Element(e) => out.push(e.as_ref()),
+        Value::List(items) => {
+            for i in items {
+                collect_elems_value(i, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn collect_elems<'a>(v: &'a Value, out: &mut Vec<&'a Element>) {
     match v {
         Value::Element(e) => out.push(e.as_ref()),
@@ -130,30 +150,86 @@ fn plan_of(el: &Element) -> Option<Plan> {
 
 /// Render the controller's current tree. Returns an empty (zero-size) tree
 /// only when nothing has parsed yet; callers keep showing retained state.
+/// Overlay layers (Modal dialogs) are mounted at the root; hosts that
+/// embed this tree inside their own chrome should use
+/// [`render_root_layered`] and mount the layer with `rune_kit::root`.
 pub fn render_root<S: HostState + 'static>(state: &S, dark: bool) -> El {
+    let (base, layer) = render_root_layered::<S>(state, dark);
+    if layer.is_empty() {
+        base
+    } else {
+        rune_kit::root(base, layer)
+    }
+}
+
+/// Like [`render_root`], but returns the overlay layer separately so the
+/// host can mount it at its own root (`rune_kit::root(chrome, layer)`).
+pub fn render_root_layered<S: HostState + 'static>(state: &S, dark: bool) -> (El, Vec<El>) {
     let pal = Palette::new(dark);
     let ui = state.openui_ref();
-    match ui.controller.tree() {
-        Some(root) => {
-            let mut vp = Viewport { form: None };
-            render_node::<S>(root, &pal, ui, "root", &mut vp)
-        }
+    let fields: HashMap<String, FieldInstance> = ui
+        .controller
+        .field_instances()
+        .into_iter()
+        .map(|i| (i.scoped_key.clone(), i))
+        .collect();
+    let layer = Rc::new(RefCell::new(Vec::new()));
+    let mut vp = Viewport {
+        form: None,
+        fields,
+        layer: layer.clone(),
+    };
+    let base = match ui.controller.tree() {
+        Some(root) => render_node::<S>(root, &pal, ui, "root", &mut vp),
         None => rune_el().size(1.0, 1.0),
-    }
+    };
+    let drained = std::mem::take(&mut *layer.borrow_mut());
+    (base, drained)
 }
 
 #[derive(Clone)]
 struct Viewport {
     form: Option<String>,
+    /// Canonical field instances by scoped node key (see
+    /// `Controller::field_instances`).
+    fields: HashMap<String, FieldInstance>,
+    /// Overlay layer (Modal dialogs) mounted at the app root by the host.
+    layer: Rc<RefCell<Vec<El>>>,
 }
 
-/// Stable scoped key for a node: statement identity when the runtime kept
-/// it (survives reordering), else its index among siblings.
-fn node_key(prefix: &str, el: &Element, index: usize) -> String {
+/// Stable scoped key for a node: statement identity plus occurrence
+/// ordinal among same-statement siblings when the runtime kept a
+/// statement (distinct statements survive reordering; repeated
+/// references to one statement stay distinct instances), else the index
+/// among siblings. Mirrors `segment` in lib.rs exactly.
+fn node_key(prefix: &str, el: &Element, index: usize, occ: usize) -> String {
     match &el.statement {
-        Some(st) => format!("{prefix}/{}@{st}", el.name),
+        Some(st) => format!("{prefix}/{}@{st}#{occ}", el.name),
         None => format!("{prefix}/{}#{index}", el.name),
     }
+}
+
+/// Scoped keys for a sibling list, counting same-statement occurrences.
+fn sibling_keys(prefix: &str, kids: &[&Element]) -> Vec<String> {
+    let mut occs: HashMap<String, usize> = HashMap::new();
+    kids.iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let occ = {
+                let c = occs
+                    .entry(format!(
+                        "{}@{}",
+                        k.name,
+                        k.statement.clone().unwrap_or_default()
+                    ))
+                    .or_insert(0);
+                let o = *c;
+                *c += 1;
+                o
+            };
+            node_key(prefix, k, i, occ)
+        })
+        .collect()
 }
 
 fn render_node<S: HostState + 'static>(
@@ -173,12 +249,10 @@ fn render_children<S: HostState + 'static>(
     prefix: &str,
     vp: &mut Viewport,
 ) -> Vec<El> {
+    let keys = sibling_keys(prefix, kids);
     kids.iter()
         .enumerate()
-        .map(|(i, k)| {
-            let key = node_key(prefix, k, i);
-            render_named::<S>(k, pal, ui, &key, i, vp)
-        })
+        .map(|(i, k)| render_named::<S>(k, pal, ui, &keys[i], i, vp))
         .collect()
 }
 
@@ -187,6 +261,31 @@ fn stack(kids: Vec<El>, direction_row: bool, gap: f32, key: &str) -> El {
     base = base.key(key.to_string()).gap(gap).w_full();
     for k in kids {
         base = base.child(k);
+    }
+    base
+}
+
+/// Map Stack/Card `align` / `justify` / `wrap` props onto Rune flex
+/// layout. Unknown values leave the default (stretch/start).
+fn apply_layout(base: El, el: &Element) -> El {
+    let mut base = base;
+    base = match s(el, "align").as_str() {
+        "center" => base.items_center(),
+        "end" => base.items_end(),
+        "stretch" => base.items_stretch(),
+        "baseline" => base.items_baseline(),
+        "start" => base.items_start(),
+        _ => base,
+    };
+    base = match s(el, "justify").as_str() {
+        "center" => base.justify_center(),
+        "end" => base.justify_end(),
+        "between" | "space-between" => base.justify_between(),
+        "start" => base.justify_start(),
+        _ => base,
+    };
+    if truthy(el, "wrap") {
+        base = base.flex_wrap();
     }
     base
 }
@@ -231,21 +330,63 @@ fn field_key(form: Option<&str>, el: &Element) -> String {
     }
 }
 
-/// Validate the enclosing form (when any) and either record errors or run
-/// the action and record the validated submission payload.
+/// The canonical field instance for a scoped node key, when the walk
+/// found one (fields under renderer-synthesized keys such as Carousel
+/// pages fall back to their scoped key as draft identity).
+fn inst_for<'a>(vp: &'a Viewport, key: &str) -> Option<&'a FieldInstance> {
+    vp.fields.get(key)
+}
+
+/// Draft identity for the field rendered at `key`: its canonical
+/// instance draft key, else the legacy `form/name` base.
+fn draft_key_of(vp: &Viewport, key: &str, form: Option<&str>, el: &Element) -> String {
+    match inst_for(vp, key) {
+        Some(i) => i.draft_key.clone(),
+        None => field_key(form, el),
+    }
+}
+
+fn bind_of(vp: &Viewport, key: &str, el: &Element) -> Option<String> {
+    inst_for(vp, key)
+        .and_then(|i| i.bind.clone())
+        .or_else(|| bind_name(el, "value"))
+}
+
+/// Whether an action plan submits form state to the host (canonical
+/// semantics: the runtime itself never validates; validation gating is
+/// host policy for submissions). A plan submits iff it contains
+/// `@ToAssistant`; a bare button (no plan) inside a form submits its
+/// label event with form state. Auxiliary plans (`@Set`, `@Reset`,
+/// `@OpenUrl`, custom) never gate and never record a submission, so
+/// Reset/Cancel work while the form is invalid.
+fn plan_submits(plan: Option<&Plan>) -> bool {
+    match plan {
+        None => true,
+        Some(p) => p
+            .steps
+            .iter()
+            .any(|step| matches!(step, openui_lang::Step::ToAssistant { .. })),
+    }
+}
+
+/// Run a button press: submitting actions inside a form are validated
+/// first (errors shown, plan blocked, nothing recorded); every other
+/// action runs immediately. Valid submissions record one payload.
+/// Afterwards drafts reconcile in after-action mode, so explicit
+/// `@Set`/`@Reset` writes win over retained drafts while untouched
+/// fields keep the user's typing.
 fn submit(ui: &mut crate::OpenUiState, form: Option<&str>, label: &str, plan: Option<&Plan>) {
-    if let Some(f) = form {
+    if let Some(f) = form.filter(|_| plan_submits(plan)) {
         let specs = ui.controller.form_field_specs(Some(f));
         let mut errors = Vec::new();
         let mut payload = serde_json::Map::new();
-        for (key, name, comp, rules) in &specs {
+        for (key, name, _comp, rules) in &specs {
             let value = ui.controller.field_value(Some(f), name);
             if !matches!(rules, Value::Null)
                 && let Some(msg) = crate::Controller::validate(rules, &value)
             {
                 errors.push((key.clone(), msg));
             }
-            let _ = comp;
             payload.insert(name.clone(), value.to_json());
         }
         if !errors.is_empty() {
@@ -264,14 +405,26 @@ fn submit(ui: &mut crate::OpenUiState, form: Option<&str>, label: &str, plan: Op
         }
     }
     ui.controller.act(label, form, plan);
-    ui.sync_edits();
+    ui.sync_edits_after_action();
 }
 
+fn control_size_of(el: &Element) -> ControlSize {
+    match s(el, "size").as_str() {
+        "xs" | "mini" => ControlSize::Mini,
+        "sm" | "small" => ControlSize::Small,
+        "lg" | "large" => ControlSize::Large,
+        "xl" => ControlSize::ExtraLarge,
+        _ => ControlSize::Regular,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn kit_button<S: HostState + 'static>(
     pal: &Palette,
     label: String,
     variant: &str,
     destructive: bool,
+    size: ControlSize,
     key: &str,
     form: Option<String>,
     plan: Option<Plan>,
@@ -288,7 +441,7 @@ fn kit_button<S: HostState + 'static>(
     let lbl = label.clone();
     Button::new(label)
         .variant(v)
-        .control_size(ControlSize::Regular)
+        .control_size(size)
         .on_press(move |st: &mut S| {
             submit(st.openui(), form.as_deref(), &lbl, plan.as_ref());
         })
@@ -324,15 +477,23 @@ fn render_named<S: HostState + 'static>(
     match el.name.as_str() {
         "Stack" => {
             let kids = render_children::<S>(&children(el), pal, ui, key, vp);
-            stack(kids, s(el, "direction") == "row", gap_of(el), key)
+            apply_layout(
+                stack(kids, s(el, "direction") == "row", gap_of(el), key),
+                el,
+            )
         }
         "Card" => {
             let kids = render_children::<S>(&children(el), pal, ui, key, vp);
-            let mut c = col()
+            let mut c = if s(el, "direction") == "row" {
+                row()
+            } else {
+                col()
+            };
+            c = c
                 .key(key.to_string())
                 .w_full()
                 .padding(16.0)
-                .gap(12.0)
+                .gap(gap_of(el))
                 .radius(12.0);
             c = c.fill(if s(el, "variant") == "clear" {
                 Color::TRANSPARENT
@@ -342,7 +503,7 @@ fn render_named<S: HostState + 'static>(
             for k in kids {
                 c = c.child(k);
             }
-            c
+            apply_layout(c, el)
         }
         "CardHeader" => {
             let mut c = col().key(key.to_string()).w_full().gap(2.0);
@@ -382,26 +543,42 @@ fn render_named<S: HostState + 'static>(
                 if big { 17.0 } else { 13.5 },
                 if el.name == "BoldText" { 650.0 } else { 400.0 },
             );
+            let value_color = if s(el, "variant") == "subtle" {
+                pal.t.text_secondary
+            } else {
+                pal.t.text
+            };
             let mut c = col().key(key.to_string()).w_full().gap(1.0).child(txt(
                 pal,
                 s(el, "value"),
                 style,
-                pal.t.text,
+                value_color,
             ));
             if !s(el, "subtext").is_empty() {
                 c = c.child(muted(pal, s(el, "subtext")));
             }
             c
         }
-        "MarkDownRenderer" => {
-            txt(pal, s(el, "textMarkdown"), type_::BODY, pal.t.text).key(key.to_string())
-        }
-        "Label" => txt(pal, s(el, "text"), type_::LABEL, pal.t.text).key(key.to_string()),
-        "Separator" => rune_el()
+        "MarkDownRenderer" => rune_kit::Markdown::new(s(el, "textMarkdown"))
             .key(key.to_string())
-            .w_full()
-            .h(1.0)
-            .fill(pal.t.separator),
+            .build(&pal.kit),
+        "Label" => txt(pal, s(el, "text"), type_::LABEL, pal.t.text).key(key.to_string()),
+        "Separator" => {
+            if s(el, "orientation") == "vertical" {
+                rune_el()
+                    .key(key.to_string())
+                    .w(1.0)
+                    .h_full()
+                    .min_h(12.0)
+                    .fill(pal.t.separator)
+            } else {
+                rune_el()
+                    .key(key.to_string())
+                    .w_full()
+                    .h(1.0)
+                    .fill(pal.t.separator)
+            }
+        }
         "CodeBlock" => col()
             .key(key.to_string())
             .w_full()
@@ -453,15 +630,29 @@ fn render_named<S: HostState + 'static>(
                 "info" => pal.accent(0),
                 _ => pal.t.control_off,
             };
+            let (px, py, font) = match s(el, "size").as_str() {
+                "sm" | "small" => (6.0, 2.0, type_::MONO_CAPTION),
+                "lg" | "large" => (12.0, 6.0, type_::BODY),
+                _ => (8.0, 3.0, type_::LABEL),
+            };
+            let icon_txt = match prop_elem(el, "icon") {
+                Some(ic) => format!("* {} ", s(ic, "name")),
+                None => String::new(),
+            };
             rune_el()
                 .key(key.to_string())
                 .role("status")
                 .label(s(el, "text"))
-                .px(8.0)
-                .py(3.0)
+                .px(px)
+                .py(py)
                 .radius(999.0)
                 .fill(acc.alpha(0.25))
-                .child(txt(pal, s(el, "text"), type_::LABEL, pal.t.text))
+                .child(txt(
+                    pal,
+                    format!("{icon_txt}{}", s(el, "text")),
+                    font,
+                    pal.t.text,
+                ))
         }
         "TagBlock" => {
             let mut r = row().key(key.to_string()).w_full().gap(6.0);
@@ -480,20 +671,7 @@ fn render_named<S: HostState + 'static>(
             }
             r
         }
-        "Icon" => rune_el()
-            .key(key.to_string())
-            .role("img")
-            .label(s(el, "name"))
-            .px(6.0)
-            .py(2.0)
-            .radius(6.0)
-            .fill(pal.t.control_off)
-            .child(txt(
-                pal,
-                format!("* {}", s(el, "name")),
-                type_::MONO_CAPTION,
-                pal.t.text_secondary,
-            )),
+        "Icon" => diagnostic(pal, el, key),
         "IconText" => {
             let mut r = row().key(key.to_string()).w_full().gap(8.0).center_y();
             if let Some(icon) = prop_elem(el, "icon") {
@@ -521,6 +699,11 @@ fn render_named<S: HostState + 'static>(
             r.child(c)
         }
         "MetricIndicatorInline" | "MetricIndicatorWithStrikethrough" => {
+            let (glyph, glyph_color) = match s(el, "trend").as_str() {
+                "up" | "positive" | "increase" | "upward" => ("▲ ", pal.accent(4)),
+                "down" | "negative" | "decrease" | "downward" => ("▼ ", pal.accent(2)),
+                _ => ("", pal.t.text),
+            };
             let mut r = row()
                 .key(key.to_string())
                 .w_full()
@@ -528,9 +711,13 @@ fn render_named<S: HostState + 'static>(
                 .center_y()
                 .child(txt(
                     pal,
-                    s(el, "value"),
+                    format!("{glyph}{}", s(el, "value")),
                     rune::TextStyle::new(16.0, 650.0),
-                    pal.t.text,
+                    if glyph.is_empty() {
+                        pal.t.text
+                    } else {
+                        glyph_color
+                    },
                 ));
             if el.name == "MetricIndicatorWithStrikethrough" && !s(el, "previousValue").is_empty() {
                 r = r.child(muted(pal, s(el, "previousValue")));
@@ -568,13 +755,6 @@ fn render_named<S: HostState + 'static>(
             }
             c
         }
-        "StepsItem" => txt(
-            pal,
-            format!("{} — {}", s(el, "title"), s(el, "details")),
-            type_::BODY,
-            pal.t.text,
-        )
-        .key(key.to_string()),
         _ => render_rest::<S>(el, pal, ui, key, vp),
     }
 }
@@ -584,22 +764,25 @@ fn token_mono() -> rune::TextStyle {
 }
 
 fn render_image_like(pal: &Palette, el: &Element, key: &str) -> El {
+    // Diagnostic, never partial support: no pixels are decoded or
+    // fetched. The panel names the component and keeps alt/title text.
     let src = s(el, "src");
     let alt = s(el, "alt");
     let label = if !alt.is_empty() { alt } else { src.clone() };
     let mut c = col()
         .key(key.to_string())
-        .role("img")
-        .label(label.clone())
+        .role("alert")
+        .label(format!("Unsupported in this renderer: {}", el.name))
         .w_full()
-        .h(72.0)
         .padding(10.0)
+        .gap(4.0)
         .radius(10.0)
-        .fill(pal.t.control_off);
+        .fill(pal.accent(3).alpha(0.18));
     c = c.child(txt(
         pal,
         format!(
-            "Image placeholder (not fetched): {}",
+            "Unsupported in this renderer: {} (image not loaded): {}",
+            el.name,
             if label.is_empty() { src } else { label }
         ),
         type_::LABEL,
@@ -622,6 +805,7 @@ fn render_entity_list(
     _vp: &mut Viewport,
 ) -> El {
     let mut c = col().key(key.to_string()).w_full().gap(6.0);
+    let small = matches!(s(el, "size").as_str(), "s" | "sm" | "small");
     let row_of = |c: El, idx: usize, left: &str, right: &str| -> El {
         let r = row()
             .key(format!("{key}/row#{idx}"))
@@ -630,7 +814,7 @@ fn render_entity_list(
             .child(txt(
                 pal,
                 left.to_string(),
-                type_::BODY,
+                if small { type_::LABEL } else { type_::BODY },
                 pal.t.text_secondary,
             ))
             .child(txt(pal, right.to_string(), type_::LABEL, pal.t.text));
@@ -679,6 +863,7 @@ fn render_list_item<S: HostState + 'static>(
             lbl.clone(),
             "secondary",
             false,
+            ControlSize::Regular,
             &format!("{key}/action"),
             form,
             plan,
@@ -696,9 +881,10 @@ fn render_list_block<S: HostState + 'static>(
 ) -> El {
     let mut c = col().key(key.to_string()).w_full().gap(8.0);
     let numbered = s(el, "variant") != "image";
-    for (i, item) in elems(el, "items").into_iter().enumerate() {
-        let ikey = node_key(key, item, i);
-        let inner = render_named::<S>(item, pal, ui, &ikey, i, vp);
+    let items = elems(el, "items");
+    let ikeys = sibling_keys(key, &items);
+    for (i, item) in items.into_iter().enumerate() {
+        let inner = render_named::<S>(item, pal, ui, &ikeys[i], i, vp);
         if numbered {
             let r = row()
                 .w_full()
@@ -730,19 +916,21 @@ fn render_rest<S: HostState + 'static>(
                 .label(s(el, "name"))
                 .w_full()
                 .gap(12.0);
-            for (i, f) in elems(el, "fields").into_iter().enumerate() {
-                let fk = node_key(key, f, i);
-                c = c.child(render_named::<S>(f, pal, ui, &fk, i, vp));
+            let fields = elems(el, "fields");
+            let fkeys = sibling_keys(key, &fields);
+            for (i, f) in fields.into_iter().enumerate() {
+                c = c.child(render_named::<S>(f, pal, ui, &fkeys[i], i, vp));
             }
             // Fields may also arrive as `children` in older programs.
             if elems(el, "fields").is_empty() {
-                for (i, f) in children(el).into_iter().enumerate() {
-                    let fk = node_key(key, f, i);
-                    c = c.child(render_named::<S>(f, pal, ui, &fk, i, vp));
+                let kids = children(el);
+                let kkeys = sibling_keys(key, &kids);
+                for (i, f) in kids.into_iter().enumerate() {
+                    c = c.child(render_named::<S>(f, pal, ui, &kkeys[i], i, vp));
                 }
             }
             if let Some(b) = prop_elem(el, "buttons") {
-                let bk = node_key(key, b, 0);
+                let bk = node_key(key, b, 0, 0);
                 c = c.child(render_named::<S>(b, pal, ui, &bk, 0, vp));
             }
             vp.form = prev;
@@ -756,7 +944,7 @@ fn render_rest<S: HostState + 'static>(
                 pal.t.text,
             ));
             if let Some(input) = prop_elem(el, "input") {
-                let ik = node_key(key, input, 0);
+                let ik = node_key(key, input, 0, 0);
                 c = c.child(render_named::<S>(input, pal, ui, &ik, 0, vp));
             }
             if !s(el, "hint").is_empty() {
@@ -779,6 +967,7 @@ fn render_rest<S: HostState + 'static>(
                 lbl,
                 &s(el, "variant"),
                 s(el, "type") == "destructive",
+                control_size_of(el),
                 key,
                 vp.form.clone(),
                 plan_of(el),
@@ -791,9 +980,10 @@ fn render_rest<S: HostState + 'static>(
                 row()
             };
             r = r.key(key.to_string()).w_full().gap(8.0);
-            for (i, b) in elems(el, "buttons").into_iter().enumerate() {
-                let bk = node_key(key, b, i);
-                r = r.child(render_named::<S>(b, pal, ui, &bk, i, vp));
+            let buttons = elems(el, "buttons");
+            let bkeys = sibling_keys(key, &buttons);
+            for (i, b) in buttons.into_iter().enumerate() {
+                r = r.child(render_named::<S>(b, pal, ui, &bkeys[i], i, vp));
             }
             r
         }
@@ -811,6 +1001,7 @@ fn render_rest<S: HostState + 'static>(
                 format!("* {lbl}"),
                 &s(el, "variant"),
                 false,
+                control_size_of(el),
                 key,
                 vp.form.clone(),
                 plan_of(el),
@@ -819,10 +1010,11 @@ fn render_rest<S: HostState + 'static>(
         "Tabs" => render_tabs::<S>(el, pal, ui, key, vp),
         "Accordion" => {
             let mut c = col().key(key.to_string()).w_full().gap(6.0);
-            for (i, item) in elems(el, "items").into_iter().enumerate() {
-                let ikey = node_key(key, item, i);
-                let val = s(item, "value");
-                let open_key = format!("{key}/{val}");
+            let acc_items = elems(el, "items");
+            let acc_keys = sibling_keys(key, &acc_items);
+            for (i, item) in acc_items.into_iter().enumerate() {
+                let ikey = acc_keys[i].clone();
+                let open_key = ikey.clone();
                 let open = ui.accordion_open.contains(&open_key);
                 let trig = s(item, "trigger");
                 let ck = format!("{ikey}/toggle");
@@ -856,33 +1048,17 @@ fn render_rest<S: HostState + 'static>(
                     ));
                 cc = cc.child(btn);
                 if open {
-                    for (j, kid) in elems(item, "content").into_iter().enumerate() {
-                        let kk = node_key(&ikey, kid, j);
-                        cc = cc.child(render_named::<S>(kid, pal, ui, &kk, j, vp));
+                    let kids = elems(item, "content");
+                    let kkeys = sibling_keys(&ikey, &kids);
+                    for (j, kid) in kids.into_iter().enumerate() {
+                        cc = cc.child(render_named::<S>(kid, pal, ui, &kkeys[j], j, vp));
                     }
                 }
                 c = c.child(cc);
             }
             c
         }
-        "Carousel" => {
-            let mut r = row().key(key.to_string()).w_full().gap(10.0);
-            if let Some(Value::List(groups)) = el.props.get("children") {
-                for (i, g) in groups.iter().enumerate() {
-                    if let Value::List(kids) = g {
-                        let mut gc = col().key(format!("{key}/page#{i}")).gap(8.0);
-                        for (j, kid) in kids.iter().enumerate() {
-                            if let Value::Element(e) = kid {
-                                let kk = node_key(&format!("{key}/page#{i}"), e, j);
-                                gc = gc.child(render_named::<S>(e, pal, ui, &kk, j, vp));
-                            }
-                        }
-                        r = r.child(gc);
-                    }
-                }
-            }
-            r
-        }
+        "Carousel" => render_carousel::<S>(el, pal, ui, key, vp),
         "Modal" => render_modal::<S>(el, pal, ui, key, vp),
         "Table" => render_table::<S>(el, pal, ui, key, vp),
         "EditableTable" => render_editable_table::<S>(el, pal, ui, key, vp),
@@ -907,7 +1083,7 @@ fn render_rest<S: HostState + 'static>(
                             .fill(pal.t.control_off)
                             .child(txt(
                                 pal,
-                                format!("Image (not fetched): {label}"),
+                                format!("Unsupported in this renderer: Image (image not loaded): {label}"),
                                 type_::LABEL,
                                 pal.t.text_secondary,
                             )),
@@ -927,19 +1103,27 @@ fn render_rest<S: HostState + 'static>(
         | "ScatterChart" => render_chart(pal, el, key),
         "SnippetCardBlock" | "OverviewCardBlock" | "ContextCardBlock" | "CompositeCardBlock"
         | "VisualCardBlock" => render_card_block::<S>(el, pal, ui, key, vp),
-        "SnippetCardItem" | "OverviewCardItem" | "ContextCardItem" | "CompositeCardItem"
-        | "VisualCardItem" => render_card_item::<S>(el, pal, ui, key, vp),
+        // Data-only children: assessed through their parents (which read
+        // their props directly or dispatch to the item renderer).
+        // Standalone use is invalid upstream, so say so honestly instead
+        // of faking a standalone widget.
         "Series" | "ScatterSeries" | "Point" | "Slice" | "SelectItem" | "ChipItem"
         | "OptionCard" | "CheckBoxItem" | "RadioItem" | "SwitchItem" | "TabItem"
-        | "AccordionItem" => {
-            // Virtual building blocks: their parents render them. Standalone,
-            // show their identifying text instead of pretending otherwise.
-            let label = ["value", "title", "label", "name", "category", "trigger"]
-                .iter()
-                .map(|p| s(el, p))
-                .find(|v| !v.is_empty())
-                .unwrap_or_default();
-            txt(pal, label, type_::BODY, pal.t.text_secondary).key(key.to_string())
+        | "AccordionItem" | "StepsItem" | "Col" | "SnippetCardItem" | "OverviewCardItem"
+        | "ContextCardItem" | "CompositeCardItem" | "VisualCardItem" => {
+            let msg = format!(
+                "{} is rendered by its parent component, not standalone",
+                el.name
+            );
+            col()
+                .key(key.to_string())
+                .role("alert")
+                .label(msg.clone())
+                .w_full()
+                .padding(8.0)
+                .radius(8.0)
+                .fill(pal.accent(3).alpha(0.16))
+                .child(txt(pal, msg, type_::LABEL, pal.t.text_secondary))
         }
         _ => diagnostic(pal, el, key),
     }
@@ -965,10 +1149,13 @@ fn render_text_field<S: HostState + 'static>(
     key: &str,
     vp: &mut Viewport,
 ) -> El {
-    let fkey = field_key(vp.form.as_deref(), el);
+    let fkey = draft_key_of(vp, key, vp.form.as_deref(), el);
     let name = s(el, "name");
     let placeholder = s(el, "placeholder");
-    let seed = ui.controller.field_text(&fkey);
+    let seed = match inst_for(vp, key) {
+        Some(inst) => ui.controller.field_text_for(inst),
+        None => ui.controller.field_text(&field_key(vp.form.as_deref(), el)),
+    };
     let fallback = TextEdit::new(seed.clone());
     let edit = ui.edits.get(&fkey).unwrap_or(&fallback);
     let form = vp.form.clone();
@@ -1000,6 +1187,9 @@ fn render_text_field<S: HostState + 'static>(
     if !multi {
         input = input.single_line();
     }
+    if s(el, "type") == "password" {
+        input = input.secure();
+    }
     if !placeholder.is_empty() {
         input = input.placeholder(placeholder, pal.t.text_secondary);
     }
@@ -1009,6 +1199,7 @@ fn render_text_field<S: HostState + 'static>(
     let seed2 = seed.clone();
     let form2 = form.clone();
     let fk3 = fk2.clone();
+    let bind = bind_of(vp, key, el);
     let input = input
         .on_edit(move |st: &mut S| {
             st.openui()
@@ -1018,7 +1209,7 @@ fn render_text_field<S: HostState + 'static>(
         })
         .on_input_change(move |st: &mut S, _tx: &mut rune::Tx| {
             st.openui()
-                .on_field_typed(form2.as_deref(), &cmp2, &nm2, &fk2);
+                .on_field_typed(form2.as_deref(), &cmp2, &nm2, &fk2, bind.as_deref());
         });
     field_shell(pal, ui, el, &fkey.clone(), input)
 }
@@ -1034,7 +1225,8 @@ fn render_select<S: HostState + 'static>(
     key: &str,
     vp: &mut Viewport,
 ) -> El {
-    let fkey = field_key(vp.form.as_deref(), el);
+    let fkey = draft_key_of(vp, key, vp.form.as_deref(), el);
+    let bind = bind_of(vp, key, el);
     let name = s(el, "name");
     let cur = match current_value(ui, vp.form.as_deref(), el) {
         Value::Str(v) => v,
@@ -1062,13 +1254,18 @@ fn render_select<S: HostState + 'static>(
     };
     let mut c = col().key(format!("{key}/shell")).w_full().gap(4.0);
     let toggle_key = fkey.clone();
+    let trigger_h = match s(el, "size").as_str() {
+        "sm" | "small" => 28.0,
+        "lg" | "large" => 44.0,
+        _ => 36.0,
+    };
     let btn = rune_el()
         .key(format!("{key}/trigger"))
         .role("button")
         .label(format!("Select {name}"))
         .focusable(true)
         .w_full()
-        .h(36.0)
+        .h(trigger_h)
         .px(10.0)
         .center_y()
         .radius(8.0)
@@ -1087,6 +1284,7 @@ fn render_select<S: HostState + 'static>(
             let nm = name.clone();
             let fk = fkey.clone();
             let fm = vp.form.clone();
+            let bd = bind.clone();
             let opt = rune_el()
                 .key(format!("{key}/option#{i}"))
                 .role("button")
@@ -1108,6 +1306,7 @@ fn render_select<S: HostState + 'static>(
                         &nm,
                         &fk,
                         Value::Str(vv.clone()),
+                        bd.as_deref(),
                     );
                     st.openui().open_selects.remove(&fk);
                 })
@@ -1128,87 +1327,99 @@ fn render_slider<S: HostState + 'static>(
     key: &str,
     vp: &mut Viewport,
 ) -> El {
-    let fkey = field_key(vp.form.as_deref(), el);
+    let fkey = draft_key_of(vp, key, vp.form.as_deref(), el);
+    let bind = bind_of(vp, key, el);
     let name = s(el, "name");
+    let label = {
+        let l = s(el, "label");
+        if l.is_empty() { name.clone() } else { l }
+    };
     let min = num(el, "min");
     let max = num(el, "max").max(min + 1.0);
-    let step = {
-        let st = num(el, "step");
-        if st > 0.0 { st } else { 1.0 }
+    let step = num(el, "step");
+    let vals: Vec<f64> = {
+        let cur = current_value(ui, vp.form.as_deref(), el);
+        let from_cur = nums(&cur);
+        if from_cur.is_empty() {
+            match el.props.get("defaultValue") {
+                Some(v) => nums(v),
+                None => Vec::new(),
+            }
+        } else {
+            from_cur
+        }
     };
-    let cur = match current_value(ui, vp.form.as_deref(), el) {
-        Value::List(l) => l
-            .first()
-            .and_then(|v| match v {
-                Value::Num(n) => Some(*n),
-                other => value_display(other).parse().ok(),
-            })
-            .unwrap_or(min),
-        Value::Num(n) => n,
-        _ => el
-            .props
-            .get("defaultValue")
-            .and_then(|v| nums(v).first().copied())
-            .unwrap_or(min),
-    };
-    let frac = ((cur - min) / (max - min)).clamp(0.0, 1.0);
+    let form = vp.form.clone();
     let mut c = col().key(format!("{key}/shell")).w_full().gap(4.0);
-    let mut r = row().w_full().gap(8.0).center_y();
-    for (delta, glyph) in [(-step, "−"), (step, "+")] {
+    let is_range = s(el, "variant") == "range" || vals.len() >= 2;
+    if is_range {
+        let lo = vals.first().copied().unwrap_or(min).clamp(min, max);
+        let hi = vals.get(1).copied().unwrap_or(max).clamp(min, max).max(lo);
         let nm = name.clone();
         let fk = fkey.clone();
-        let fm = vp.form.clone();
-        let nv = (cur + delta).clamp(min, max);
-        let b = rune_el()
-            .key(format!("{key}/step{delta}"))
-            .role("button")
-            .label(format!("Slider {glyph}"))
-            .focusable(true)
-            .size(28.0, 28.0)
-            .center()
-            .radius(8.0)
-            .fill(pal.t.control_off)
-            .on_press(move |st: &mut S| {
+        let fm = form.clone();
+        let bd = bind.clone();
+        let slider = RangeSlider::new(key.to_string(), lo as f32, hi as f32)
+            .range(min as f32..=max as f32)
+            .step(step as f32)
+            .label(label)
+            .fill()
+            .low_value_text(value_display(&Value::Num(lo)))
+            .high_value_text(value_display(&Value::Num(hi)))
+            .on_change(
+                move |st: &mut S, handle: RangeHandle, v: f32, _done: bool| {
+                    let pair = match handle {
+                        RangeHandle::Low => (v as f64, hi),
+                        RangeHandle::High => (lo, v as f64),
+                    };
+                    st.openui().on_field_chosen(
+                        fm.as_deref(),
+                        "Slider",
+                        &nm,
+                        &fk,
+                        Value::List(vec![Value::Num(pair.0), Value::Num(pair.1)]),
+                        bd.as_deref(),
+                    );
+                },
+            )
+            .build(&pal.kit);
+        c = c.child(slider);
+    } else {
+        let cur = vals.first().copied().unwrap_or(min).clamp(min, max);
+        let nm = name.clone();
+        let fk = fkey.clone();
+        let fm = form.clone();
+        let bd = bind.clone();
+        let slider = KitSlider::new(key.to_string(), cur as f32)
+            .range(min as f32..=max as f32)
+            .step(step as f32)
+            .label(label)
+            .fill()
+            .value_text(value_display(&Value::Num(cur)))
+            .on_change(move |st: &mut S, v: f32, _done: bool| {
                 st.openui().on_field_chosen(
                     fm.as_deref(),
                     "Slider",
                     &nm,
                     &fk,
-                    Value::List(vec![Value::Num(nv)]),
+                    Value::List(vec![Value::Num(v as f64)]),
+                    bd.as_deref(),
                 );
             })
-            .child(txt(pal, glyph, type_::BODY, pal.t.text));
-        r = r.child(b);
+            .build(&pal.kit);
+        c = c.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(slider.grow(1.0))
+                .child(
+                    text(value_display(&Value::Num(cur)))
+                        .font(type_::LABEL)
+                        .color(pal.t.text),
+                ),
+        );
     }
-    let track = rune_el()
-        .key(format!("{key}/track"))
-        .w_full()
-        .h(6.0)
-        .radius(3.0)
-        .fill(pal.t.control_off)
-        .child(rune_el().w_full().h(6.0).radius(3.0).fill(pal.accent(0)));
-    let _ = track;
-    r = r.child(
-        rune_el()
-            .key(format!("{key}/bar"))
-            .grow(1.0)
-            .h(6.0)
-            .radius(3.0)
-            .fill(pal.t.control_off)
-            .child(
-                rune_el()
-                    .size(((frac * 160.0).max(6.0)) as f32, 6.0)
-                    .radius(3.0)
-                    .fill(pal.accent(0)),
-            ),
-    );
-    r = r.child(txt(
-        pal,
-        value_display(&Value::Num(cur)),
-        type_::LABEL,
-        pal.t.text,
-    ));
-    c = c.child(r);
     if let Some(err) = ui.field_errors.get(&fkey) {
         c = c.child(txt(pal, err.clone(), type_::LABEL, pal.accent(2)));
     }
@@ -1232,7 +1443,8 @@ fn render_check_group<S: HostState + 'static>(
     key: &str,
     vp: &mut Viewport,
 ) -> El {
-    let fkey = field_key(vp.form.as_deref(), el);
+    let fkey = draft_key_of(vp, key, vp.form.as_deref(), el);
+    let bind = bind_of(vp, key, el);
     let name = s(el, "name");
     let cur = bool_map(&current_value(ui, vp.form.as_deref(), el));
     let mut c = col().key(format!("{key}/shell")).w_full().gap(4.0);
@@ -1254,9 +1466,11 @@ fn render_check_group<S: HostState + 'static>(
         let in2 = iname.clone();
         let now = !checked;
         let cur2 = cur.clone();
+        let bd = bind.clone();
         let row_el = rune_el()
             .key(format!("{key}/item#{i}"))
-            .role("button")
+            .role("checkbox")
+            .checked(checked)
             .label(lbl.clone())
             .focusable(true)
             .w_full()
@@ -1281,6 +1495,7 @@ fn render_check_group<S: HostState + 'static>(
                     &nm,
                     &fk,
                     Value::Map(m),
+                    bd.as_deref(),
                 );
             })
             .child(txt(pal, lbl, type_::BODY, pal.t.text));
@@ -1302,7 +1517,8 @@ fn render_radio_group<S: HostState + 'static>(
     key: &str,
     vp: &mut Viewport,
 ) -> El {
-    let fkey = field_key(vp.form.as_deref(), el);
+    let fkey = draft_key_of(vp, key, vp.form.as_deref(), el);
+    let bind = bind_of(vp, key, el);
     let name = s(el, "name");
     let cur = match current_value(ui, vp.form.as_deref(), el) {
         Value::Str(v) => v,
@@ -1321,9 +1537,11 @@ fn render_radio_group<S: HostState + 'static>(
         let fk = fkey.clone();
         let fm = vp.form.clone();
         let vv = v.clone();
+        let bd = bind.clone();
         let row_el = rune_el()
             .key(format!("{key}/item#{i}"))
-            .role("button")
+            .role("radio")
+            .checked(selected)
             .label(lbl.clone())
             .focusable(true)
             .w_full()
@@ -1335,6 +1553,7 @@ fn render_radio_group<S: HostState + 'static>(
                     &nm,
                     &fk,
                     Value::Str(vv.clone()),
+                    bd.as_deref(),
                 );
             })
             .child(txt(pal, lbl, type_::BODY, pal.t.text));
@@ -1356,7 +1575,8 @@ fn render_switch_group<S: HostState + 'static>(
     key: &str,
     vp: &mut Viewport,
 ) -> El {
-    let fkey = field_key(vp.form.as_deref(), el);
+    let fkey = draft_key_of(vp, key, vp.form.as_deref(), el);
+    let bind = bind_of(vp, key, el);
     let name = s(el, "name");
     let cur = bool_map(&current_value(ui, vp.form.as_deref(), el));
     let mut c = col().key(format!("{key}/shell")).w_full().gap(4.0);
@@ -1378,6 +1598,7 @@ fn render_switch_group<S: HostState + 'static>(
         let in2 = iname.clone();
         let now = !checked;
         let cur2 = cur.clone();
+        let bd = bind.clone();
         let knob_x = if checked { 18.0 } else { 2.0 };
         let sw = rune_el()
             .role("switch")
@@ -1405,8 +1626,14 @@ fn render_switch_group<S: HostState + 'static>(
                 if !found {
                     m.insert(in2.clone(), Value::Bool(now));
                 }
-                st.openui()
-                    .on_field_chosen(fm.as_deref(), "SwitchGroup", &nm, &fk, Value::Map(m));
+                st.openui().on_field_chosen(
+                    fm.as_deref(),
+                    "SwitchGroup",
+                    &nm,
+                    &fk,
+                    Value::Map(m),
+                    bd.as_deref(),
+                );
             })
             .child(
                 rune_el()
@@ -1434,7 +1661,8 @@ fn render_chips<S: HostState + 'static>(
     vp: &mut Viewport,
     cards: bool,
 ) -> El {
-    let fkey = field_key(vp.form.as_deref(), el);
+    let fkey = draft_key_of(vp, key, vp.form.as_deref(), el);
+    let bind = bind_of(vp, key, el);
     let name = s(el, "name");
     let multi = s(el, "type") == "multiple" || (!cards && s(el, "type").is_empty());
     let cur = current_value(ui, vp.form.as_deref(), el);
@@ -1458,9 +1686,11 @@ fn render_chips<S: HostState + 'static>(
             let l = s(item, "label");
             if l.is_empty() { v.clone() } else { l }
         };
+        let disabled = truthy(item, "disabled");
         let nm = name.clone();
         let fk = fkey.clone();
         let fm = vp.form.clone();
+        let bd = bind.clone();
         let vv = v.clone();
         let cur2 = cur_strs.clone();
         let press = move |st: &mut S| {
@@ -1481,6 +1711,7 @@ fn render_chips<S: HostState + 'static>(
                 &nm,
                 &fk,
                 val,
+                bd.as_deref(),
             );
         };
         if cards {
@@ -1488,7 +1719,7 @@ fn render_chips<S: HostState + 'static>(
                 .key(format!("{key}/item#{i}"))
                 .role("button")
                 .label(title.clone())
-                .focusable(true)
+                .focusable(!disabled)
                 .padding(10.0)
                 .gap(2.0)
                 .radius(10.0)
@@ -1497,33 +1728,50 @@ fn render_chips<S: HostState + 'static>(
                 } else {
                     pal.t.card
                 })
-                .on_press(press)
-                .child(txt(pal, title, type_::LABEL, pal.t.text));
+                .child(txt(
+                    pal,
+                    title,
+                    type_::LABEL,
+                    if disabled {
+                        pal.t.text_secondary
+                    } else {
+                        pal.t.text
+                    },
+                ));
+            if !disabled {
+                cc = cc.on_press(press);
+            }
             if !s(item, "subtitle").is_empty() {
                 cc = cc.child(muted(pal, s(item, "subtitle")));
             }
             colwrap = colwrap.child(cc);
         } else {
-            let chip = rune_el()
+            let mut chip = rune_el()
                 .key(format!("{key}/item#{i}"))
                 .role("button")
                 .label(title.clone())
-                .focusable(true)
+                .focusable(!disabled)
                 .px(10.0)
                 .py(5.0)
                 .radius(999.0)
-                .fill(if selected {
+                .fill(if selected && !disabled {
                     pal.accent(0)
                 } else {
                     pal.t.control_off
                 })
-                .on_press(press)
                 .child(txt(
                     pal,
                     title,
                     type_::LABEL,
-                    if selected { Color::WHITE } else { pal.t.text },
+                    if selected && !disabled {
+                        Color::WHITE
+                    } else {
+                        pal.t.text_secondary
+                    },
                 ));
+            if !disabled {
+                chip = chip.on_press(press);
+            }
             wrap = wrap.child(chip);
         }
     }
@@ -1579,14 +1827,149 @@ fn render_tabs<S: HostState + 'static>(
     c = c.child(bar);
     for (i, item) in items.iter().enumerate() {
         if s(item, "value") == active {
-            let ikey = node_key(key, item, i);
+            let ikey = {
+                let items2 = elems(el, "items");
+                sibling_keys(key, &items2)[i].clone()
+            };
             let mut pane = col().key(format!("{ikey}/pane")).w_full().gap(8.0);
-            for (j, kid) in elems(item, "content").into_iter().enumerate() {
-                let kk = node_key(&ikey, kid, j);
-                pane = pane.child(render_named::<S>(kid, pal, ui, &kk, j, vp));
+            let kids = elems(item, "content");
+            let kkeys = sibling_keys(&ikey, &kids);
+            for (j, kid) in kids.into_iter().enumerate() {
+                pane = pane.child(render_named::<S>(kid, pal, ui, &kkeys[j], j, vp));
             }
             c = c.child(pane);
         }
+    }
+    c
+}
+
+fn render_carousel<S: HostState + 'static>(
+    el: &Element,
+    pal: &Palette,
+    ui: &crate::OpenUiState,
+    key: &str,
+    vp: &mut Viewport,
+) -> El {
+    // Pages arrive either as a list of element lists (one list per page)
+    // or as a flat list of elements (one element per page).
+    let mut pages: Vec<Vec<&Element>> = Vec::new();
+    if let Some(Value::List(items)) = el.props.get("children") {
+        for it in items {
+            match it {
+                Value::List(kids) => {
+                    let mut v = Vec::new();
+                    for kid in kids {
+                        collect_elems_value(kid, &mut v);
+                    }
+                    pages.push(v);
+                }
+                Value::Element(e) => pages.push(vec![e.as_ref()]),
+                _ => {}
+            }
+        }
+    }
+    let mut c = col().key(key.to_string()).w_full().gap(8.0);
+    if pages.is_empty() {
+        return c.child(muted(pal, "No pages").key(format!("{key}/empty")));
+    }
+    let idx = ui
+        .carousel
+        .get(key)
+        .copied()
+        .unwrap_or(0)
+        .min(pages.len() - 1);
+    let page_prefix = format!("{key}/page#{idx}");
+    let mut page = col().key(page_prefix.clone()).w_full().gap(8.0);
+    let kids = &pages[idx];
+    let kkeys = sibling_keys(&page_prefix, kids);
+    for (j, kid) in kids.iter().enumerate() {
+        page = page.child(render_named::<S>(kid, pal, ui, &kkeys[j], j, vp));
+    }
+    c = c.child(page);
+    let variant = s(el, "variant");
+    let show_arrows = variant.contains("arrow") || !variant.contains("dot");
+    let show_dots = variant.contains("dot") || !variant.contains("arrow");
+    let mut controls = row()
+        .key(format!("{key}/controls"))
+        .w_full()
+        .gap(8.0)
+        .center_y();
+    let map_key = key.to_string();
+    let nav = |controls: El, glyph: &str, label: &str, target: usize, kk: String| -> El {
+        let mk = map_key.clone();
+        controls.child(
+            rune_el()
+                .key(kk)
+                .role("button")
+                .label(label.to_string())
+                .focusable(true)
+                .px(10.0)
+                .py(4.0)
+                .radius(8.0)
+                .fill(pal.t.control_off)
+                .on_press(move |st: &mut S| {
+                    st.openui().carousel.insert(mk.clone(), target);
+                })
+                .child(txt(pal, glyph.to_string(), type_::LABEL, pal.t.text)),
+        )
+    };
+    if show_arrows && pages.len() > 1 {
+        controls = nav(
+            controls,
+            "<",
+            "Previous page",
+            idx.saturating_sub(1),
+            format!("{key}/prev"),
+        );
+    }
+    if show_dots && pages.len() > 1 {
+        let mut dots = row()
+            .key(format!("{key}/dots"))
+            .gap(6.0)
+            .center_y()
+            .grow(1.0);
+        for i in 0..pages.len() {
+            let dk = format!("{key}/dot#{i}");
+            let dk2 = map_key.clone();
+            let active = i == idx;
+            dots = dots.child(
+                rune_el()
+                    .key(dk)
+                    .role("button")
+                    .label(format!("Page {}", i + 1))
+                    .focusable(true)
+                    .size(22.0, 22.0)
+                    .radius(11.0)
+                    .center()
+                    .fill(if active {
+                        pal.accent(0)
+                    } else {
+                        pal.t.control_off
+                    })
+                    .on_press(move |st: &mut S| {
+                        st.openui().carousel.insert(dk2.clone(), i);
+                    })
+                    .child(txt(
+                        pal,
+                        format!("{}", i + 1),
+                        type_::LABEL,
+                        if active { Color::WHITE } else { pal.t.text },
+                    )),
+            );
+        }
+        controls = controls.child(dots);
+    }
+    if show_arrows && pages.len() > 1 {
+        controls = nav(
+            controls,
+            ">",
+            "Next page",
+            (idx + 1).min(pages.len() - 1),
+            format!("{key}/next"),
+        );
+    }
+    if show_arrows || show_dots {
+        c = c.child(controls);
     }
     c
 }
@@ -1598,49 +1981,45 @@ fn render_modal<S: HostState + 'static>(
     key: &str,
     vp: &mut Viewport,
 ) -> El {
-    let open = resolved_truthy(ui, el, "open");
-    if !open {
-        return rune_el().key(key.to_string()).size(1.0, 1.0);
+    let placeholder = rune_el().key(key.to_string()).size(1.0, 1.0);
+    if !resolved_truthy(ui, el, "open") {
+        return placeholder;
     }
-    let mut c = col()
-        .key(key.to_string())
-        .role("dialog")
-        .label(s(el, "title"))
-        .w_full()
-        .padding(16.0)
-        .gap(10.0)
-        .radius(12.0)
-        .fill(pal.t.card);
-    let mut head = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(heading(pal, s(el, "title")));
-    if let Some(bind) = bind_name(el, "open") {
-        head = head.child(
-            rune_el()
-                .key(format!("{key}/close"))
-                .role("button")
-                .label("Close dialog")
-                .focusable(true)
-                .px(10.0)
-                .py(5.0)
-                .radius(8.0)
-                .fill(pal.t.control_off)
-                .on_press(move |st: &mut S| {
-                    let b = bind.clone();
-                    st.openui().controller.write(&b, Value::Bool(false));
-                    st.openui().sync_edits();
-                })
-                .child(txt(pal, "x Close", type_::LABEL, pal.t.text)),
-        );
+    let kids = children(el);
+    let kkeys = sibling_keys(key, &kids);
+    let dlg_width = match s(el, "size").as_str() {
+        "sm" | "small" => 360.0,
+        "lg" | "large" => 640.0,
+        _ => 480.0,
+    };
+    let mut dlg = Dialog::new(key.to_string(), s(el, "title"))
+        .open(true)
+        .fit()
+        .click_outside(true)
+        .width(dlg_width);
+    // Backdrop click, Escape and the close button all funnel into
+    // on_close, which writes the open $binding false (when bound).
+    let bind = bind_name(el, "open");
+    dlg = dlg.on_close(move |st: &mut S| {
+        let u = st.openui();
+        if let Some(b) = &bind {
+            u.controller.write(b, Value::Bool(false));
+        }
+        u.sync_edits_after_action();
+    });
+    // A bounded-width wrapper keeps wrapped text inside the panel
+    // (the fit dialog otherwise sizes to unwrapped intrinsic width).
+    let mut body = col()
+        .key(format!("{key}/body"))
+        .w((dlg_width - 48.0).max(160.0))
+        .gap(10.0);
+    for (i, kid) in kids.into_iter().enumerate() {
+        body = body.child(render_named::<S>(kid, pal, ui, &kkeys[i], i, vp));
     }
-    c = c.child(head);
-    for (i, kid) in children(el).into_iter().enumerate() {
-        let kk = node_key(key, kid, i);
-        c = c.child(render_named::<S>(kid, pal, ui, &kk, i, vp));
-    }
-    c
+    dlg = dlg.child(body);
+    let mut layer = vp.layer.borrow_mut();
+    dlg.build(&pal.kit, &mut layer);
+    placeholder
 }
 
 fn cell_el<S: HostState + 'static>(
@@ -1813,10 +2192,29 @@ fn render_card_block<S: HostState + 'static>(
     key: &str,
     vp: &mut Viewport,
 ) -> El {
-    let mut c = col().key(key.to_string()).w_full().gap(10.0);
-    for (i, item) in elems(el, "items").into_iter().enumerate() {
-        let ikey = node_key(key, item, i);
-        c = c.child(render_named::<S>(item, pal, ui, &ikey, i, vp));
+    let items = elems(el, "items");
+    let ikeys = sibling_keys(key, &items);
+    let layout_row = s(el, "layout").contains("row");
+    let mut c = if layout_row {
+        apply_layout(
+            row()
+                .key(key.to_string())
+                .w_full()
+                .gap(gap_of(el))
+                .flex_wrap(),
+            el,
+        )
+    } else {
+        col().key(key.to_string()).w_full().gap(gap_of(el))
+    };
+    for (i, item) in items.into_iter().enumerate() {
+        if crate::registry::in_catalog(&item.name)
+            && crate::registry::support(&item.name) == crate::registry::Support::ViaParent
+        {
+            c = c.child(render_card_item::<S>(item, pal, ui, &ikeys[i], vp));
+        } else {
+            c = c.child(render_named::<S>(item, pal, ui, &ikeys[i], i, vp));
+        }
     }
     c
 }
@@ -1856,6 +2254,18 @@ fn render_card_item<S: HostState + 'static>(
             }
         }
         "ContextCardItem" => {
+            let bg = s(el, "bgColor");
+            let hex = bg.strip_prefix('#').unwrap_or(&bg);
+            if hex.len() == 6
+                && let Ok(v) = u32::from_str_radix(hex, 16)
+            {
+                c = c.fill(Color {
+                    r: ((v >> 16) & 0xff) as f32 / 255.0,
+                    g: ((v >> 8) & 0xff) as f32 / 255.0,
+                    b: (v & 0xff) as f32 / 255.0,
+                    a: 1.0,
+                });
+            }
             if !s(el, "title").is_empty() {
                 c = c.child(heading(pal, s(el, "title")));
             }
@@ -1875,9 +2285,10 @@ fn render_card_item<S: HostState + 'static>(
             if let Some(h) = prop_elem(el, "header") {
                 c = render_one(c, h, &format!("{key}/header"), vp);
             }
-            for (i, kid) in elems(el, "body").into_iter().enumerate() {
-                let kk = node_key(key, kid, i);
-                c = c.child(render_named::<S>(kid, pal, ui, &kk, i, vp));
+            let body_kids = elems(el, "body");
+            let bkeys = sibling_keys(key, &body_kids);
+            for (i, kid) in body_kids.into_iter().enumerate() {
+                c = c.child(render_named::<S>(kid, pal, ui, &bkeys[i], i, vp));
             }
             if let Some(Value::Map(footer)) = el.props.get("footer") {
                 let mut fr = row().w_full().gap(8.0).center_y();
@@ -1986,6 +2397,50 @@ fn labels_row(pal: &Palette, key: &str, labels: &[String]) -> El {
     r
 }
 
+fn tick_fmt(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v:.1}")
+    }
+}
+
+/// Catmull-Rom smoothing sampled into a polyline (for smooth chart
+/// variants). Endpoints are duplicated to anchor the curve.
+fn smooth_polyline(pts: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    if pts.len() < 3 {
+        return pts.to_vec();
+    }
+    let mut out = Vec::new();
+    let get = |i: i64| -> [f32; 2] {
+        let i = i.clamp(0, pts.len() as i64 - 1) as usize;
+        pts[i]
+    };
+    for seg in 0..pts.len() - 1 {
+        let p0 = get(seg as i64 - 1);
+        let p1 = get(seg as i64);
+        let p2 = get(seg as i64 + 1);
+        let p3 = get(seg as i64 + 2);
+        for k in 0..8 {
+            let t = k as f32 / 8.0;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let cr = |a: f32, b: f32, c: f32, d: f32| {
+                0.5 * ((2.0 * b)
+                    + (-a + c) * t
+                    + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
+                    + (-a + 3.0 * b - 3.0 * c + d) * t3)
+            };
+            out.push([
+                cr(p0[0], p1[0], p2[0], p3[0]),
+                cr(p0[1], p1[1], p2[1], p3[1]),
+            ]);
+        }
+    }
+    out.push(*pts.last().unwrap());
+    out
+}
+
 fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
     let w = 520.0f32;
     let h = num(el, "height") as f32;
@@ -1994,6 +2449,8 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
     let series = series_list(el);
     let mut shape = Shape::new();
     let mut legend_names: Vec<String> = Vec::new();
+    let mut axis_max_y = 1.0f64;
+    let mut axis_max_x = 1.0f64;
     match el.name.as_str() {
         "BarChart" | "LineChart" | "AreaChart" => {
             let maxv = series
@@ -2001,20 +2458,60 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
                 .flat_map(|(_, v)| v.iter().copied())
                 .fold(0.0f64, f64::max)
                 .max(1.0);
+            axis_max_y = maxv;
             let n = labels
                 .len()
                 .max(series.first().map(|(_, v)| v.len()).unwrap_or(0))
                 .max(1);
+            let stacked = s(el, "variant").contains("stack");
+            let smooth = {
+                let v = s(el, "variant");
+                v.contains("smooth") || v.contains("curve")
+            };
+            let stack_max = if stacked {
+                (0..n)
+                    .map(|i| {
+                        series
+                            .iter()
+                            .map(|(_, vals)| vals.get(i).copied().unwrap_or(0.0))
+                            .sum::<f64>()
+                    })
+                    .fold(0.0f64, f64::max)
+                    .max(1.0)
+            } else {
+                maxv
+            };
+            if stacked {
+                axis_max_y = stack_max;
+            }
             for (si, (name, vals)) in series.iter().enumerate() {
                 legend_names.push(name.clone());
                 let col = pal.accent(si);
                 let bw = w / n as f32;
                 if el.name == "BarChart" {
-                    let gw = bw / (series.len() as f32 + 1.0);
-                    for (i, v) in vals.iter().enumerate() {
-                        let bh = (*v / maxv) as f32 * (h - 16.0);
-                        let x = i as f32 * bw + si as f32 * gw + 2.0;
-                        shape = shape.fill(rect(x, h - bh, gw - 2.0, bh), col);
+                    if stacked {
+                        let gw = (bw * 0.6).max(2.0);
+                        for i in 0..n {
+                            let base: f64 = series[..si]
+                                .iter()
+                                .map(|(_, pv)| pv.get(i).copied().unwrap_or(0.0))
+                                .sum();
+                            let v = vals.get(i).copied().unwrap_or(0.0);
+                            let y1 = (base + v) / stack_max;
+                            let y0 = base / stack_max;
+                            let bw2 = gw;
+                            let x = i as f32 * bw + (bw - bw2) / 2.0;
+                            let top = h - (y1 as f32 * (h - 16.0));
+                            let bot = h - (y0 as f32 * (h - 16.0));
+                            shape = shape.fill(rect(x, top, bw2 - 2.0, (bot - top).max(1.0)), col);
+                        }
+                    } else {
+                        let gw = bw / (series.len() as f32 + 1.0);
+                        for (i, v) in vals.iter().enumerate() {
+                            let bh = (*v / maxv) as f32 * (h - 16.0);
+                            let x = i as f32 * bw + si as f32 * gw + 2.0;
+                            shape = shape.fill(rect(x, h - bh, gw - 2.0, bh), col);
+                        }
                     }
                 } else {
                     let pts: Vec<[f32; 2]> = vals
@@ -2029,14 +2526,19 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
                             [x, h - (*v / maxv) as f32 * (h - 16.0)]
                         })
                         .collect();
-                    if el.name == "AreaChart" && pts.len() > 1 {
-                        let mut poly = pts.clone();
-                        poly.push([pts.last().unwrap()[0], h]);
-                        poly.push([pts[0][0], h]);
+                    let draw_pts = if smooth {
+                        smooth_polyline(&pts)
+                    } else {
+                        pts.clone()
+                    };
+                    if el.name == "AreaChart" && draw_pts.len() > 1 {
+                        let mut poly = draw_pts.clone();
+                        poly.push([draw_pts.last().unwrap()[0], h]);
+                        poly.push([draw_pts[0][0], h]);
                         shape = shape.fill(poly, col.alpha(0.35));
                     }
-                    if pts.len() > 1 {
-                        shape = shape.stroke(pts.clone(), 2.0, col);
+                    if draw_pts.len() > 1 {
+                        shape = shape.stroke(draw_pts.clone(), 2.0, col);
                     }
                     for p in &pts {
                         shape = shape.line(*p, [p[0] + 0.1, p[1]], 4.0, rune::LineCap::Round, col);
@@ -2058,20 +2560,59 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
                 .flat_map(|(_, v)| v.iter().copied())
                 .fold(0.0f64, f64::max)
                 .max(1.0);
+            axis_max_x = maxv;
             let n = labels.len().max(1);
             legend_names = series.iter().map(|(n, _)| n.clone()).collect();
+            let stacked = s(el, "variant").contains("stack");
+            let stack_max = if stacked {
+                (0..n)
+                    .map(|i| {
+                        series
+                            .iter()
+                            .map(|(_, vals)| vals.get(i).copied().unwrap_or(0.0))
+                            .sum::<f64>()
+                    })
+                    .fold(0.0f64, f64::max)
+                    .max(1.0)
+            } else {
+                maxv
+            };
+            if stacked {
+                axis_max_x = stack_max;
+            }
             for (si, (_, vals)) in series.iter().enumerate() {
                 let bh = h / (n as f32 * (series.len() as f32).max(1.0) + 1.0);
                 for (i, v) in vals.iter().enumerate() {
-                    let bw2 = (*v / maxv) as f32 * (w - 8.0);
-                    let y = i as f32 * bh * (series.len() as f32) + si as f32 * bh + 2.0;
-                    shape = shape.fill(rect(0.0, y, bw2, bh - 2.0), pal.accent(si));
+                    if stacked {
+                        let base: f64 = series[..si]
+                            .iter()
+                            .map(|(_, pv)| pv.get(i).copied().unwrap_or(0.0))
+                            .sum();
+                        let x0 = (base / stack_max) as f32 * (w - 8.0);
+                        let bw2 = (v / stack_max) as f32 * (w - 8.0);
+                        let y = i as f32 * bh * (series.len() as f32) + 2.0;
+                        shape = shape.fill(
+                            rect(x0, y, bw2.max(1.0), bh * (series.len() as f32) - 2.0),
+                            pal.accent(si),
+                        );
+                    } else {
+                        let bw2 = (*v / maxv) as f32 * (w - 8.0);
+                        let y = i as f32 * bh * (series.len() as f32) + si as f32 * bh + 2.0;
+                        shape = shape.fill(rect(0.0, y, bw2, bh - 2.0), pal.accent(si));
+                    }
                 }
             }
         }
         "PieChart" | "RadialChart" => {
             let vals = nums(&el.props.get("values").cloned().unwrap_or(Value::Null));
-            legend_names = labels.clone();
+            legend_names = labels
+                .iter()
+                .zip(vals.iter())
+                .map(|(l, v)| format!("{l} · {}", tick_fmt(*v)))
+                .collect();
+            if legend_names.is_empty() {
+                legend_names = labels.clone();
+            }
             let total: f64 = vals.iter().sum();
             if el.name == "PieChart" {
                 let donut = s(el, "variant") == "donut";
@@ -2121,7 +2662,14 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
         }
         "SingleStackedBarChart" => {
             let vals = nums(&el.props.get("values").cloned().unwrap_or(Value::Null));
-            legend_names = labels.clone();
+            legend_names = labels
+                .iter()
+                .zip(vals.iter())
+                .map(|(l, v)| format!("{l} · {}", tick_fmt(*v)))
+                .collect();
+            if legend_names.is_empty() {
+                legend_names = labels.clone();
+            }
             let total: f64 = vals.iter().sum::<f64>().max(1.0);
             let mut x = 0.0f32;
             for (i, v) in vals.iter().enumerate() {
@@ -2218,6 +2766,8 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
                 .flat_map(|(_, p)| p.iter().map(|x| x.1))
                 .fold(0.0f64, f64::max)
                 .max(1.0);
+            axis_max_x = maxx;
+            axis_max_y = maxy;
             for (si, (name, pts)) in datasets.iter().enumerate() {
                 legend_names.push(name.clone());
                 for (x, y) in pts {
@@ -2242,14 +2792,179 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
         .label(format!("{} chart", el.name))
         .w_full()
         .gap(6.0);
-    c = c.child(canvas(shape).key(format!("{key}/canvas")).w_full().h(h));
-    if !labels.is_empty()
-        && matches!(
-            el.name.as_str(),
-            "BarChart" | "LineChart" | "AreaChart" | "HorizontalBarChart"
-        )
-    {
-        c = c.child(labels_row(pal, key, &labels));
+    let canvas_el = canvas(shape).key(format!("{key}/canvas")).w_full().h(h);
+    // Numeric axes: y ticks (max/mid/0) beside cartesian canvases, x
+    // ticks under horizontal/scatter canvases, category labels beside
+    // horizontal bars. Units come from xLabel/yLabel in the caption.
+    let y_ticks = |pal: &Palette, key: &str, maxv: f64, h: f32| -> El {
+        col()
+            .key(format!("{key}/yticks"))
+            .w(56.0)
+            .h(h)
+            .shrink()
+            .justify_between()
+            .child(txt(
+                pal,
+                tick_fmt(maxv),
+                type_::MONO_CAPTION,
+                pal.t.text_secondary,
+            ))
+            .child(txt(
+                pal,
+                tick_fmt(maxv / 2.0),
+                type_::MONO_CAPTION,
+                pal.t.text_secondary,
+            ))
+            .child(txt(
+                pal,
+                tick_fmt(0.0),
+                type_::MONO_CAPTION,
+                pal.t.text_secondary,
+            ))
+    };
+    match el.name.as_str() {
+        "BarChart" | "LineChart" | "AreaChart" => {
+            let mut inner = col()
+                .key(format!("{key}/plot"))
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(4.0)
+                .child(canvas_el);
+            if !labels.is_empty() {
+                inner = inner.child(labels_row(pal, key, &labels));
+            }
+            c = c.child(
+                row()
+                    .key(format!("{key}/axes"))
+                    .w_full()
+                    .gap(6.0)
+                    .child(y_ticks(pal, key, axis_max_y, h))
+                    .child(inner),
+            );
+        }
+        "HorizontalBarChart" => {
+            let mut label_col = col()
+                .key(format!("{key}/catlabels"))
+                .w(110.0)
+                .h(h)
+                .shrink()
+                .gap(0.0);
+            for (i, l) in labels.iter().enumerate() {
+                label_col = label_col.child(
+                    col()
+                        .key(format!("{key}/cat#{i}"))
+                        .grow(1.0)
+                        .shrink()
+                        .min_h(0.0)
+                        .justify_center()
+                        .child(txt(
+                            pal,
+                            l.clone(),
+                            type_::MONO_CAPTION,
+                            pal.t.text_secondary,
+                        )),
+                );
+            }
+            let x_ticks = row()
+                .key(format!("{key}/xticks"))
+                .w_full()
+                .gap(4.0)
+                .child(col().w(110.0).shrink())
+                .child(
+                    row()
+                        .grow(1.0)
+                        .child(
+                            txt(
+                                pal,
+                                tick_fmt(0.0),
+                                type_::MONO_CAPTION,
+                                pal.t.text_secondary,
+                            )
+                            .grow(1.0),
+                        )
+                        .child(
+                            txt(
+                                pal,
+                                tick_fmt(axis_max_x / 2.0),
+                                type_::MONO_CAPTION,
+                                pal.t.text_secondary,
+                            )
+                            .grow(1.0),
+                        )
+                        .child(
+                            txt(
+                                pal,
+                                tick_fmt(axis_max_x),
+                                type_::MONO_CAPTION,
+                                pal.t.text_secondary,
+                            )
+                            .grow(1.0),
+                        ),
+                );
+            c = c.child(
+                row()
+                    .key(format!("{key}/axes"))
+                    .w_full()
+                    .gap(6.0)
+                    .child(label_col)
+                    .child(canvas_el.grow(1.0)),
+            );
+            c = c.child(x_ticks);
+        }
+        "ScatterChart" => {
+            let mut inner = col()
+                .key(format!("{key}/plot"))
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(4.0)
+                .child(canvas_el);
+            inner = inner.child(
+                row()
+                    .key(format!("{key}/xticks"))
+                    .w_full()
+                    .gap(4.0)
+                    .child(
+                        txt(
+                            pal,
+                            tick_fmt(0.0),
+                            type_::MONO_CAPTION,
+                            pal.t.text_secondary,
+                        )
+                        .grow(1.0),
+                    )
+                    .child(
+                        txt(
+                            pal,
+                            tick_fmt(axis_max_x / 2.0),
+                            type_::MONO_CAPTION,
+                            pal.t.text_secondary,
+                        )
+                        .grow(1.0),
+                    )
+                    .child(
+                        txt(
+                            pal,
+                            tick_fmt(axis_max_x),
+                            type_::MONO_CAPTION,
+                            pal.t.text_secondary,
+                        )
+                        .grow(1.0),
+                    ),
+            );
+            c = c.child(
+                row()
+                    .key(format!("{key}/axes"))
+                    .w_full()
+                    .gap(6.0)
+                    .child(y_ticks(pal, key, axis_max_y, h))
+                    .child(inner),
+            );
+        }
+        _ => {
+            c = c.child(canvas_el);
+        }
     }
     if !legend_names.is_empty() {
         c = c.child(legend_row(pal, key, &legend_names));

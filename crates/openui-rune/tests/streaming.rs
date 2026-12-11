@@ -101,7 +101,7 @@ ci = FormControl("City", Input("city", "City", null, null, $city))
     ui.sync_edits();
     // User types into name (draft + runtime), leaves city untouched.
     ui.edits.get_mut("f/name").unwrap().replace_text("Jordan");
-    ui.on_field_typed(Some("f"), "Input", "name", "f/name");
+    ui.on_field_typed(Some("f"), "Input", "name", "f/name", Some("$name"));
     // Model re-sends with different defaults for both (incremental edit).
     let patch = r#"
 $name = "ModelName"
@@ -205,13 +205,158 @@ fn unknown_component_is_diagnostic_not_supported() {
     );
     assert!(!openui_rune::registry::in_catalog("NopeWidget"));
     assert_eq!(openui_rune::registry::CATALOG.len(), 82);
-    let native = openui_rune::registry::CATALOG
-        .iter()
-        .filter(|n| openui_rune::registry::support(n) == openui_rune::registry::Support::Native)
-        .count();
-    let partial = openui_rune::registry::CATALOG
-        .iter()
-        .filter(|n| openui_rune::registry::support(n) == openui_rune::registry::Support::Partial)
-        .count();
-    assert_eq!(native + partial, 82, "native={native} partial={partial}");
+    use openui_rune::registry::Support;
+    let count = |want: Support| {
+        openui_rune::registry::CATALOG
+            .iter()
+            .filter(|n| openui_rune::registry::support(n) == want)
+            .count()
+    };
+    let (native, partial, diag, via) = (
+        count(Support::Native),
+        count(Support::Partial),
+        count(Support::Diagnostic),
+        count(Support::ViaParent),
+    );
+    assert_eq!(
+        native + partial + diag + via,
+        82,
+        "native={native} partial={partial} diagnostic={diag} via-parent={via}"
+    );
+    // Image components render no pixels and Icon no glyphs: diagnostic
+    // only, never partial support.
+    for n in [
+        "Image",
+        "ImageBlock",
+        "ImageGallery",
+        "ImageText",
+        "ImageTextLarge",
+        "Icon",
+    ] {
+        assert_eq!(
+            openui_rune::registry::support(n),
+            Support::Diagnostic,
+            "{n}"
+        );
+    }
+}
+
+#[test]
+fn conditional_root_null_clears_retained_then_visible_again() {
+    let prog = r#"
+$show = true
+root = $show ? Stack([t]) : null
+t = TextContent("now you see me", "default")
+"#;
+    let mut c = Controller::new();
+    c.set_source(prog, true);
+    assert!(
+        tree_debug(&c).contains("now you see me"),
+        "visible root retained"
+    );
+    // Valid complete parse whose root now evaluates to null: intentional
+    // removal must drop the stale tree, not keep showing it.
+    c.write("$show", openui_lang::Value::Bool(false));
+    assert!(
+        c.tree().is_none(),
+        "null conditional root must clear retained tree: {:?}",
+        c.problems()
+    );
+    c.write("$show", openui_lang::Value::Bool(true));
+    assert!(
+        tree_debug(&c).contains("now you see me"),
+        "root visible again"
+    );
+}
+
+#[test]
+fn complete_rootless_document_clears_but_transient_stream_retains() {
+    let mut c = Controller::new();
+    c.set_source(
+        "root = Stack([t])\nt = TextContent(\"good\", \"default\")\n",
+        true,
+    );
+    assert!(tree_debug(&c).contains("good"));
+    // A legitimate complete document with no root statement is empty.
+    c.set_source("x = TextContent(\"orphan\", \"default\")\n", true);
+    assert!(
+        c.tree().is_none(),
+        "complete rootless doc must not retain previous app"
+    );
+    // While streaming, a rootless incomplete chunk is transient: retain.
+    c.set_source(
+        "root = Stack([t])\nt = TextContent(\"good2\", \"default\")\n",
+        true,
+    );
+    assert!(tree_debug(&c).contains("good2"));
+    c.set_source("y = TextContent(\"unterminated", false);
+    assert!(
+        tree_debug(&c).contains("good2"),
+        "incomplete transient chunk retains last good tree"
+    );
+}
+
+#[test]
+fn reset_after_type_restores_draft_and_runtime() {
+    let prog = r#"
+$name = "Alex"
+root = Stack([Form("f", bb, [ni])])
+bb = Buttons([rb])
+ni = FormControl("Name", Input("name", "Name", null, {required: true, minLength: 2}, $name))
+rb = Button("Reset", Action([@Reset($name)]), "secondary")
+"#;
+    let mut ui = OpenUiState::new();
+    ui.controller.set_source(prog, true);
+    ui.sync_edits();
+    let root = ui.controller.tree().unwrap().clone();
+    // Find the Reset plan in the evaluated tree.
+    fn find_plan(el: &openui_lang::Element, label: &str) -> Option<openui_lang::Plan> {
+        if el.name == "Button"
+            && el.props.get("label").map(|v| v.to_json()) == Some(serde_json::json!(label))
+            && let Some(openui_lang::Value::Plan(p)) = el.props.get("action")
+        {
+            return Some(p.clone());
+        }
+        for v in el.props.values() {
+            match v {
+                openui_lang::Value::Element(e) => {
+                    if let Some(p) = find_plan(e, label) {
+                        return Some(p);
+                    }
+                }
+                openui_lang::Value::List(l) => {
+                    for it in l {
+                        if let openui_lang::Value::Element(e) = it
+                            && let Some(p) = find_plan(e, label)
+                        {
+                            return Some(p);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    let plan = find_plan(&root, "Reset").expect("reset plan in tree");
+    // User types an invalid one-char name.
+    ui.edits.get_mut("f/name").unwrap().replace_text("Z");
+    ui.on_field_typed(Some("f"), "Input", "name", "f/name", Some("$name"));
+    assert_eq!(
+        ui.controller.state_value("$name"),
+        openui_lang::Value::Str("Z".into())
+    );
+    // Explicit Reset runs and wins over the retained draft.
+    ui.controller.act("Reset", Some("f"), Some(&plan));
+    ui.sync_edits_after_action();
+    assert_eq!(
+        ui.edits["f/name"].text, "Alex",
+        "editor resynced after Reset"
+    );
+    assert_eq!(
+        ui.controller.state_value("$name"),
+        openui_lang::Value::Str("Alex".into()),
+        "runtime resynced after Reset"
+    );
+    assert!(ui.submissions.is_empty(), "reset is not a submission");
 }
