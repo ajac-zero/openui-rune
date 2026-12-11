@@ -384,12 +384,47 @@ fn submit(ui: &mut crate::OpenUiState, form: Option<&str>, label: &str, plan: Op
         let specs = ui.controller.form_field_specs(Some(f));
         let mut errors = Vec::new();
         let mut payload = serde_json::Map::new();
-        for (key, name, _comp, rules) in &specs {
+        for (key, name, comp, rules) in &specs {
             let value = ui.controller.field_value(Some(f), name);
             if !matches!(rules, Value::Null)
                 && let Some(msg) = crate::Controller::validate(rules, &value)
             {
                 errors.push((key.clone(), msg));
+            }
+            // EditableTable numeric columns: invalid text stays a
+            // string in the cell draft/runtime, and must block the
+            // submission instead of submitting as a valid number.
+            if comp == "EditableTable"
+                && let Some(inst) = ui
+                    .controller
+                    .field_instances()
+                    .into_iter()
+                    .find(|i| &i.draft_key == key)
+                && let Value::List(rows) = &value
+            {
+                for row in rows {
+                    let (rid, vals) = match row {
+                        Value::Map(m) => (
+                            m.get("id").map(value_display).unwrap_or_default(),
+                            match m.get("values") {
+                                Some(Value::List(l)) => l.clone(),
+                                _ => Vec::new(),
+                            },
+                        ),
+                        other => (String::new(), vec![other.clone()]),
+                    };
+                    for (ci, cell) in vals.iter().enumerate() {
+                        if inst.table_col_types.get(ci).is_some_and(|t| t == "number")
+                            && let Value::Str(text) = cell
+                            && text.parse::<f64>().is_err()
+                        {
+                            errors.push((
+                                key.clone(),
+                                format!("row {rid} column {ci} must be a number"),
+                            ));
+                        }
+                    }
+                }
             }
             payload.insert(name.clone(), value.to_json());
         }
@@ -976,9 +1011,12 @@ fn render_image_like(pal: &Palette, ui: &crate::OpenUiState, el: &Element, key: 
                 .h(200.0);
             texts(col().key(key.to_string()).w_full().gap(8.0).child(img))
         }
-        // Image / ImageBlock: contained, intrinsic aspect from pixels.
+        // Image / ImageBlock: fitted into a bounded hero area so a
+        // tall-aspect source cannot push the rest of the page away.
         _ => {
-            let img = image_place(pal, ui, &src, &alt, key, false).w_full();
+            let img = image_place(pal, ui, &src, &alt, key, true)
+                .w_full()
+                .h(210.0);
             if src.is_empty() && alt.is_empty() {
                 note_panel(pal, &format!("{} without src", el.name), key)
             } else {
@@ -2692,6 +2730,9 @@ fn render_editable_table<S: HostState + 'static>(
             r = r.child(inp);
         }
         c = c.child(r);
+    }
+    if let Some(err) = ui.field_errors.get(&draft_key) {
+        c = c.child(txt(pal, err.clone(), type_::LABEL, pal.accent(2)));
     }
     c
 }

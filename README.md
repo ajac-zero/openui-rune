@@ -93,14 +93,21 @@ Wire format (host-configured, GET only):
   Comments/heartbeats are ignored. EOF without `done`/`final` is a
   failure, never silent completion.
 
-Transport rules: worker thread (render/input never block), incremental
-UTF-8 across byte boundaries, bounded 4 MiB / 64-event buffering, manual
-redirects (max 3, every hop re-validated http(s)), optional
-`OPENUI_STREAM_AUTH` bearer from the local environment only (dropped on
-cross-origin redirects, never shown), generation fencing so a
+Transport rules: worker thread for network/UTF-8/SSE framing (parsing
+runs on the UI thread, coalesced to one push per poll batch),
+incremental UTF-8 across byte boundaries, bounded 4 MiB / 64-event
+buffering, manual redirects (max 3, `Url::join` resolution, https
+downgrades and credential-bearing URLs refused, auth dropped
+cross-origin), optional `OPENUI_STREAM_AUTH` bearer from the local
+environment only (never shown; error strings carry status/origin only,
+never URLs or dependency error text), generation fencing so a
 cancelled/restarted stream can never mutate the current document, and
-no automatic replay of requests. A failed connect leaves the previous
-UI fully usable with the error shown.
+no automatic replay of requests. New documents stage invisibly and
+adopt atomically at their first usable tree, so a failed connect
+leaves the previous UI (and typed drafts) fully usable with the error
+shown; clean EOF/`done` finishes the controller and resolves deferred
+queries. Destinations are name-validated per hop — no DNS-pinning or
+rebinding guarantee is claimed for allowlisted hosts.
 
 ## Test
 
@@ -183,8 +190,8 @@ explicit diagnostic and count as unsupported.
 
 | Class | Count | Components (supported props / gaps) |
 |---|---|---|
-| Native | 42 | Stack, Card (all layout props incl. align/justify/wrap), CardHeader, TextContent, Callout, TextCallout, CodeBlock, InlineHeader, BarChart (grouped/stacked, y ticks), LineChart, AreaChart (linear/smooth, y ticks), HorizontalBarChart (category labels, x ticks), SingleStackedBarChart, ScatterChart (x/y ticks), Form, FormControl, Label, Input (password masks), TextArea, Select (inline list; size), DatePicker (kit calendar, keyboard nav; single + range), Slider (kit drag/keyboard/range), CheckBoxGroup, RadioGroup, Chips (item icons), OptionCards (disabled honoured), Button (size), Buttons, Tabs, Accordion, Steps, Separator (orientation), TagBlock, Tag (lucide glyph), Icon (lucide glyph; unknown = diagnostic), EditableTable (runtime write-back; submissions carry edits; number columns), EntityList, Text, BoldText, MetricIndicatorInline, MetricIndicatorWithStrikethrough (trend), Modal (kit Dialog: backdrop, Escape, focus trap/restore) |
-| Partial | 21 | MarkDownRenderer (kit-parsed; variant ignored, links inert), Table (number alignment only; other Col.type formatting not applied), PieChart (appearance ignored), RadialChart (variant/appearance ignored), RadarChart (axis labels listed under chart), SwitchGroup (variant styling ignored), IconButton (real glyph; shape approximated; unknown icon = labelled fallback button), Carousel (real paging; variant presentation approximated), ListBlock (size ignored), ListItem (image thumb via policy), IconText (glyph real; iconVariant ignored), Image, ImageBlock, ImageGallery, ImageText, ImageTextLarge (real raster pixels under host policy; SVG sources not decoded), Snippet/Overview/Context/Composite/Visual CardBlocks (responsive/action ignored; item gaps assessed via blocks) |
+| Native | 41 | Stack, Card (all layout props incl. align/justify/wrap), CardHeader, TextContent, Callout, TextCallout, CodeBlock, InlineHeader, BarChart (grouped/stacked, y ticks), LineChart, AreaChart (linear/smooth, y ticks), HorizontalBarChart (category labels, x ticks), SingleStackedBarChart, ScatterChart (x/y ticks), Form, FormControl, Label, Input (password masks), TextArea, Select (inline list; size), DatePicker (kit calendar, keyboard nav; single + range), Slider (kit drag/keyboard/range), CheckBoxGroup, RadioGroup, Chips (item icons), OptionCards (disabled honoured), Button (size), Buttons, Tabs, Accordion, Steps, Separator (orientation), TagBlock, Tag (lucide glyph), Icon (lucide glyph; unknown = diagnostic), EntityList, Text, BoldText, MetricIndicatorInline, MetricIndicatorWithStrikethrough (trend), Modal (kit Dialog: backdrop, Escape, focus trap/restore) |
+| Partial | 22 | MarkDownRenderer (kit-parsed; variant ignored, links inert), Table (number alignment only; other Col.type formatting not applied), PieChart (appearance ignored), RadialChart (variant/appearance ignored), RadarChart (axis labels listed under chart), SwitchGroup (variant styling ignored), IconButton (real glyph; shape approximated; unknown icon = labelled fallback button), Carousel (real paging; variant presentation approximated), ListBlock (size ignored), ListItem (image thumb via policy), EditableTable (runtime write-back + numeric validation; select/date column editors not implemented), IconText (glyph real; iconVariant ignored), Image, ImageBlock, ImageGallery, ImageText, ImageTextLarge (real raster pixels under host policy; SVG sources not decoded), Snippet/Overview/Context/Composite/Visual CardBlocks (responsive/action ignored; item gaps assessed via blocks) |
 | Diagnostic | 0 | No catalog component is diagnostic-only. Unknown component names still render a labelled diagnostic and count as unsupported. |
 | Via parent | 19 | Col (Table), Series, Slice, ScatterSeries, Point (charts), SelectItem (Select), CheckBoxItem, RadioItem, SwitchItem, ChipItem, OptionCard, TabItem, AccordionItem, StepsItem, SnippetCardItem, OverviewCardItem, ContextCardItem, CompositeCardItem, VisualCardItem — data-only children assessed through their parents; standalone use renders a diagnostic note |
 
@@ -193,6 +200,21 @@ element cells, card-item slots) key their children with the same
 canonical walk `Controller::field_instances` uses, so inputs nested in
 them keep one draft identity through paging, tab switches, modal
 open/close and model edits (covered by native tests).
+
+Images and icons: image components load real raster pixels (PNG/JPEG/
+GIF/WebP/BMP) off-thread under host policy — `Policy::image_hosts`
+(https, exact hosts) or loopback http only when the host opts in
+(`allow_loopback_images`, as the demo does for its fixture). No
+credentials are ever sent, `file://` and credential-bearing or
+malformed URLs are refused (fail closed), redirects are re-validated
+with `Url::join` and https downgrades refused, and downloads/decodes
+are capped (4 MiB, 8192px, 1024px thumbnail; decoded cache capped at
+16 entries / 32 MiB with tombstone eviction, at most 32 referenced
+URLs per document, queued stale-generation jobs dropped before
+fetching). Destination checks are name-based per hop — no
+DNS-rebinding safety is claimed. SVG sources show an honest failed
+state (not decoded). Icons are pinned Lucide glyphs (lucide-static
+0.469.0, ISC) rendered natively; unknown names show a diagnostic.
 
 Field identity: draft/caret/focus state is owned by the canonical scoped
 instance key (`Controller::field_instances` — scope path + statement +

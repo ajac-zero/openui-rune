@@ -3,11 +3,20 @@
 //! Model output never fetches by itself: the [`crate::Controller`]
 //! scans the evaluated tree for image sources, checks each against the
 //! host [`crate::Policy`], and enqueues allowed ones on a small worker
-//! pool. Results land in a bounded cache keyed by URL; the renderer
-//! shows loading / blocked / failed states honestly instead of blank
-//! boxes. Fetches are GET-only with manual bounded redirects (every
-//! hop re-validated against policy), no credentials are ever sent, and
-//! decode runs on the worker with byte/dimension caps.
+//! pool. Results land in a bounded cache keyed by URL (entry and byte
+//! caps with tombstone eviction); the renderer shows loading /
+//! blocked / failed states honestly instead of blank boxes. Fetches
+//! are GET-only with manual bounded redirects (every hop re-validated
+//! against policy), no credentials are ever sent, and decode runs on
+//! the worker with byte/dimension caps. Queued jobs from a superseded
+//! document generation are dropped before fetching; a fetch already
+//! in flight runs to its bounded timeout/size end.
+//!
+//! Destination policy is name-based (host allowlist / loopback opt-in)
+//! and re-validated per redirect hop. It is **not** DNS pinning: no
+//! protection against DNS rebinding to private addresses is claimed
+//! for allowlisted https hosts — hosts that need address-level
+//! guarantees must front fetches with their own resolving proxy.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
@@ -27,6 +36,13 @@ pub const MAX_THUMB_DIMENSION: u32 = 1024;
 const MAX_REDIRECTS: usize = 3;
 const MAX_IN_FLIGHT: usize = 8;
 const WORKERS: usize = 2;
+/// Hard caps on the decoded cache: at most this many ready images and
+/// this many decoded RGBA bytes. Overflow evicts oldest-first into a
+/// Failed tombstone (visible diagnostic, no reload thrash).
+pub const MAX_CACHE_ENTRIES: usize = 16;
+pub const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
+/// Cap on distinct image URLs one document may reference.
+pub const MAX_REFERENCED_URLS: usize = 32;
 
 /// A decoded raster image, capped in size for the cache.
 pub struct DecodedImage {
@@ -71,8 +87,11 @@ struct Job {
 
 pub(crate) struct AssetStore {
     states: HashMap<String, AssetState>,
+    /// Ready URLs in insertion order (eviction priority).
+    ready_order: Vec<String>,
     needed: Vec<String>,
     epoch: u64,
+    current_epoch: Arc<std::sync::atomic::AtomicU64>,
     jobs_tx: Option<std::sync::mpsc::SyncSender<Job>>,
     results_rx: Option<std::sync::mpsc::Receiver<AssetResult>>,
     shutdown: Arc<AtomicBool>,
@@ -82,8 +101,10 @@ impl Default for AssetStore {
     fn default() -> Self {
         AssetStore {
             states: HashMap::new(),
+            ready_order: Vec::new(),
             needed: Vec::new(),
             epoch: 0,
+            current_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             jobs_tx: None,
             results_rx: None,
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -101,7 +122,10 @@ impl AssetStore {
     /// keep running; their stale-epoch results are fenced on pump.
     pub fn clear(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
+        self.current_epoch
+            .store(self.epoch, std::sync::atomic::Ordering::SeqCst);
         self.states.clear();
+        self.ready_order.clear();
         self.needed.clear();
     }
 
@@ -113,10 +137,12 @@ impl AssetStore {
         let (res_tx, res_rx) = std::sync::mpsc::sync_channel(32);
         let job_rx = Arc::new(Mutex::new(job_rx));
         let shutdown = self.shutdown.clone();
+        let current_epoch = self.current_epoch.clone();
         for _ in 0..WORKERS {
             let job_rx = job_rx.clone();
             let res_tx = res_tx.clone();
             let shutdown = shutdown.clone();
+            let current_epoch = current_epoch.clone();
             std::thread::spawn(move || {
                 loop {
                     let job = {
@@ -126,6 +152,11 @@ impl AssetStore {
                     let Ok(job) = job else { return };
                     if shutdown.load(Ordering::SeqCst) {
                         return;
+                    }
+                    // Drop queued work from a superseded generation
+                    // before any network traffic happens.
+                    if job.epoch != current_epoch.load(Ordering::SeqCst) {
+                        continue;
                     }
                     let result = fetch_and_decode(&job.url, &job.policy);
                     let _ = res_tx.send((job.epoch, job.url, result));
@@ -149,7 +180,16 @@ impl AssetStore {
             .values()
             .filter(|s| matches!(s, AssetState::Loading))
             .count();
-        for url in needed {
+        for (idx, url) in needed.iter().enumerate() {
+            if idx >= MAX_REFERENCED_URLS && !self.states.contains_key(url) {
+                self.states.insert(
+                    url.clone(),
+                    AssetState::Failed(format!(
+                        "too many images in document (limit {MAX_REFERENCED_URLS})"
+                    )),
+                );
+                continue;
+            }
             if self.states.contains_key(url) {
                 continue;
             }
@@ -177,23 +217,63 @@ impl AssetStore {
     }
 
     /// Drain finished worker results into the cache (non-blocking).
-    pub fn pump(&mut self) {
+    /// Returns true when any state changed (hosts use this to
+    /// invalidate the window even when no stream events arrived).
+    pub fn pump(&mut self) -> bool {
         let Some(rx) = &self.results_rx else {
-            return;
+            return false;
         };
+        let mut changed = false;
         while let Ok((epoch, url, result)) = rx.try_recv() {
             if epoch != self.epoch {
                 continue;
             }
-            // Only adopt results still referenced by the tree.
             if !self.needed.iter().any(|n| n == &url) {
                 continue;
             }
             let state = match result {
-                Ok(img) => AssetState::Ready(img),
+                Ok(img) => {
+                    if !self.ready_order.iter().any(|u| u == &url) {
+                        self.ready_order.push(url.clone());
+                    }
+                    AssetState::Ready(img)
+                }
                 Err(msg) => AssetState::Failed(msg),
             };
             self.states.insert(url, state);
+            changed = true;
+        }
+        if changed {
+            self.enforce_cache_bounds();
+        }
+        changed
+    }
+
+    /// Evict oldest Ready entries (to Failed tombstones) until entry
+    /// and decoded-byte caps hold.
+    fn enforce_cache_bounds(&mut self) {
+        loop {
+            let mut count = 0usize;
+            let mut bytes = 0usize;
+            for st in self.states.values() {
+                if let AssetState::Ready(img) = st {
+                    count += 1;
+                    bytes += (img.width as usize) * (img.height as usize) * 4;
+                }
+            }
+            if count <= MAX_CACHE_ENTRIES && bytes <= MAX_CACHE_BYTES {
+                break;
+            }
+            let Some(victim) = self.ready_order.first().cloned() else {
+                break;
+            };
+            self.ready_order.remove(0);
+            if matches!(self.states.get(&victim), Some(AssetState::Ready(_))) {
+                self.states.insert(
+                    victim,
+                    AssetState::Failed("image cache limit reached".to_string()),
+                );
+            }
         }
     }
 
@@ -285,20 +365,17 @@ fn walk_value(v: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn resolve_redirect(base: &str, location: &str, policy: &Policy) -> Result<String, String> {
-    let next = if location.starts_with("http://") || location.starts_with("https://") {
-        location.to_string()
-    } else if let Some(rest) = location.strip_prefix("//") {
-        let scheme = base.split_once("://").map(|(s, _)| s).unwrap_or("https");
-        format!("{scheme}://{rest}")
-    } else if let Some(path) = location.strip_prefix('/') {
-        let origin = crate::transport::StreamConfig::origin_of(base)
-            .ok_or_else(|| "invalid redirect base".to_string())?;
-        format!("{origin}/{path}")
-    } else {
-        return Err("invalid redirect Location".to_string());
-    };
-    if let Some(msg) = policy.image_url_error(&next) {
+/// Resolve a redirect Location against the current URL with the
+/// standard URL algorithm (relative paths, `?query`, `../` all work),
+/// then re-validate scheme, credentials, and host policy for the hop.
+fn resolve_redirect(base: &url::Url, location: &str, policy: &Policy) -> Result<url::Url, String> {
+    let next = base
+        .join(location)
+        .map_err(|_| "invalid redirect Location".to_string())?;
+    if base.scheme() == "https" && next.scheme() == "http" {
+        return Err("redirect downgraded https to http".to_string());
+    }
+    if let Some(msg) = policy.image_url_error(next.as_str()) {
         return Err(format!("redirect blocked: {msg}"));
     }
     Ok(next)
@@ -316,15 +393,17 @@ fn fetch_and_decode(url: &str, policy: &Policy) -> Result<Arc<DecodedImage>, Str
         .redirects(0)
         .max_idle_connections(0)
         .build();
-    let mut current = url.to_string();
+    let mut current = url::Url::parse(url).map_err(|_| "invalid image URL".to_string())?;
     let mut hops = 0usize;
     let resp = loop {
-        let resp = match agent.get(&current).set("Accept", "image/*").call() {
+        // Secret-free errors: never the dependency Display text, which
+        // can embed the full request URL.
+        let resp = match agent.get(current.as_str()).set("Accept", "image/*").call() {
             Ok(r) => r,
             Err(ureq::Error::Status(code, _)) => {
                 return Err(format!("HTTP {code}"));
             }
-            Err(e) => return Err(format!("request failed: {e}")),
+            Err(_) => return Err("request failed".to_string()),
         };
         let status = resp.status();
         if (300..400).contains(&status) {
@@ -357,7 +436,7 @@ fn fetch_and_decode(url: &str, policy: &Policy) -> Result<Arc<DecodedImage>, Str
     resp.into_reader()
         .take((MAX_IMAGE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("read failed: {e}"))?;
+        .map_err(|e| format!("read failed ({:?})", e.kind()))?;
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err("image exceeds size limit".to_string());
     }
@@ -418,6 +497,16 @@ mod tests {
             p.image_url_error("http://127.0.0.1@evil.example/x.png")
                 .is_some()
         );
+        // Malformed URLs fail closed (canary regression).
+        for bad in [
+            "%%%CANARY_INVALID_URL",
+            "http://",
+            "://missing-scheme",
+            "http://[::1",
+            "",
+        ] {
+            assert!(p.image_url_error(bad).is_some(), "{bad:?} must be refused");
+        }
         let mut p2 = Policy::default();
         assert!(p2.image_url_error("http://127.0.0.1/x.png").is_some());
         p2.image_hosts.push("cdn.example".into());
@@ -426,6 +515,53 @@ mod tests {
             p2.image_url_error("https://sub.cdn.example/x.png")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn cache_bounds_evict_oldest_to_tombstones() {
+        fn img(w: u32, h: u32) -> Arc<DecodedImage> {
+            Arc::new(DecodedImage {
+                width: w,
+                height: h,
+                pixels: Pixels::from_rgba(w, h, vec![0u8; (w * h * 4) as usize]),
+            })
+        }
+        // Entry cap: 17 ready -> oldest evicted to a Failed tombstone.
+        let mut store = AssetStore::default();
+        for i in 0..17 {
+            let url = format!("http://127.0.0.1/{i}.png");
+            store.ready_order.push(url.clone());
+            store.states.insert(url, AssetState::Ready(img(1, 1)));
+        }
+        store.enforce_cache_bounds();
+        let ready = store
+            .states
+            .values()
+            .filter(|s| matches!(s, AssetState::Ready(_)))
+            .count();
+        assert_eq!(ready, MAX_CACHE_ENTRIES);
+        assert!(matches!(
+            store.states.get("http://127.0.0.1/0.png"),
+            Some(AssetState::Failed(m)) if m.contains("cache limit")
+        ));
+        // Byte cap: 9 x 1024x1024 (4 MiB each) -> at most 32 MiB ready.
+        let mut store = AssetStore::default();
+        for i in 0..9 {
+            let url = format!("http://127.0.0.1/big{i}.png");
+            store.ready_order.push(url.clone());
+            store.states.insert(url, AssetState::Ready(img(1024, 1024)));
+        }
+        store.enforce_cache_bounds();
+        let bytes: usize = store
+            .states
+            .values()
+            .map(|s| match s {
+                AssetState::Ready(im) => (im.width * im.height * 4) as usize,
+                _ => 0,
+            })
+            .sum();
+        assert!(bytes <= MAX_CACHE_BYTES, "bytes {bytes} over cap");
+        assert_eq!(bytes, 8 * 1024 * 1024 * 4);
     }
 
     #[test]

@@ -131,9 +131,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "EditableTable",
-        support: Native,
+        support: Partial,
         props: &["name", "columns", "data"],
-        notes: "cell edits write the full rows value back into runtime form state (submissions carry them); row-id-keyed drafts survive model edits per dirty-cell policy; type=number columns parse numeric input",
+        notes: "cell edits write the full rows value back into runtime form state (submissions carry them); same-(form,name) instances converge on canonical runtime rows; row-id-keyed drafts survive model edits per dirty-cell policy; type=number columns parse and validate numeric input; select/date column editors are not implemented (no pinned schema evidence for editor types)",
     },
     ComponentInfo {
         name: "BarChart",

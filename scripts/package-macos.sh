@@ -63,11 +63,13 @@ if ! rustup target list --installed 2>/dev/null | grep -qx "$TARGET"; then
     fi
 fi
 
-# The first build fetches the pinned git/crates dependencies; after
-# that, --locked + --offline keeps the build reproducible offline.
-echo "building travel-workbench for $TARGET (locked) ..."
-cargo build --release --locked --offline -p travel-workbench --target "$TARGET" 2>/dev/null \
-    || cargo build --release --locked -p travel-workbench --target "$TARGET"
+# One locked build path: prefetch pinned dependencies (network may
+# be needed once on a fresh Mac), then build fully offline. A compile
+# error surfaces once, as-is — never silently retried online.
+echo "prefetching locked dependencies ..."
+cargo fetch --locked
+echo "building travel-workbench for $TARGET (locked, offline) ..."
+cargo build --release --locked --offline -p travel-workbench --target "$TARGET"
 
 BIN="target/$TARGET/release/travel-workbench"
 [ -x "$BIN" ] || { echo "error: built binary missing at $BIN" >&2; exit 2; }
@@ -79,10 +81,13 @@ cp "$BIN" "$APP/Contents/MacOS/travel-workbench"
 chmod +x "$APP/Contents/MacOS/travel-workbench"
 
 # Offline demo assets + attribution notices travel with the app.
+# Required files: a missing notice/photo fails the package loudly
+# (set -e) instead of silently shipping an unattributed bundle. The
+# demo program text itself is embedded in the binary (program.rs);
+# no mislabeled .openui copy is staged.
 cp THIRD_PARTY.md "$APP/Contents/Resources/"
 cp crates/openui-rune/lucide-LICENSE.txt "$APP/Contents/Resources/"
-cp crates/travel-workbench/fixtures/test-photo.png "$APP/Contents/Resources/" 2>/dev/null || true
-cp crates/travel-workbench/src/program.rs "$APP/Contents/Resources/demo-program.openui" 2>/dev/null || true
+cp crates/travel-workbench/fixtures/test-photo.png "$APP/Contents/Resources/"
 
 python3 - "$APP/Contents/Info.plist" <<'PY'
 import plistlib, sys
@@ -110,7 +115,7 @@ echo "built: $APP"
 file "$APP/Contents/MacOS/travel-workbench" || true
 echo ""
 echo "First run (unsigned ad-hoc build, not notarized):"
-echo "  right-click $APP -> Open   (or: xattr -dr com.apple.quarantine $APP)"
+echo "  right-click $APP -> Open (choose Open in the Gatekeeper dialog)"
 echo "The app opens on the keyless deterministic replay. For the local"
 echo "network demo, in another terminal from the repo root:"
 echo "  cargo build -p travel-workbench --bin fixture_server && ./target/debug/fixture_server --port 18765"

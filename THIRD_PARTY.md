@@ -53,6 +53,14 @@
   `MarkDownRenderer`. Link activation is not wired to any host
   navigation.
 
+## Demo fixture photo
+
+- `crates/travel-workbench/fixtures/test-photo.png` (610 bytes) is a
+  small PNG generated deterministically in this repository for the
+  localhost image fixture/tests. It is project content, not a
+  third-party photograph; no external attribution applies beyond this
+  note, which travels with the packaged app.
+
 ## Rune forks
 
 The five `[patch.crates-io]` entries point at the same Rune git rev

@@ -46,7 +46,12 @@ pub struct State {
     net_format_label: String,
     net_error: Option<String>,
     net_done: bool,
-    pending_restart: bool,
+    /// Staged next document while a network stream connects: chunks
+    /// feed this controller first; the visible controller is swapped
+    /// atomically only once the staged parse yields a usable tree, so
+    /// a failed or partial connect never blanks prior usable UI.
+    staged: Option<openui_rune::Controller>,
+    net_incomplete: bool,
     endpoint: TextEdit,
 }
 
@@ -66,7 +71,8 @@ impl Default for State {
             net_format_label: "SSE".to_string(),
             net_error: None,
             net_done: false,
-            pending_restart: false,
+            staged: None,
+            net_incomplete: false,
             endpoint: TextEdit::new("http://127.0.0.1:18765/sse"),
         }
     }
@@ -127,9 +133,13 @@ fn restart(state: &mut State) {
     state.mode = Mode::Replay;
     state.net_error = None;
     state.net_done = false;
-    state.pending_restart = false;
+    state.staged = None;
+    state.net_incomplete = false;
+    // Host policy (image allowlists/opt-ins) survives document
+    // restarts: it is host configuration, not document state.
+    let policy = state.ui.controller.policy().clone();
     state.ui = OpenUiState {
-        controller: Controller::new(),
+        controller: Controller::with_policy(policy),
         ..OpenUiState::new()
     };
     state.sent = 0;
@@ -177,11 +187,14 @@ fn connect(state: &mut State) {
     {
         cfg.authorization = Some(auth);
     }
+    let mut staged = openui_rune::Controller::new();
+    *staged.policy_mut() = state.ui.controller.policy().clone();
+    state.staged = Some(staged);
     state.transport = Some(start_stream(cfg, state.net_gen));
     state.mode = Mode::Network;
-    state.pending_restart = true;
     state.net_error = None;
     state.net_done = false;
+    state.net_incomplete = false;
 }
 
 fn stop_network(state: &mut State) {
@@ -189,9 +202,89 @@ fn stop_network(state: &mut State) {
         h.cancel();
     }
     state.net_gen += 1;
-    state.pending_restart = false;
+    state.staged = None;
     state.net_error = Some("cancelled by user".to_string());
     state.net_done = false;
+}
+
+/// Swap the staged controller into view if it has produced a usable
+/// tree. Returns true when adoption happened.
+fn adopt_staged(state: &mut State) -> bool {
+    let ready = state.staged.as_ref().is_some_and(|c| c.tree().is_some());
+    if ready {
+        state.ui.controller = state.staged.take().expect("staged present");
+        state.net_incomplete = false;
+        true
+    } else {
+        false
+    }
+}
+
+/// Feed one text segment: into the staged controller while a new
+/// document is connecting (adopting atomically at the first usable
+/// tree), otherwise straight into the visible controller. Consecutive
+/// transport Text events are coalesced by the caller into one segment
+/// per poll, so parse/eval work on the UI thread is bounded to one
+/// push per frame-batch (network/UTF-8 assembly stays off-thread).
+fn feed_text(state: &mut State, text: &str) {
+    let mut live = state.staged.is_none();
+    if let Some(staged) = &mut state.staged {
+        staged.push_chunk(text, false);
+    } else {
+        state.ui.controller.push_chunk(text, false);
+    }
+    if state.staged.is_some() && adopt_staged(state) {
+        live = true;
+    }
+    if live {
+        state.ui.sync_edits();
+        resolve(state);
+    }
+}
+
+fn feed_edit(state: &mut State, patch: &str) {
+    let mut live = state.staged.is_none();
+    if let Some(staged) = &mut state.staged {
+        staged.apply_edit(patch);
+    } else {
+        state.ui.controller.apply_edit(patch);
+    }
+    if state.staged.is_some() && adopt_staged(state) {
+        live = true;
+    }
+    if live {
+        state.ui.sync_edits();
+        resolve(state);
+    }
+}
+
+/// Finish the current document at a clean transport end (raw EOF or
+/// SSE `done`): the controller is marked finished, deferred host
+/// queries resolve, and dirty drafts/caret survive via sync. If the
+/// staged document never became usable, the prior UI is retained and
+/// the end is reported as an error, never as accepted source. A
+/// finished-but-incomplete adopted document sets `net_incomplete`.
+fn finish_document(state: &mut State) {
+    if let Some(mut staged) = state.staged.take() {
+        staged.push_chunk("", true);
+        if staged.tree().is_some() {
+            state.net_incomplete = staged.parse_incomplete();
+            state.ui.controller = staged;
+        } else {
+            state.net_incomplete = true;
+            state.net_error = Some(
+                "stream ended before a usable document arrived — previous UI retained".to_string(),
+            );
+            return;
+        }
+    } else {
+        if !state.ui.controller.finished() {
+            state.ui.controller.push_chunk("", true);
+        }
+        state.net_incomplete = state.ui.controller.parse_incomplete();
+    }
+    state.ui.sync_edits();
+    resolve(state);
 }
 
 /// Drain transport events into the controller. Returns true when UI
@@ -207,50 +300,65 @@ fn pump_network(state: &mut State) -> bool {
     }
     let mut changed = false;
     let mut terminal = false;
+    let mut text_buf = String::new();
     for ev in events {
         match ev {
             TransportEvent::Text(t) => {
-                if state.pending_restart {
-                    state.ui.controller.restart();
-                    state.pending_restart = false;
+                text_buf.push_str(&t);
+                changed = true;
+            }
+            TransportEvent::Edit(patch) => {
+                if !text_buf.is_empty() {
+                    feed_text(state, &text_buf);
+                    text_buf.clear();
                 }
-                state.ui.controller.push_chunk(&t, false);
-                state.ui.sync_edits();
-                resolve(state);
+                feed_edit(state, &patch);
                 changed = true;
             }
             TransportEvent::Final(t) => {
-                if state.pending_restart {
-                    state.ui.controller.restart();
-                    state.pending_restart = false;
-                }
-                state.ui.controller.set_source(&t, true);
+                // A final document supersedes everything staged or
+                // buffered: adopt atomically, fully finished.
+                text_buf.clear();
+                let mut fresh = openui_rune::Controller::new();
+                *fresh.policy_mut() = state.ui.controller.policy().clone();
+                fresh.set_source(&t, true);
+                state.ui.controller = fresh;
+                state.staged = None;
                 state.ui.sync_edits();
                 resolve(state);
+                state.net_incomplete = state.ui.controller.parse_incomplete();
                 state.net_done = true;
                 terminal = true;
                 changed = true;
             }
-            TransportEvent::Edit(patch) => {
-                if state.pending_restart {
-                    state.ui.controller.restart();
-                    state.pending_restart = false;
-                }
-                state.ui.controller.apply_edit(&patch);
-                state.ui.sync_edits();
-                changed = true;
-            }
             TransportEvent::Done => {
+                if !text_buf.is_empty() {
+                    feed_text(state, &text_buf);
+                    text_buf.clear();
+                }
+                finish_document(state);
                 state.net_done = true;
                 terminal = true;
                 changed = true;
             }
             TransportEvent::Failed(m) => {
+                text_buf.clear();
+                // Discard an unadopted staged document: the prior UI
+                // (and typed drafts in it) stay exactly as they were.
+                // An adopted partial doc stays visible and usable;
+                // the error line reports the truncation honestly.
+                let discarded = state.staged.take().is_some();
+                if !discarded && !state.ui.controller.finished() {
+                    state.net_incomplete = true;
+                }
                 state.net_error = Some(m);
                 terminal = true;
                 changed = true;
             }
         }
+    }
+    if !text_buf.is_empty() {
+        feed_text(state, &text_buf);
     }
     if terminal {
         state.transport = None;
@@ -259,10 +367,12 @@ fn pump_network(state: &mut State) -> bool {
 }
 
 fn poll(state: &mut State, t: f64, _tx: &mut Tx) -> bool {
-    // Drain finished image fetches every frame (non-blocking).
-    state.ui.controller.pump_assets();
+    // Drain finished image fetches every frame (non-blocking); a
+    // completed image must invalidate the window even when no stream
+    // events arrive.
+    let assets_changed = state.ui.controller.pump_assets();
     if state.mode == Mode::Network {
-        return pump_network(state);
+        return pump_network(state) || assets_changed;
     }
     match state.phase {
         Phase::Streaming => {
@@ -280,14 +390,14 @@ fn poll(state: &mut State, t: f64, _tx: &mut Tx) -> bool {
         }
         Phase::EditPending(at) => {
             if t < at {
-                return false;
+                return assets_changed;
             }
             state.ui.controller.apply_edit(program::EDIT_PATCH);
             state.ui.sync_edits();
             state.phase = Phase::Done;
             true
         }
-        _ => false,
+        _ => assets_changed,
     }
 }
 
@@ -302,6 +412,12 @@ fn status_line(state: &State) -> String {
             return format!(
                 "● Network {} stream from {} — real HTTP transport of a synthetic fixture source, not a live model · try typing in the form now",
                 state.net_format_label, state.net_origin
+            );
+        }
+        if state.net_done && state.net_incomplete {
+            return format!(
+                "⚠ Network stream from {} ended mid-document — last usable source retained; incomplete sources are not accepted as complete · try the form",
+                state.net_origin
             );
         }
         if state.net_done {
@@ -642,6 +758,40 @@ fn scene_edited(s: &mut State) {
     s.ui.controller.apply_edit(program::EDIT_PATCH);
     s.ui.sync_edits();
 }
+/// Evidence scene: connect to the fixture endpoint (set by --url /
+/// OPENUI_STREAM_URL in init) so captures can show the real
+/// network-complete state. Capture with --frames so the stream runs.
+fn scene_network(s: &mut State) {
+    restart(s);
+    connect(s);
+}
+
+/// Evidence scene: one program exercising the newer components —
+/// loaded + blocked + missing images, icons, a real DatePicker
+/// calendar, and an EditableTable. Image URLs point at the loopback
+/// fixture server (OPENUI_SHOWCASE_IMG overrides the base URL).
+fn scene_showcase(s: &mut State) {
+    restart(s);
+    s.phase = Phase::Done;
+    let base = std::env::var("OPENUI_SHOWCASE_IMG")
+        .unwrap_or_else(|_| "http://127.0.0.1:18765".to_string());
+    let prog = format!(
+        r#"
+$v = "2026-04-15"
+root = Stack([img1, gal, it, dp, et, ic])
+img1 = Image("fixture photo", "{base}/img.png")
+gal = ImageGallery(["{base}/img.png", "https://example.com/blocked.png", "{base}/missing.png"])
+it = IconText(Icon("plane"), null, "sm", "By plane", null, true)
+dp = DatePicker("d", null, null, $v)
+et = EditableTable("rows", [{{header: "City", type: "string"}}, {{header: "Nights", type: "number"}}], [{{id: "r1", values: ["Kyoto", 3]}}, {{id: "r2", values: ["Oslo", 2]}}])
+ic = Icon("mountain")
+"#
+    );
+    s.ui.controller.set_source(&prog, true);
+    s.ui.sync_edits();
+    resolve(s);
+}
+
 fn scene_modal(s: &mut State) {
     scene_complete(s);
     s.ui.controller
@@ -657,6 +807,8 @@ fn main() {
             ("complete", scene_complete as fn(&mut State)),
             ("edited", scene_edited as fn(&mut State)),
             ("modal", scene_modal as fn(&mut State)),
+            ("network", scene_network as fn(&mut State)),
+            ("showcase", scene_showcase as fn(&mut State)),
         ],
         poll: Some(poll),
         ..AppSpec::new(
@@ -999,29 +1151,42 @@ mod tests {
     fn spawn_fixture() -> (String, std::process::Child) {
         use std::io::{BufRead, BufReader};
         use std::process::{Command, Stdio};
-        let exe = std::env::current_exe().expect("test exe");
-        // Test binaries may live in `target/debug/deps/` or under
-        // `target/debug/build/<pkg>/<hash>/`; walk up to the profile
-        // dir that holds the sibling `fixture_server` binary.
-        let mut dir = exe.parent().expect("test exe dir").to_path_buf();
-        let mut server = dir.join("fixture_server");
-        for _ in 0..6 {
-            if server.exists() {
-                break;
-            }
-            match dir.parent() {
-                Some(parent) => {
-                    dir = parent.to_path_buf();
-                    server = dir.join("fixture_server");
+        // Locate the sibling fixture binary without assuming a plain
+        // target/debug layout: CARGO_BIN_EXE when cargo provides it,
+        // else walk up from this test binary, else build on demand.
+        // (A plain `cargo test -p travel-workbench` from a clean
+        // target does not leave target/debug/fixture_server behind.)
+        fn find_fixture() -> Option<std::path::PathBuf> {
+            if let Some(p) = option_env!("CARGO_BIN_EXE_fixture_server") {
+                let p = std::path::PathBuf::from(p);
+                if p.exists() {
+                    return Some(p);
                 }
-                None => break,
             }
+            let exe = std::env::current_exe().expect("test exe");
+            for anc in exe.ancestors() {
+                let cand = anc.join("fixture_server");
+                if cand.exists() {
+                    return Some(cand);
+                }
+            }
+            None
         }
-        assert!(
-            server.exists(),
-            "fixture_server binary missing at {server:?}; \
-             run `cargo build -p travel-workbench --bin fixture_server` first"
-        );
+        let mut server = find_fixture();
+        if server.is_none() {
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+            let status = Command::new(&cargo)
+                .args(["build", "-p", "travel-workbench", "--bin", "fixture_server"])
+                .status()
+                .expect("build fixture_server on demand");
+            assert!(status.success(), "fixture_server build failed");
+            server = find_fixture();
+        }
+        let server = server.unwrap_or_else(|| {
+            panic!(
+                "fixture_server binary not found and build did not place it;                  run `cargo build -p travel-workbench --bin fixture_server` first"
+            )
+        });
         let mut child = Command::new(server)
             .arg("--port")
             .arg("0")
@@ -1195,6 +1360,166 @@ mod tests {
                 rt.state.ui.controller.tree().map(|t| t.name.as_str()),
                 Some("Stack"),
                 "prior UI intact after network failure"
+            );
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// Staged adoption + finish semantics over real transport:
+    /// partial-then-disconnect streams never adopt (typed prior form
+    /// stays usable), while clean /raw EOF and SSE done both finish
+    /// the controller (finished, not streaming, queries resolved,
+    /// last source retained, dirty draft preserved).
+    #[test]
+    fn headless_network_staged_failure_and_finish_semantics() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = State {
+                ui: OpenUiState::new(),
+                phase: Phase::Held,
+                sent: 0,
+                next_at: 0.0,
+                edit_at: 0.0,
+                last_event: String::new(),
+                ..Default::default()
+            };
+            push_up_to(&mut s, program::PROGRAM.len());
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.frame(0.0);
+            let name_key = draft_of(&rt, "name");
+            tap_scrolled(&mut rt, "Input@nameInput");
+            type_text(&mut rt, "ZQ");
+            assert_eq!(rt.state.ui.edits[&name_key].text, "AlexZQ");
+            let retained_source = rt.state.ui.controller.source().to_string();
+
+            // 1) SSE partial statement then EOF without done: staged
+            // doc never becomes usable, prior typed form untouched.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/partial-sse"));
+                connect(st);
+            });
+            assert!(
+                pump_until(
+                    &mut rt,
+                    |st| st.net_error.is_some(),
+                    std::time::Duration::from_secs(15)
+                ),
+                "partial SSE surfaced an error"
+            );
+            assert_eq!(
+                rt.state.ui.controller.source(),
+                retained_source,
+                "prior source retained after staged failure"
+            );
+            assert_eq!(
+                rt.state.ui.controller.tree().map(|t| t.name.as_str()),
+                Some("Stack"),
+                "prior UI tree retained"
+            );
+            assert_eq!(
+                rt.state.ui.edits[&name_key].text, "AlexZQ",
+                "typed draft intact"
+            );
+            assert!(
+                focused(&rt).contains("Input@nameInput"),
+                "focus retained on prior form: {}",
+                focused(&rt)
+            );
+            type_text(&mut rt, "!");
+            assert_eq!(rt.state.ui.edits[&name_key].text, "AlexZQ!");
+
+            // 2) Raw partial EOF: clean transport end, unusable doc —
+            // same retention, reported as an error (not accepted).
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/raw-partial"));
+                connect(st);
+            });
+            assert!(
+                pump_until(
+                    &mut rt,
+                    |st| st.net_done && st.net_error.is_some(),
+                    std::time::Duration::from_secs(15)
+                ),
+                "raw partial EOF reported honestly"
+            );
+            assert_eq!(rt.state.ui.edits[&name_key].text, "AlexZQ!");
+            assert_eq!(
+                rt.state.ui.controller.source(),
+                retained_source,
+                "raw-partial did not replace prior source"
+            );
+
+            // 3) Clean /raw EOF finishes the controller: finished, not
+            // streaming, query resolved (hotel data in tree), source
+            // retained, dirty draft preserved through adoption.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/raw"));
+                connect(st);
+            });
+            assert!(
+                pump_until(
+                    &mut rt,
+                    |st| st.net_done
+                        && st.ui.controller.finished()
+                        && !st.ui.controller.is_streaming(),
+                    std::time::Duration::from_secs(20)
+                ),
+                "raw EOF finished the controller"
+            );
+            assert!(
+                rt.state.ui.controller.source().contains("modalCloseBtn"),
+                "last source retained after finish"
+            );
+            assert_eq!(
+                rt.state.ui.controller.pending_fetch_count(),
+                0,
+                "deferred host query resolved at finish"
+            );
+            assert!(
+                has_label(&rt, |n| n == "Hotel Sakura Inn"),
+                "query data visible after finish"
+            );
+            assert_eq!(
+                rt.state.ui.edits[&name_key].text, "AlexZQ!",
+                "dirty draft survives adoption + finish"
+            );
+
+            // 4) SSE done finishes the same way (deltas + edit + done).
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/sse"));
+                connect(st);
+            });
+            assert!(
+                pump_until(
+                    &mut rt,
+                    |st| st.net_done
+                        && st.ui.controller.finished()
+                        && !st.ui.controller.is_streaming(),
+                    std::time::Duration::from_secs(20)
+                ),
+                "SSE done finished the controller"
+            );
+            assert!(
+                rt.state.net_error.is_none(),
+                "clean SSE: {:?}",
+                rt.state.net_error
+            );
+            assert_eq!(rt.state.ui.edits[&name_key].text, "AlexZQ!");
+            assert!(
+                rt.state.ui.controller.source().contains("modalCloseBtn"),
+                "SSE last source retained"
             );
         }));
         let _ = server.kill();

@@ -3,7 +3,11 @@
 //! The worker thread does all network, byte assembly, incremental UTF-8
 //! decoding and SSE framing; the UI thread only receives small tagged
 //! events through a bounded channel and feeds them to the controller.
-//! Nothing here ever runs on the render path.
+//! Parsing/evaluation itself runs on the UI thread inside
+//! `Controller::push_chunk` — hosts should coalesce events per frame
+//! (the demo merges consecutive text events into one push per poll)
+//! so a burst cannot stall rendering. Nothing in this module runs on
+//! the render path.
 //!
 //! Wire formats (documented, deliberately narrow — SSE is framing, not a
 //! universal model API):
@@ -195,31 +199,31 @@ fn run(
 /// final 2xx response. Each hop is re-validated as http/https; the
 /// Authorization header is dropped when the origin changes.
 fn open_response(cfg: &StreamConfig, cancel: &AtomicBool) -> Result<ureq::Response, String> {
+    // Validate/canonicalize the host-configured URL up front. URLs with
+    // embedded credentials are refused (secrets belong in the
+    // Authorization header channel, never in a URL we might echo).
+    let parsed = url::Url::parse(&cfg.url)
+        .map_err(|_| "invalid stream URL (expected scheme://host)".to_string())?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("stream URL must not contain credentials".to_string());
+    }
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("stream URL scheme must be http or https".to_string());
+    }
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(cfg.timeout)
         .redirects(0)
         .max_idle_connections(0)
         .build();
-    let mut url = cfg.url.clone();
+    let mut url = parsed;
     let mut authorization = cfg.authorization.clone();
-    let mut origin = StreamConfig::origin_of(&url).ok_or_else(|| {
-        format!(
-            "invalid stream URL (expected scheme://host): {}",
-            sanitize(&url)
-        )
-    })?;
+    let mut origin = origin_of_url(&url);
     for hop in 0..=3 {
         if cancel.load(Ordering::SeqCst) {
             return Err("cancelled".to_string());
         }
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err(format!(
-                "refusing non-http(s) stream URL: {}",
-                sanitize(&url)
-            ));
-        }
-        let mut req = agent.get(&url);
+        let mut req = agent.get(url.as_str());
         req = req.set(
             "Accept",
             match cfg.format {
@@ -230,12 +234,17 @@ fn open_response(cfg: &StreamConfig, cancel: &AtomicBool) -> Result<ureq::Respon
         if let Some(auth) = &authorization {
             req = req.set("Authorization", auth);
         }
+        // Error strings never embed the request URL or the dependency's
+        // Display text (ureq errors can contain the full URL): status
+        // codes and validated origins only.
         let resp = match req.call() {
             Ok(r) => r,
             Err(ureq::Error::Status(code, _)) => {
-                return Err(format!("HTTP {code} from {}", sanitize(&origin)));
+                return Err(format!("HTTP {code} from {origin}"));
             }
-            Err(e) => return Err(format!("request failed: {e}")),
+            Err(ureq::Error::Transport(_)) => {
+                return Err(format!("request failed ({origin})"));
+            }
         };
         let status = resp.status();
         if (300..400).contains(&status) {
@@ -245,10 +254,19 @@ fn open_response(cfg: &StreamConfig, cancel: &AtomicBool) -> Result<ureq::Respon
             let Some(location) = resp.header("Location").map(str::to_string) else {
                 return Err(format!("HTTP {status} without Location"));
             };
-            let next = resolve_redirect(&url, &location)
-                .ok_or_else(|| "invalid redirect Location".to_string())?;
-            let next_origin = StreamConfig::origin_of(&next)
-                .ok_or_else(|| "invalid redirect target".to_string())?;
+            let next = url
+                .join(&location)
+                .map_err(|_| "invalid redirect Location".to_string())?;
+            if next.scheme() != "http" && next.scheme() != "https" {
+                return Err("redirect to non-http(s) refused".to_string());
+            }
+            if url.scheme() == "https" && next.scheme() == "http" {
+                return Err("redirect downgraded https to http".to_string());
+            }
+            if !next.username().is_empty() || next.password().is_some() {
+                return Err("redirect URL must not contain credentials".to_string());
+            }
+            let next_origin = origin_of_url(&next);
             if next_origin != origin {
                 // Never forward credentials across origins.
                 authorization = None;
@@ -258,26 +276,22 @@ fn open_response(cfg: &StreamConfig, cancel: &AtomicBool) -> Result<ureq::Respon
             continue;
         }
         if !(200..300).contains(&status) {
-            return Err(format!("HTTP {status} from {}", sanitize(&origin)));
+            return Err(format!("HTTP {status} from {origin}"));
         }
         return Ok(resp);
     }
     Err("too many redirects".to_string())
 }
 
-fn resolve_redirect(base: &str, location: &str) -> Option<String> {
-    if location.starts_with("http://") || location.starts_with("https://") {
-        return Some(location.to_string());
+/// Canonical `scheme://host[:port]` for an already-parsed URL.
+fn origin_of_url(u: &url::Url) -> String {
+    match u.host_str() {
+        Some(host) => match u.port() {
+            Some(port) => format!("{}://{host}:{port}", u.scheme()),
+            None => format!("{}://{host}", u.scheme()),
+        },
+        None => u.scheme().to_string(),
     }
-    if let Some(rest) = location.strip_prefix("//") {
-        let scheme = base.split_once("://")?.0;
-        return Some(format!("{scheme}://{rest}"));
-    }
-    if let Some(path) = location.strip_prefix('/') {
-        let origin = StreamConfig::origin_of(base)?;
-        return Some(format!("{origin}/{path}"));
-    }
-    None
 }
 
 fn sanitize(s: &str) -> String {
@@ -332,7 +346,7 @@ fn run_inner(
                     if cancel.load(Ordering::SeqCst) {
                         return Err("cancelled".to_string());
                     }
-                    return Err(format!("read failed: {e}"));
+                    return Err(format!("read failed ({:?})", e.kind()));
                 }
             }
         },
@@ -356,9 +370,14 @@ fn run_inner(
                         for ev in parser.feed(&text) {
                             match classify_sse(ev) {
                                 SseAction::Event(t) => {
+                                    // `final` is terminal by contract:
+                                    // the worker stops here and never
+                                    // waits for a following `done`.
                                     let terminal = matches!(
                                         t,
-                                        TransportEvent::Done | TransportEvent::Failed(_)
+                                        TransportEvent::Final(_)
+                                            | TransportEvent::Done
+                                            | TransportEvent::Failed(_)
                                     );
                                     if terminal {
                                         saw_terminal = true;
@@ -378,7 +397,7 @@ fn run_inner(
                         if cancel.load(Ordering::SeqCst) {
                             return Err("cancelled".to_string());
                         }
-                        return Err(format!("read failed: {e}"));
+                        return Err(format!("read failed ({:?})", e.kind()));
                     }
                 }
             }

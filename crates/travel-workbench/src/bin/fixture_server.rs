@@ -15,6 +15,8 @@
 //! - `GET /img-redirect` 302 to `/img.png`.
 //! - `GET /fail`      HTTP 500.
 //! - `GET /drop`      SSE stream that closes without `done`.
+//! - `GET /partial-sse` one unfinished-statement delta, then EOF.
+//! - `GET /raw-partial` raw unfinished statement, then EOF.
 //!
 //! Prints `fixture-server listening on 127.0.0.1:<port>` on startup.
 //! `--port N` pins the port (default: ephemeral).
@@ -113,6 +115,30 @@ fn handle(mut stream: TcpStream) {
                 stream,
                 "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 9\r\nConnection: close\r\n\r\nfixture boom"
             );
+        }
+        "/partial-sse" => {
+            // One delta carrying an unfinished statement (no root),
+            // then clean HTTP EOF with no done/final: adoption must
+            // never happen and the prior UI must stay untouched.
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            );
+            let ev = "data: {\"type\":\"delta\",\"text\":\"$partial = \\\"unfinished\"}\n\n";
+            let _ = chunk(&mut stream, ev.as_bytes());
+            let _ = stream.flush();
+            let _ = write!(stream, "0\r\n\r\n");
+        }
+        "/raw-partial" => {
+            // Raw EOF after an unfinished statement: same adoption
+            // guarantee, ending via the raw Done path instead.
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            );
+            let _ = chunk(&mut stream, b"$partial = \"unfinished");
+            let _ = stream.flush();
+            let _ = write!(stream, "0\r\n\r\n");
         }
         "/drop" => {
             let _ = write!(

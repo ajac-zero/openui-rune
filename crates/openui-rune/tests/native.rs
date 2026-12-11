@@ -889,7 +889,9 @@ fn pump_until_asset(
     pred: impl Fn(&openui_rune::assets::AssetView) -> bool,
 ) {
     for _ in 0..300 {
-        rt.update(|st: &mut App, _: &mut rune::Tx| st.ui.controller.pump_assets());
+        rt.update(|st: &mut App, _: &mut rune::Tx| {
+            let _ = st.ui.controller.pump_assets();
+        });
         rt.frame(1.0 / 60.0);
         if pred(&rt.state.ui.controller.asset_view(url)) {
             return;
@@ -1112,4 +1114,121 @@ et2 = EditableTable("other", [{header: "City", type: "string"}], [{id: "x1", val
     let payload = format!("{}", rt.state.ui.submissions[0]);
     assert!(payload.contains("KyotoX"), "payload has edit: {payload}");
     assert!(payload.contains("\"rows\""), "payload carries table field");
+}
+
+/// Two EditableTables sharing (form, name) are one canonical field:
+/// writing in either converges BOTH editors (dirty or not), model
+/// clears/reorders are honoured, and invalid numeric text blocks
+/// submission instead of submitting as a number.
+#[test]
+fn shared_editable_table_instances_converge() {
+    let prog = r#"
+root = Stack([f1])
+f1 = Form("f", saveB, [et1, et2])
+saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
+et1 = EditableTable("rows", [{header: "City", type: "string"}, {header: "Nights", type: "number"}], [{id: "r1", values: ["Kyoto", 3]}, {id: "r2", values: ["Oslo", 2]}])
+et2 = EditableTable("rows", [{header: "City", type: "string"}, {header: "Nights", type: "number"}], [{id: "r1", values: ["Kyoto", 3]}, {id: "r2", values: ["Oslo", 2]}])
+"#;
+    let mut rt = app_with(prog);
+    let scoped = |rt: &Runtime<App>, frag: &str| {
+        draft_of(rt, |i| {
+            i.component == "EditableTable" && i.scoped_key.contains(frag)
+        })
+    };
+    let k1 = scoped(&rt, "@et1");
+    let k2 = scoped(&rt, "@et2");
+    assert_ne!(k1, k2, "distinct instances, one canonical field");
+    let cell = |rt: &Runtime<App>, table: &str, rid1: &str, ci: usize| {
+        rt.state.ui.edits[&format!("{table}/{rid1}/{ci}")]
+            .text
+            .clone()
+    };
+    // Edit in et1: et2's same cell converges immediately.
+    tap_key(&mut rt, &format!("{k1}/r1/0"));
+    type_text(&mut rt, "X");
+    assert_eq!(cell(&rt, &k1, "r1", 0), "KyotoX");
+    assert_eq!(
+        cell(&rt, &k2, "r1", 0),
+        "KyotoX",
+        "sibling table draft converges on canonical value"
+    );
+    // Both dirty now: typing in et2 still converges et1 (no rollback).
+    tap_key(&mut rt, &format!("{k2}/r1/0"));
+    type_text(&mut rt, "Y");
+    assert_eq!(cell(&rt, &k2, "r1", 0), "KyotoXY");
+    assert_eq!(
+        cell(&rt, &k1, "r1", 0),
+        "KyotoXY",
+        "first writer does not roll back the second"
+    );
+    // Invalid numeric text in a number column blocks submission.
+    tap_key(&mut rt, &format!("{k1}/r1/1"));
+    press(&mut rt, Key::Backspace);
+    type_text(&mut rt, "abc");
+    tap(&mut rt, "Button@saveB");
+    assert!(
+        rt.state.ui.submissions.is_empty(),
+        "invalid numeric blocked the submission"
+    );
+    assert!(
+        has_label(&rt, |n| n.contains("must be a number")),
+        "numeric validation message shown"
+    );
+    // Fix it: submission agrees with rendered cells.
+    tap_key(&mut rt, &format!("{k1}/r1/1"));
+    for _ in 0..3 {
+        press(&mut rt, Key::Backspace);
+    }
+    type_text(&mut rt, "7");
+    tap(&mut rt, "Button@saveB");
+    assert_eq!(rt.state.ui.submissions.len(), 1, "valid numeric saves");
+    let payload = format!("{}", rt.state.ui.submissions[0]);
+    assert!(payload.contains("KyotoXY"), "payload city: {payload}");
+    assert!(payload.contains("7"), "payload nights: {payload}");
+    // Model edit reorders rows: drafts follow row ids, dirty city kept.
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit(
+            "et1 = EditableTable(\"rows\", [{header: \"City\", type: \"string\"}, {header: \"Nights\", type: \"number\"}], [{id: \"r2\", values: [\"Lima\", 4]}, {id: \"r1\", values: [\"Paris\", 9]}])\n",
+        );
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        cell(&rt, &k1, "r1", 0),
+        "KyotoXY",
+        "dirty row draft follows its id"
+    );
+    assert_eq!(
+        cell(&rt, &k1, "r2", 0),
+        "Lima",
+        "pristine row follows model reorder"
+    );
+    assert_eq!(
+        cell(&rt, &k2, "r2", 0),
+        "Lima",
+        "sibling instance converges too"
+    );
+    // Model clear to an explicit empty list: runtime holds [], cell
+    // drafts for removed rows are purged, nothing resurrects declared.
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit(
+            "et1 = EditableTable(\"rows\", [{header: \"City\", type: \"string\"}, {header: \"Nights\", type: \"number\"}], [])\net2 = EditableTable(\"rows\", [{header: \"City\", type: \"string\"}, {header: \"Nights\", type: \"number\"}], [])\n",
+        );
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    let v = rt.state.ui.controller.field_value(Some("f"), "rows");
+    assert_eq!(
+        v,
+        openui_lang::Value::List(vec![]),
+        "explicit empty list is authoritative (not unset/null)"
+    );
+    assert!(
+        !rt.state.ui.edits.contains_key(&format!("{k1}/r1/0")),
+        "removed row drafts purged"
+    );
+    assert!(
+        !has_label(&rt, |n| n == "KyotoXY"),
+        "cleared rows not rendered"
+    );
 }

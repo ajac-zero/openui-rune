@@ -80,7 +80,11 @@ impl Policy {
     /// Why this image URL may not be fetched, or `None` when the host
     /// policy allows it. Secret-free; safe to show in the UI.
     pub fn image_url_error(&self, url: &str) -> Option<String> {
-        let u = url::Url::parse(url).ok()?;
+        // Fail closed: an unparseable URL is refused, never allowed by
+        // default. (Regression: `%%%CANARY…` once slipped through `?`.)
+        let Ok(u) = url::Url::parse(url) else {
+            return Some("image URL refused (invalid URL)".to_string());
+        };
         let reject = |why: &str| Some(format!("image URL refused ({why})"));
         if !u.username().is_empty() || u.password().is_some() {
             return reject("credentials in URL");
@@ -149,10 +153,6 @@ pub struct Controller {
     events: Vec<HostEvent>,
     pending_fetches: Vec<Effect>,
     assets: assets::AssetStore,
-    /// Fields the user has typed into since seeding (draft wins over runtime).
-    pub(crate) edited_fields: HashSet<String>,
-    /// Last draft text seeded from the runtime, per field key.
-    pub(crate) seeded_fields: HashMap<String, String>,
 }
 
 impl Default for Controller {
@@ -181,8 +181,6 @@ impl Controller {
             events: Vec::new(),
             pending_fetches: Vec::new(),
             assets: assets::AssetStore::default(),
-            edited_fields: HashSet::new(),
-            seeded_fields: HashMap::new(),
         }
     }
 
@@ -214,6 +212,16 @@ impl Controller {
         c
     }
 
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
+    /// Whether the latest parse ended mid-string/mid-bracket (the
+    /// retained tree is a last-good partial, not a complete source).
+    pub fn parse_incomplete(&self) -> bool {
+        self.parse_incomplete
+    }
+
     /// Mutable host policy (image allowlists). Changing it takes
     /// effect on the next tree refresh / pump.
     pub fn policy_mut(&mut self) -> &mut Policy {
@@ -228,12 +236,14 @@ impl Controller {
 
     /// Drain finished image fetches into the cache and enqueue any
     /// newly visible allowed URLs. Call once per frame from the host
-    /// poll; non-blocking.
-    pub fn pump_assets(&mut self) {
-        self.assets.pump();
+    /// poll; non-blocking. Returns true when image state changed, so
+    /// hosts can invalidate an otherwise idle window.
+    pub fn pump_assets(&mut self) -> bool {
+        let changed = self.assets.pump();
         let needed = self.assets.needed().to_vec();
         let policy = self.policy.clone();
         self.assets.observe(&policy, &needed);
+        changed
     }
 
     pub fn library(&self) -> &Library {
@@ -533,6 +543,17 @@ pub struct OpenUiState {
     pub open_selects: HashSet<String>,
     /// Active page index per Carousel scoped key.
     pub carousel: HashMap<String, usize>,
+    /// Fields the user has typed into since seeding (draft wins over
+    /// runtime). Host-state owned (not Controller) so markers survive
+    /// staged-controller adoption during network document swaps.
+    pub edited_fields: HashSet<String>,
+    /// Last draft text seeded from the runtime, per field key.
+    pub seeded_fields: HashMap<String, String>,
+    /// Last declared-rows signature seeded per EditableTable instance
+    /// (separate from `seeded_fields`, which the generic draft loop
+    /// owns). A changed signature means a model edit re-declared the
+    /// table's `data` and the runtime field must be re-seeded.
+    pub table_signatures: HashMap<String, String>,
     /// Retained calendar state per DatePicker field instance (draft
     /// key): visible month, roving focus, range anchor. Seeded and
     /// reconciled in `sync_edits` alongside text drafts.
@@ -586,7 +607,7 @@ impl OpenUiState {
     /// not clobber); pristine fields follow runtime/bind changes.
     fn sync_date_picker(&mut self, inst: &FieldInstance, mode: &SyncMode) {
         let key = inst.draft_key.clone();
-        let dirty = self.controller.edited_fields.contains(&key);
+        let dirty = self.edited_fields.contains(&key);
         if dirty && matches!(mode, SyncMode::Model) {
             let value = self.controller.field_value_for(inst);
             self.date_pickers
@@ -621,103 +642,113 @@ impl OpenUiState {
                     }
                 }
                 if matches!(mode, SyncMode::AfterAction) {
-                    self.controller.edited_fields.remove(&key);
+                    self.edited_fields.remove(&key);
                 }
             }
         }
     }
 
-    /// Seed/sync one EditableTable. The declared `data` rows are the
-    /// model-side source: when they change (signature differs from
-    /// the last seeded one), the runtime field is re-seeded with the
-    /// declared rows overlaid by any dirty cell drafts, so pristine
-    /// cells follow model edits while edited cells keep their text
-    /// (and the submission payload carries the merged rows).
+    /// Seed/sync one EditableTable.
+    ///
+    /// Model-originated sync: the declared `data` rows are the model
+    /// source — when their signature changes, the runtime field is
+    /// re-seeded with declared rows overlaid by dirty cell drafts, so
+    /// pristine cells follow model edits (including clearing to an
+    /// explicit empty list) while edited cells keep their text.
+    ///
+    /// User-write / after-action sync: the canonical runtime field is
+    /// the source of truth, so every instance sharing the same
+    /// (form, name) converges on the latest written rows — including
+    /// already-dirty sibling editors, whose drafts are replaced with
+    /// the converged value (caret survives via `replace_text`).
     fn sync_editable_table(&mut self, inst: &FieldInstance, mode: &SyncMode) {
+        let model_mode = matches!(mode, SyncMode::Model);
         let declared = inst.table_rows.clone();
-        if declared.is_empty() {
-            return;
-        }
-        let sig = rows_to_value(&declared).to_json().to_string();
-        let sig_changed = self.controller.seeded_fields.get(&inst.draft_key) != Some(&sig);
-        if sig_changed {
-            let mut merged = declared.clone();
-            for (rid, vals) in merged.iter_mut() {
-                for (ci, cell) in vals.iter_mut().enumerate() {
-                    let cellkey = format!("{}/{rid}/{ci}", inst.scoped_key);
-                    if self.controller.edited_fields.contains(&cellkey)
-                        && let Some(edit) = self.edits.get(&cellkey)
-                    {
-                        *cell = if matches!(cell, Value::Num(_))
-                            && let Ok(n) = edit.text.parse::<f64>()
+        if model_mode {
+            let sig = rows_to_value(&declared).to_json().to_string();
+            let sig_changed = self.table_signatures.get(&inst.draft_key) != Some(&sig);
+            if sig_changed {
+                let mut merged = declared.clone();
+                for (rid, vals) in merged.iter_mut() {
+                    for (ci, cell) in vals.iter_mut().enumerate() {
+                        let cellkey = format!("{}/{rid}/{ci}", inst.scoped_key);
+                        if self.edited_fields.contains(&cellkey)
+                            && let Some(edit) = self.edits.get(&cellkey)
                         {
-                            Value::Num(n)
-                        } else {
-                            Value::Str(edit.text.clone())
-                        };
+                            let numeric =
+                                inst.table_col_types.get(ci).is_some_and(|t| t == "number")
+                                    || matches!(cell, Value::Num(_));
+                            *cell = if numeric && let Ok(n) = edit.text.parse::<f64>() {
+                                Value::Num(n)
+                            } else {
+                                Value::Str(edit.text.clone())
+                            };
+                        }
                     }
                 }
+                let merged_value = rows_to_value(&merged);
+                let current = self
+                    .controller
+                    .field_value(inst.form.as_deref(), &inst.name);
+                if current != merged_value {
+                    self.controller.set_field(
+                        inst.form.as_deref(),
+                        "EditableTable",
+                        &inst.name,
+                        merged_value,
+                    );
+                }
+                self.table_signatures.insert(inst.draft_key.clone(), sig);
             }
-            let merged_value = rows_to_value(&merged);
-            let current = self
-                .controller
-                .field_value(inst.form.as_deref(), &inst.name);
-            if current != merged_value {
-                self.controller.set_field(
-                    inst.form.as_deref(),
-                    "EditableTable",
-                    &inst.name,
-                    merged_value,
-                );
-            }
-            self.controller
-                .seeded_fields
-                .insert(inst.draft_key.clone(), sig);
         }
-        let runtime_rows = rows_from_value(&self.controller.field_value_for(inst));
-        let effective = if runtime_rows.is_empty() {
-            declared.clone()
-        } else {
-            runtime_rows
+        // Effective rows always come from the canonical runtime field
+        // once it holds a list (the model-mode merge above just wrote
+        // declared+dirty-overlay there); declaration is only the
+        // fallback for a still-unset field. This is what makes
+        // same-(form,name) siblings converge even when their declared
+        // data diverges after an edit to one statement.
+        let runtime_rows = parse_rows_value(&self.controller.field_value_for(inst));
+        let effective = match self.controller.field_value_for(inst) {
+            Value::List(_) => runtime_rows.clone(),
+            _ => declared.clone(),
         };
+        let mut valid_cells: HashSet<String> = HashSet::new();
         for (rid, vals) in &effective {
             for (ci, v) in vals.iter().enumerate() {
                 let cellkey = format!("{}/{rid}/{ci}", inst.scoped_key);
-                let cell_dirty = self.controller.edited_fields.contains(&cellkey);
-                if cell_dirty && matches!(mode, SyncMode::Model) {
+                valid_cells.insert(cellkey.clone());
+                let cell_dirty = self.edited_fields.contains(&cellkey);
+                if cell_dirty && model_mode {
                     continue;
                 }
-                // Pristine cells display the declared (model) text;
-                // after a model edit that is the new text, while the
-                // merged runtime above already carries it.
-                let declared_text = declared
-                    .iter()
-                    .find(|(drid, _)| drid == rid)
-                    .and_then(|(_, dvals)| dvals.get(ci))
-                    .map(value_display);
-                let text = if cell_dirty {
-                    value_display(v)
-                } else {
-                    declared_text.unwrap_or_else(|| value_display(v))
-                };
+                let text = value_display(v);
                 match self.edits.get_mut(&cellkey) {
                     None => {
                         self.edits
                             .insert(cellkey.clone(), TextEdit::new(text.clone()));
-                        self.controller.seeded_fields.insert(cellkey, text);
+                        self.seeded_fields.insert(cellkey, text);
                     }
                     Some(edit) => {
-                        if self.controller.seeded_fields.get(&cellkey) != Some(&text) {
+                        if self.seeded_fields.get(&cellkey) != Some(&text) {
                             edit.replace_text(text.clone());
-                            self.controller.seeded_fields.insert(cellkey.clone(), text);
+                            self.seeded_fields.insert(cellkey.clone(), text);
                             if matches!(mode, SyncMode::AfterAction) {
-                                self.controller.edited_fields.remove(&cellkey);
+                                self.edited_fields.remove(&cellkey);
                             }
                         }
                     }
                 }
             }
         }
+        // Rows removed by a model edit (or cleared to empty) lose
+        // their drafts/markers instead of leaking stale cell state.
+        let prefix = format!("{}/", inst.scoped_key);
+        self.edits
+            .retain(|k, _| !k.starts_with(&prefix) || valid_cells.contains(k));
+        self.edited_fields
+            .retain(|k| !k.starts_with(&prefix) || valid_cells.contains(k));
+        self.seeded_fields
+            .retain(|k, _| !k.starts_with(&prefix) || valid_cells.contains(k));
     }
 
     fn sync_edits_mode(&mut self, mode: SyncMode) {
@@ -731,9 +762,12 @@ impl OpenUiState {
             }
         }
         for inst in &instances {
+            if inst.component == "EditableTable" {
+                continue;
+            }
             let key = inst.draft_key.clone();
             let runtime_text = self.controller.field_text_for(inst);
-            if self.controller.edited_fields.contains(&key) {
+            if self.edited_fields.contains(&key) {
                 let skip = match &mode {
                     SyncMode::Model => true,
                     SyncMode::AfterAction => false,
@@ -752,16 +786,14 @@ impl OpenUiState {
                 None => {
                     self.edits
                         .insert(key.clone(), TextEdit::new(runtime_text.clone()));
-                    self.controller.seeded_fields.insert(key, runtime_text);
+                    self.seeded_fields.insert(key, runtime_text);
                 }
                 Some(edit) => {
-                    if self.controller.seeded_fields.get(&key) != Some(&runtime_text) {
+                    if self.seeded_fields.get(&key) != Some(&runtime_text) {
                         edit.replace_text(runtime_text.clone());
-                        self.controller
-                            .seeded_fields
-                            .insert(key.clone(), runtime_text);
+                        self.seeded_fields.insert(key.clone(), runtime_text);
                         if matches!(mode, SyncMode::AfterAction) {
-                            self.controller.edited_fields.remove(&key);
+                            self.edited_fields.remove(&key);
                         }
                     }
                 }
@@ -786,10 +818,8 @@ impl OpenUiState {
             .get(key)
             .map(|e| e.text.clone())
             .unwrap_or_default();
-        self.controller.edited_fields.insert(key.to_string());
-        self.controller
-            .seeded_fields
-            .insert(key.to_string(), text.clone());
+        self.edited_fields.insert(key.to_string());
+        self.seeded_fields.insert(key.to_string(), text.clone());
         self.controller
             .set_field(form, component, name, Value::Str(text.clone()));
         if let Some(b) = bind {
@@ -814,7 +844,7 @@ impl OpenUiState {
         value: Value,
         bind: Option<&str>,
     ) {
-        self.controller.edited_fields.insert(key.to_string());
+        self.edited_fields.insert(key.to_string());
         self.controller
             .set_field(form, component, name, value.clone());
         if let Some(b) = bind {
@@ -827,9 +857,7 @@ impl OpenUiState {
             .find(|i| i.draft_key == key)
         {
             let seeded = self.controller.field_text_for(&inst);
-            self.controller
-                .seeded_fields
-                .insert(key.to_string(), seeded);
+            self.seeded_fields.insert(key.to_string(), seeded);
         }
         self.field_errors.remove(key);
         self.sync_edits_after_user_write(bind, form, name);
@@ -851,10 +879,9 @@ impl OpenUiState {
         text: &str,
         numeric: bool,
     ) {
-        self.controller.edited_fields.insert(cellkey.to_string());
-        self.controller.edited_fields.insert(table_key.to_string());
-        self.controller
-            .seeded_fields
+        self.edited_fields.insert(cellkey.to_string());
+        self.edited_fields.insert(table_key.to_string());
+        self.seeded_fields
             .insert(cellkey.to_string(), text.to_string());
         let Some(inst) = self
             .controller
@@ -945,6 +972,9 @@ pub struct FieldInstance {
     /// EditableTable only: declared rows as (row id, cell values),
     /// parsed from the `data` prop at walk time.
     pub table_rows: Vec<(String, Vec<Value>)>,
+    /// EditableTable only: per-column editor type strings from the
+    /// `columns` declarations (`"number"`, `"string"`, …).
+    pub table_col_types: Vec<String>,
 }
 
 impl Controller {
@@ -1062,6 +1092,22 @@ fn walk_fields(el: &Element, scoped: &str, form: Option<&str>, out: &mut Vec<Fie
             table_rows: match el.props.get("data") {
                 Some(v) => parse_rows_value(v),
                 None => Vec::new(),
+            },
+            table_col_types: match el.props.get("columns") {
+                Some(Value::List(cols)) => cols
+                    .iter()
+                    .map(|c| match c {
+                        Value::Map(m) => m
+                            .get("type")
+                            .map(value_display)
+                            .unwrap_or_default(),
+                        Value::Element(e) => value_display(
+                            e.props.get("type").unwrap_or(&Value::Null),
+                        ),
+                        _ => String::new(),
+                    })
+                    .collect(),
+                _ => Vec::new(),
             },
         });
     }
@@ -1194,10 +1240,6 @@ pub fn parse_rows_value(v: &Value) -> Vec<(String, Vec<Value>)> {
         .collect()
 }
 
-fn rows_from_value(v: &Value) -> Vec<(String, Vec<Value>)> {
-    parse_rows_value(v)
-}
-
 fn rows_to_value(rows: &[(String, Vec<Value>)]) -> Value {
     Value::List(
         rows.iter()
@@ -1273,14 +1315,13 @@ impl Controller {
         }
     }
 
-    /// Effective EditableTable rows: runtime value when present,
-    /// else the declared `data` rows from the element.
+    /// Effective EditableTable rows: an explicit runtime list (even
+    /// empty — a cleared table) wins over the declared `data`; only
+    /// an unset/null runtime value falls back to the declaration.
     pub fn editable_table_rows(&self, inst: &FieldInstance) -> Vec<(String, Vec<Value>)> {
-        let runtime = parse_rows_value(&self.field_value_for(inst));
-        if runtime.is_empty() {
-            inst.table_rows.clone()
-        } else {
-            runtime
+        match self.field_value_for(inst) {
+            Value::List(_) => parse_rows_value(&self.field_value_for(inst)),
+            _ => inst.table_rows.clone(),
         }
     }
 }
