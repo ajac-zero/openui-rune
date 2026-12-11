@@ -29,6 +29,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=toolchain-lib.sh
 . scripts/toolchain-lib.sh
+# shellcheck source=app-plist.sh
+. scripts/app-plist.sh
 
 ARCH=host
 INSTALL_TARGET=0
@@ -133,16 +135,10 @@ cp crates/openui-rune/lucide-LICENSE.txt "$APP/Contents/Resources/"
 cp crates/travel-workbench/fixtures/test-photo.png "$APP/Contents/Resources/"
 
 # Info.plist via macOS-native PlistBuddy (no python3 dependency).
+# The helper initializes a valid minimal plist first — PlistBuddy
+# rejects a zero-length file (": >" init caused the real M1 failure).
 PLIST="$APP/Contents/Info.plist"
-: > "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :CFBundleName string TravelWorkbench" "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string TravelWorkbench" "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string dev.local.openui-rune.travelworkbench" "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string travel-workbench" "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string 0.1.0" "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 13.0" "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :NSHighResolutionCapable bool true" "$PLIST"
+write_travelworkbench_plist "$PLIST"
 
 IDENTITY="${MAC_APP_SIGN:--}"
 echo "signing with identity: $IDENTITY"
