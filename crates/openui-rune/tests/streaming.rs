@@ -373,3 +373,40 @@ rb = Button("Reset", Action([@Reset($name)]), "secondary")
     );
     assert!(ui.submissions.is_empty(), "reset is not a submission");
 }
+
+/// Parser-derived clean-empty evidence: malformed finished sources
+/// (statements silently dropped by the tolerant parser) must not be
+/// mistaken for intentional empty documents, while valid null /
+/// rootless / empty / conditional-null finishes are clean.
+#[test]
+fn finished_clean_empty_distinguishes_malformed_from_intentional() {
+    // (source, clean_empty, has_tree)
+    let cases: &[(&str, bool, bool)] = &[
+        ("root = @@@\n", false, false),
+        ("$x = \"unterminated", false, false),
+        ("root = null\n", true, false),
+        ("$x = 1\n", true, false),
+        ("// just a comment\n", true, false),
+        ("", true, false),
+        ("$flag = false\nroot = $flag ? null : null\n", true, false),
+        // Unsupported-but-valid component: parses cleanly (never a
+        // malformed rejection). At the root the pinned runtime yields
+        // no tree; nested, the element is retained for diagnostics.
+        ("root = MissingComp()\n", true, false),
+        ("root = Stack([MissingComp()])\n", false, true),
+        ("root = TextContent(\"hi\", \"default\")\n", false, true),
+    ];
+    for (src, clean, tree) in cases {
+        let mut c = Controller::new();
+        c.set_source(src, true);
+        assert!(c.finished(), "finished for {src:?}");
+        assert_eq!(
+            c.finished_clean_empty(),
+            *clean,
+            "clean_empty for {src:?} (incomplete={} problems={})",
+            c.parse_incomplete(),
+            c.problems().len()
+        );
+        assert_eq!(c.tree().is_some(), *tree, "tree presence for {src:?}");
+    }
+}

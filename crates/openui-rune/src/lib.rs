@@ -145,6 +145,11 @@ pub struct Controller {
     /// Last parse ended inside a string/bracket: the current chunk is
     /// transient, so the last good tree is retained (see `refresh_tree`).
     parse_incomplete: bool,
+    /// Statements the pinned parser actually produced for the current
+    /// source (`Parsed.count`). Zero on a finished source means the
+    /// parser dropped everything (malformed) or there was nothing
+    /// (empty/comments-only) — see `finished_clean_empty`.
+    statement_count: usize,
     /// The last parse contained a root statement (component or root
     /// expression). A rootless parse only means "nothing yet" while
     /// streaming; a finished rootless document is intentionally empty.
@@ -176,6 +181,7 @@ impl Controller {
             overflowed: false,
             retained: None,
             parse_incomplete: false,
+            statement_count: 0,
             has_root_statement: false,
             problems: Vec::new(),
             events: Vec::new(),
@@ -199,6 +205,7 @@ impl Controller {
         self.overflowed = false;
         self.retained = None;
         self.parse_incomplete = false;
+        self.statement_count = 0;
         self.has_root_statement = false;
         self.problems.clear();
         self.events.clear();
@@ -220,6 +227,32 @@ impl Controller {
     /// retained tree is a last-good partial, not a complete source).
     pub fn parse_incomplete(&self) -> bool {
         self.parse_incomplete
+    }
+
+    /// True when this controller finished with a *clean* intentional
+    /// empty document: no tree because the document legitimately has
+    /// none (`root = null`, rootless statements, conditional-null, or
+    /// empty/comments-only source), as opposed to a malformed finished
+    /// source whose statements the tolerant pinned parser dropped.
+    ///
+    /// Evidence is parser-derived, not problem-list-derived (the
+    /// tolerant parser recovers silently on bad syntax, so
+    /// `problems()` can be empty for `root = @@@`):
+    /// - at least one statement was actually parsed and the parse did
+    ///   not end incomplete (`statement_count > 0 && !parse_incomplete`), or
+    /// - the prepared source (fences/comments stripped by the pinned
+    ///   runtime's own `source::prepare`) is empty.
+    ///
+    /// Malformed no-tree finishes have statement count 0 with
+    /// non-empty prepared source and are rejected.
+    pub fn finished_clean_empty(&self) -> bool {
+        if !self.finished || self.retained.is_some() {
+            return false;
+        }
+        if self.statement_count > 0 && !self.parse_incomplete {
+            return true;
+        }
+        openui_lang::source::prepare(&self.source).is_empty()
     }
 
     /// Mutable host policy (image allowlists). Changing it takes
@@ -346,6 +379,7 @@ impl Controller {
 
     fn set_program(&mut self, parsed: openui_lang::Parsed, streaming: bool) {
         self.parse_incomplete = parsed.incomplete;
+        self.statement_count = parsed.count;
         self.has_root_statement = parsed.root.is_some() || parsed.root_expr.is_some();
         let fx = self.runtime.set_program(parsed, streaming);
         self.process(fx);

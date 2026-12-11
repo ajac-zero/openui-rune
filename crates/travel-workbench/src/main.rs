@@ -262,7 +262,11 @@ fn transplant_user_values(
 /// (null/rootless) document. Incomplete/malformed no-root parses are
 /// never acceptable adoption targets.
 fn adoption_acceptable(c: &openui_rune::Controller, finished: bool) -> bool {
-    c.tree().is_some() || (finished && c.finished() && !c.parse_incomplete())
+    // Clean-empty is parser-derived (`finished_clean_empty`): the
+    // tolerant parser drops malformed statements silently, so
+    // `!parse_incomplete` alone would accept `root = @@@` as an
+    // intentional empty document and wipe the prior UI.
+    c.tree().is_some() || (finished && c.finished_clean_empty())
 }
 
 /// Swap the staged controller into view if it has produced a usable
@@ -1820,6 +1824,141 @@ mod tests {
             assert!(
                 rt.state.ui.controller.tree().is_none(),
                 "intentional null cleared stale UI"
+            );
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// Acceptance gate, parameterized: malformed finished sources
+    /// (parser dropped every statement) are rejected; clean parses
+    /// with no tree (null/rootless/empty/conditional-null) accept.
+    /// `!parse_incomplete` alone is NOT clean evidence — the pinned
+    /// tolerant parser recovers silently from `root = @@@`.
+    #[test]
+    fn adoption_acceptance_distinguishes_malformed_from_clean_empty() {
+        let cases: &[(&str, bool)] = &[
+            ("root = @@@\n", false),
+            ("$x = \"unterminated", false),
+            ("root = null\n", true),
+            ("$x = 1\n", true),
+            ("// just a comment\n", true),
+            ("", true),
+            ("$flag = false\nroot = $flag ? null : null\n", true),
+            // Valid unsupported component: clean parse, never a
+            // malformed rejection (nested it retains a diagnostic tree).
+            ("root = MissingComp()\n", true),
+            ("root = Stack([MissingComp()])\n", true),
+            ("root = TextContent(\"hi\", \"default\")\n", true),
+        ];
+        for (src, accept) in cases {
+            let mut c = openui_rune::Controller::new();
+            c.set_source(src, true);
+            assert_eq!(
+                adoption_acceptable(&c, true),
+                *accept,
+                "acceptance for {src:?} (clean_empty={} incomplete={} problems={})",
+                c.finished_clean_empty(),
+                c.parse_incomplete(),
+                c.problems().len()
+            );
+            assert!(
+                adoption_acceptable(&c, true) || !c.finished_clean_empty() || c.tree().is_some(),
+                "rejected sources are never clean-empty: {src:?}"
+            );
+        }
+        // Mid-stream (not finished): clean-empty evidence never applies.
+        let mut c = openui_rune::Controller::new();
+        c.set_source("root = null\n", false);
+        assert!(
+            !c.finished_clean_empty(),
+            "unfinished null is not clean-empty yet"
+        );
+    }
+
+    /// Malformed finished documents over real transport (named final
+    /// and raw EOF) must retain the prior typed UI exactly: tree,
+    /// editor draft, canonical $binding, and focus.
+    #[test]
+    fn headless_network_malformed_final_and_raw_retain_prior_ui() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = State {
+                ui: OpenUiState::new(),
+                phase: Phase::Held,
+                sent: 0,
+                next_at: 0.0,
+                edit_at: 0.0,
+                last_event: String::new(),
+                ..Default::default()
+            };
+            push_up_to(&mut s, program::PROGRAM.len());
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.frame(0.0);
+            let name_key = draft_of(&rt, "name");
+            tap_scrolled(&mut rt, "Input@nameInput");
+            type_text(&mut rt, "Z");
+            assert_eq!(rt.state.ui.edits[&name_key].text, "AlexZ");
+            let prior_source = rt.state.ui.controller.source().to_string();
+            for route in ["/final-malformed", "/raw-malformed"] {
+                rt.update(|st: &mut State, _: &mut Tx| {
+                    st.endpoint = TextEdit::new(format!("{base}{route}"));
+                    connect(st);
+                });
+                assert!(
+                    pump_until(
+                        &mut rt,
+                        |st| st.net_done && st.net_error.is_some(),
+                        std::time::Duration::from_secs(20)
+                    ),
+                    "{route} reached terminal rejection"
+                );
+                assert_eq!(
+                    rt.state.ui.controller.tree().map(|t| t.name.as_str()),
+                    Some("Stack"),
+                    "{route}: prior tree retained"
+                );
+                assert_eq!(
+                    rt.state.ui.controller.source(),
+                    prior_source,
+                    "{route}: prior source retained"
+                );
+                assert_eq!(
+                    rt.state.ui.edits[&name_key].text, "AlexZ",
+                    "{route}: typed draft retained"
+                );
+                assert_eq!(
+                    rt.state.ui.controller.state_value("$name"),
+                    openui_lang::Value::Str("AlexZ".into()),
+                    "{route}: canonical $name retained"
+                );
+                assert!(
+                    rt.state.net_prior_retained,
+                    "{route}: status tracks prior-retained"
+                );
+                assert!(
+                    focused(&rt).contains("Input@nameInput"),
+                    "{route}: focus retained: {}",
+                    focused(&rt)
+                );
+            }
+            // Still fully usable after both rejections.
+            type_text(&mut rt, "!");
+            assert_eq!(
+                rt.state.ui.controller.state_value("$name"),
+                openui_lang::Value::Str("AlexZ!".into()),
+                "typing converges after malformed rejections"
             );
         }));
         let _ = server.kill();

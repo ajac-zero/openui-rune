@@ -19,6 +19,8 @@
 //! - `GET /raw-partial` raw unfinished statement, then EOF.
 //! - `GET /final`     named final event with the whole program, EOF.
 //! - `GET /final-null` named final event `root = null`, EOF.
+//! - `GET /final-malformed` named final `root = @@@`, EOF.
+//! - `GET /raw-malformed` raw `root = @@@`, EOF.
 //!
 //! Prints `fixture-server listening on 127.0.0.1:<port>` on startup.
 //! `--port N` pins the port (default: ephemeral).
@@ -164,6 +166,24 @@ fn handle(mut stream: TcpStream) {
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
             );
             let _ = chunk(&mut stream, b"event: final\ndata: root = null\n\n");
+            let _ = stream.flush();
+            let _ = write!(stream, "0\r\n\r\n");
+        }
+        "/final-malformed" => {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            );
+            let _ = chunk(&mut stream, b"event: final\ndata: root = @@@\n\n");
+            let _ = stream.flush();
+            let _ = write!(stream, "0\r\n\r\n");
+        }
+        "/raw-malformed" => {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            );
+            let _ = chunk(&mut stream, b"root = @@@\n");
             let _ = stream.flush();
             let _ = write!(stream, "0\r\n\r\n");
         }
