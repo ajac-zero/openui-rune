@@ -7,6 +7,7 @@
 //! [`rune::TextEdit`] drafts keyed by stable field keys, so a streaming
 //! commit never clobbers typing or focus (see [`OpenUiState::sync_edits`]).
 
+pub mod assets;
 pub mod icons;
 pub mod registry;
 pub mod render;
@@ -55,17 +56,57 @@ pub enum HostEvent {
 pub struct Policy {
     /// URL hosts `@OpenUrl` may target (exact host match, https only).
     pub allowed_url_hosts: Vec<String>,
+    /// URL hosts model-referenced images may be fetched from (exact
+    /// host match, https only). Empty by default: no image host is
+    /// fetched unless the host opts in.
+    pub image_hosts: Vec<String>,
+    /// Allow http images from loopback hosts only (local fixtures and
+    /// dev servers). Off by default; enabling it never allows
+    /// non-loopback http, file URLs, or credential-bearing URLs.
+    pub allow_loopback_images: bool,
 }
 
 impl Default for Policy {
     fn default() -> Self {
         Policy {
             allowed_url_hosts: vec!["www.burnthechat.com".into(), "burnthechat.com".into()],
+            image_hosts: Vec::new(),
+            allow_loopback_images: false,
         }
     }
 }
 
 impl Policy {
+    /// Why this image URL may not be fetched, or `None` when the host
+    /// policy allows it. Secret-free; safe to show in the UI.
+    pub fn image_url_error(&self, url: &str) -> Option<String> {
+        let u = url::Url::parse(url).ok()?;
+        let reject = |why: &str| Some(format!("image URL refused ({why})"));
+        if !u.username().is_empty() || u.password().is_some() {
+            return reject("credentials in URL");
+        }
+        let Some(host) = u.host_str().map(str::to_string) else {
+            return reject("missing host");
+        };
+        match u.scheme() {
+            "https" => {
+                if self.image_hosts.iter().any(|h| h == &host) {
+                    None
+                } else {
+                    reject("https host not allowlisted by host policy")
+                }
+            }
+            "http" => {
+                if self.allow_loopback_images && is_loopback_host(&host) {
+                    None
+                } else {
+                    reject("http allowed only for loopback when host enables it")
+                }
+            }
+            other => reject(&format!("unsupported scheme {other}")),
+        }
+    }
+
     pub fn url_allowed(&self, url: &str) -> bool {
         let Ok(u) = url::Url::parse(url) else {
             return false;
@@ -74,6 +115,13 @@ impl Policy {
             && u.host_str()
                 .is_some_and(|h| self.allowed_url_hosts.iter().any(|a| a == h))
     }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Owns the streaming parse + runtime for one page. Feed it chunks; read
@@ -100,6 +148,7 @@ pub struct Controller {
     problems: Vec<Problem>,
     events: Vec<HostEvent>,
     pending_fetches: Vec<Effect>,
+    assets: assets::AssetStore,
     /// Fields the user has typed into since seeding (draft wins over runtime).
     pub(crate) edited_fields: HashSet<String>,
     /// Last draft text seeded from the runtime, per field key.
@@ -131,6 +180,7 @@ impl Controller {
             problems: Vec::new(),
             events: Vec::new(),
             pending_fetches: Vec::new(),
+            assets: assets::AssetStore::default(),
             edited_fields: HashSet::new(),
             seeded_fields: HashMap::new(),
         }
@@ -155,12 +205,35 @@ impl Controller {
         self.problems.clear();
         self.events.clear();
         self.pending_fetches.clear();
+        self.assets.clear();
     }
 
     pub fn with_policy(policy: Policy) -> Controller {
         let mut c = Self::new();
         c.policy = policy;
         c
+    }
+
+    /// Mutable host policy (image allowlists). Changing it takes
+    /// effect on the next tree refresh / pump.
+    pub fn policy_mut(&mut self) -> &mut Policy {
+        &mut self.policy
+    }
+
+    /// Snapshot of one image URL for the renderer: blocked by policy,
+    /// still loading, ready pixels, or a secret-free failure.
+    pub fn asset_view(&self, url: &str) -> assets::AssetView {
+        self.assets.view(&self.policy, url)
+    }
+
+    /// Drain finished image fetches into the cache and enqueue any
+    /// newly visible allowed URLs. Call once per frame from the host
+    /// poll; non-blocking.
+    pub fn pump_assets(&mut self) {
+        self.assets.pump();
+        let needed = self.assets.needed().to_vec();
+        let policy = self.policy.clone();
+        self.assets.observe(&policy, &needed);
     }
 
     pub fn library(&self) -> &Library {
@@ -253,6 +326,12 @@ impl Controller {
             None => {}
         }
         self.problems = self.runtime.problems();
+        let needed = self
+            .retained
+            .as_ref()
+            .map(assets::collect_image_srcs)
+            .unwrap_or_default();
+        self.assets.observe(&self.policy, &needed);
     }
 
     fn set_program(&mut self, parsed: openui_lang::Parsed, streaming: bool) {
@@ -454,6 +533,10 @@ pub struct OpenUiState {
     pub open_selects: HashSet<String>,
     /// Active page index per Carousel scoped key.
     pub carousel: HashMap<String, usize>,
+    /// Retained calendar state per DatePicker field instance (draft
+    /// key): visible month, roving focus, range anchor. Seeded and
+    /// reconciled in `sync_edits` alongside text drafts.
+    pub date_pickers: HashMap<String, rune_kit::DatePickerState>,
 }
 
 impl OpenUiState {
@@ -498,8 +581,153 @@ impl OpenUiState {
         });
     }
 
+    /// Reconcile one DatePicker's calendar state with its runtime
+    /// value. Dirty fields keep the user's calendar (model edits do
+    /// not clobber); pristine fields follow runtime/bind changes.
+    fn sync_date_picker(&mut self, inst: &FieldInstance, mode: &SyncMode) {
+        let key = inst.draft_key.clone();
+        let dirty = self.controller.edited_fields.contains(&key);
+        if dirty && matches!(mode, SyncMode::Model) {
+            let value = self.controller.field_value_for(inst);
+            self.date_pickers.entry(key).or_insert_with(|| {
+                date_picker_state_for_value(&value, inst.range_mode)
+            });
+            return;
+        }
+        let value = self.controller.field_value_for(inst);
+        let want = date_picker_state_for_value(&value, inst.range_mode);
+        match self.date_pickers.get_mut(&key) {
+            None => {
+                self.date_pickers.insert(key, want);
+            }
+            Some(cur) => {
+                let differs = if inst.range_mode {
+                    cur.selected_range() != want.selected_range()
+                } else {
+                    cur.selected() != want.selected()
+                };
+                if differs {
+                    if inst.range_mode {
+                        cur.set_selected_range(want.selected_range());
+                    } else {
+                        cur.set_selected(want.selected());
+                    }
+                    // Keep the visible month aligned with the value.
+                    if let Some(d) = want
+                        .selected()
+                        .or_else(|| want.selected_range().map(|r| r.start))
+                    {
+                        cur.set_view_month(d.year(), d.month());
+                    }
+                }
+                if matches!(mode, SyncMode::AfterAction) {
+                    self.controller.edited_fields.remove(&key);
+                }
+            }
+        }
+    }
+
+    /// Seed/sync one EditableTable. The declared `data` rows are the
+    /// model-side source: when they change (signature differs from
+    /// the last seeded one), the runtime field is re-seeded with the
+    /// declared rows overlaid by any dirty cell drafts, so pristine
+    /// cells follow model edits while edited cells keep their text
+    /// (and the submission payload carries the merged rows).
+    fn sync_editable_table(&mut self, inst: &FieldInstance, mode: &SyncMode) {
+        let declared = inst.table_rows.clone();
+        if declared.is_empty() {
+            return;
+        }
+        let sig = rows_to_value(&declared).to_json().to_string();
+        let sig_changed = self.controller.seeded_fields.get(&inst.draft_key) != Some(&sig);
+        if sig_changed {
+            let mut merged = declared.clone();
+            for (rid, vals) in merged.iter_mut() {
+                for (ci, cell) in vals.iter_mut().enumerate() {
+                    let cellkey = format!("{}/{rid}/{ci}", inst.scoped_key);
+                    if self.controller.edited_fields.contains(&cellkey)
+                        && let Some(edit) = self.edits.get(&cellkey)
+                    {
+                        *cell = if matches!(cell, Value::Num(_))
+                            && let Ok(n) = edit.text.parse::<f64>()
+                        {
+                            Value::Num(n)
+                        } else {
+                            Value::Str(edit.text.clone())
+                        };
+                    }
+                }
+            }
+            let merged_value = rows_to_value(&merged);
+            let current = self.controller.field_value(inst.form.as_deref(), &inst.name);
+            if current != merged_value {
+                self.controller.set_field(
+                    inst.form.as_deref(),
+                    "EditableTable",
+                    &inst.name,
+                    merged_value,
+                );
+            }
+            self.controller
+                .seeded_fields
+                .insert(inst.draft_key.clone(), sig);
+        }
+        let runtime_rows = rows_from_value(&self.controller.field_value_for(inst));
+        let effective = if runtime_rows.is_empty() {
+            declared.clone()
+        } else {
+            runtime_rows
+        };
+        for (rid, vals) in &effective {
+            for (ci, v) in vals.iter().enumerate() {
+                let cellkey = format!("{}/{rid}/{ci}", inst.scoped_key);
+                let cell_dirty = self.controller.edited_fields.contains(&cellkey);
+                if cell_dirty && matches!(mode, SyncMode::Model) {
+                    continue;
+                }
+                // Pristine cells display the declared (model) text;
+                // after a model edit that is the new text, while the
+                // merged runtime above already carries it.
+                let declared_text = declared
+                    .iter()
+                    .find(|(drid, _)| drid == rid)
+                    .and_then(|(_, dvals)| dvals.get(ci))
+                    .map(value_display);
+                let text = if cell_dirty {
+                    value_display(v)
+                } else {
+                    declared_text.unwrap_or_else(|| value_display(v))
+                };
+                match self.edits.get_mut(&cellkey) {
+                    None => {
+                        self.edits.insert(cellkey.clone(), TextEdit::new(text.clone()));
+                        self.controller.seeded_fields.insert(cellkey, text);
+                    }
+                    Some(edit) => {
+                        if self.controller.seeded_fields.get(&cellkey) != Some(&text) {
+                            edit.replace_text(text.clone());
+                            self.controller.seeded_fields.insert(cellkey.clone(), text);
+                            if matches!(mode, SyncMode::AfterAction) {
+                                self.controller.edited_fields.remove(&cellkey);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn sync_edits_mode(&mut self, mode: SyncMode) {
-        for inst in self.controller.field_instances() {
+        let instances = self.controller.field_instances();
+        for inst in &instances {
+            if inst.component == "DatePicker" {
+                self.sync_date_picker(inst, &mode);
+            }
+            if inst.component == "EditableTable" {
+                self.sync_editable_table(inst, &mode);
+            }
+        }
+        for inst in &instances {
             let key = inst.draft_key.clone();
             let runtime_text = self.controller.field_text_for(&inst);
             if self.controller.edited_fields.contains(&key) {
@@ -603,6 +831,53 @@ impl OpenUiState {
         self.field_errors.remove(key);
         self.sync_edits_after_user_write(bind, form, name);
     }
+
+    /// Record one EditableTable cell edit: mark the cell (and table)
+    /// user-edited, write the whole rows value back into the runtime
+    /// field store (so validation/submission payloads carry edits),
+    /// and converge sibling instances of the same table field.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_table_cell_edited(
+        &mut self,
+        form: Option<&str>,
+        table_name: &str,
+        table_key: &str,
+        cellkey: &str,
+        rid: &str,
+        ci: usize,
+        text: &str,
+        numeric: bool,
+    ) {
+        self.controller.edited_fields.insert(cellkey.to_string());
+        self.controller.edited_fields.insert(table_key.to_string());
+        self.controller
+            .seeded_fields
+            .insert(cellkey.to_string(), text.to_string());
+        let Some(inst) = self
+            .controller
+            .field_instances()
+            .into_iter()
+            .find(|i| i.draft_key == table_key)
+        else {
+            return;
+        };
+        let mut rows = self.controller.editable_table_rows(&inst);
+        let value = if numeric && let Ok(n) = text.parse::<f64>() {
+            Value::Num(n)
+        } else {
+            Value::Str(text.to_string())
+        };
+        for (row_id, vals) in rows.iter_mut() {
+            if row_id == rid
+                && let Some(cell) = vals.get_mut(ci)
+            {
+                *cell = value.clone();
+            }
+        }
+        self.controller
+            .set_field(form, "EditableTable", table_name, rows_to_value(&rows));
+        self.sync_edits_after_user_write(inst.bind.as_deref(), form, table_name);
+    }
 }
 
 enum SyncMode {
@@ -662,6 +937,11 @@ pub struct FieldInstance {
     pub rules: Value,
     /// Declared `defaultValue` prop, when present.
     pub default: Option<Value>,
+    /// DatePicker only: `mode` prop selects range selection.
+    pub range_mode: bool,
+    /// EditableTable only: declared rows as (row id, cell values),
+    /// parsed from the `data` prop at walk time.
+    pub table_rows: Vec<(String, Vec<Value>)>,
 }
 
 impl Controller {
@@ -761,7 +1041,6 @@ fn walk_fields(el: &Element, scoped: &str, form: Option<&str>, out: &mut Vec<Fie
         form.map(str::to_string)
     };
     if registry::is_field(&el.name)
-        && el.name != "EditableTable"
         && let Some(Value::Str(name)) = el.props.get("name")
     {
         out.push(FieldInstance {
@@ -776,6 +1055,11 @@ fn walk_fields(el: &Element, scoped: &str, form: Option<&str>, out: &mut Vec<Fie
             },
             rules: el.props.get("rules").cloned().unwrap_or(Value::Null),
             default: el.props.get("defaultValue").cloned(),
+            range_mode: matches!(el.props.get("mode"), Some(v) if value_display(v).contains("range")),
+            table_rows: match el.props.get("data") {
+                Some(v) => parse_rows_value(v),
+                None => Vec::new(),
+            },
         });
     }
     for v in el.props.values() {
@@ -878,6 +1162,120 @@ impl Controller {
         self.retained
             .as_ref()
             .and_then(|r| find(r, None, form, name, self))
+    }
+}
+
+/// Parse EditableTable `data` (or a runtime field value) into
+/// (row id, cell values). Rows are maps `{id?, values}` or scalars.
+pub fn parse_rows_value(v: &Value) -> Vec<(String, Vec<Value>)> {
+    let Value::List(items) = v else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, row)| match row {
+            Value::Map(m) => {
+                let rid = m.get("id").map(value_display).unwrap_or_else(|| i.to_string());
+                let vals = match m.get("values") {
+                    Some(Value::List(l)) => l.clone(),
+                    _ => Vec::new(),
+                };
+                (rid, vals)
+            }
+            other => (i.to_string(), vec![other.clone()]),
+        })
+        .collect()
+}
+
+fn rows_from_value(v: &Value) -> Vec<(String, Vec<Value>)> {
+    parse_rows_value(v)
+}
+
+fn rows_to_value(rows: &[(String, Vec<Value>)]) -> Value {
+    Value::List(
+        rows.iter()
+            .map(|(rid, vals)| {
+                let mut m = openui_lang::Map::new();
+                m.insert("id".into(), Value::Str(rid.clone()));
+                m.insert("values".into(), Value::List(vals.clone()));
+                Value::Map(m)
+            })
+            .collect(),
+    )
+}
+
+/// Build calendar state from a runtime value. Accepted shapes:
+/// single: `"YYYY-MM-DD"` string; range: `"start..end"` string,
+/// `{start, end}` map, or `[start, end]` list. (Documented mapping:
+/// the pinned schema types `value` as a string and gives no range
+/// enum, so range reads are liberal and writes use the map form.)
+fn date_picker_state_for_value(v: &Value, range_mode: bool) -> rune_kit::DatePickerState {
+    use rune_kit::{DateRange, DateValue};
+    let parse = |x: &Value| match x {
+        Value::Str(s) => DateValue::parse(s),
+        _ => None,
+    };
+    if range_mode {
+        let range = match v {
+            Value::Map(m) => match (m.get("start"), m.get("end")) {
+                (Some(a), Some(b)) => match (parse(a), parse(b)) {
+                    (Some(start), Some(end)) => Some(DateRange { start, end }),
+                    _ => None,
+                },
+                _ => None,
+            },
+            Value::List(l) if l.len() == 2 => match (parse(&l[0]), parse(&l[1])) {
+                (Some(start), Some(end)) => Some(DateRange { start, end }),
+                _ => None,
+            },
+            Value::Str(s) => s.split_once("..").and_then(|(a, b)| {
+                match (DateValue::parse(a), DateValue::parse(b)) {
+                    (Some(start), Some(end)) => Some(DateRange { start, end }),
+                    _ => None,
+                }
+            }),
+            _ => None,
+        };
+        return rune_kit::DatePickerState::new_range(range.map(DateRange::normalized));
+    }
+    let selected = match v {
+        Value::Str(s) => DateValue::parse(s),
+        _ => None,
+    };
+    rune_kit::DatePickerState::new(selected)
+}
+
+impl Controller {
+    /// Runtime value of a field instance (binding first, then the
+    /// (form, name) slot, then declared default).
+    pub fn field_value_for(&self, inst: &FieldInstance) -> Value {
+        let v = match &inst.bind {
+            Some(b) => {
+                let v = self.state_value(b);
+                if matches!(v, Value::Null) {
+                    self.field_value(inst.form.as_deref(), &inst.name)
+                } else {
+                    v
+                }
+            }
+            None => self.field_value(inst.form.as_deref(), &inst.name),
+        };
+        match (v, &inst.default) {
+            (Value::Null, Some(d)) => d.clone(),
+            (v, _) => v,
+        }
+    }
+
+    /// Effective EditableTable rows: runtime value when present,
+    /// else the declared `data` rows from the element.
+    pub fn editable_table_rows(&self, inst: &FieldInstance) -> Vec<(String, Vec<Value>)> {
+        let runtime = parse_rows_value(&self.field_value_for(inst));
+        if runtime.is_empty() {
+            inst.table_rows.clone()
+        } else {
+            runtime
+        }
     }
 }
 

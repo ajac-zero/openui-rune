@@ -259,6 +259,8 @@ fn pump_network(state: &mut State) -> bool {
 }
 
 fn poll(state: &mut State, t: f64, _tx: &mut Tx) -> bool {
+    // Drain finished image fetches every frame (non-blocking).
+    state.ui.controller.pump_assets();
     if state.mode == Mode::Network {
         return pump_network(state);
     }
@@ -588,6 +590,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
 
 fn init() -> State {
     let mut st = State::default();
+    // Host opt-in for the local fixture demo: loopback http images
+    // only. Remote https images stay blocked until a host allowlists
+    // their hosts in Policy::image_hosts.
+    st.ui.controller.policy_mut().allow_loopback_images = true;
     st.phase = Phase::Streaming;
     st.next_at = 0.4;
     // Host selects the initial endpoint via CLI (--url) or environment

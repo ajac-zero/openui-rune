@@ -239,8 +239,9 @@ fn unknown_component_is_diagnostic_not_supported() {
         82,
         "native={native} partial={partial} diagnostic={diag} via-parent={via}"
     );
-    // Image components render no pixels yet: diagnostic only, never
-    // partial support.
+    // Image components load real raster pixels under host policy but
+    // SVG sources are not decoded: Partial, never Native, and never a
+    // silent placeholder counted as support.
     for n in [
         "Image",
         "ImageBlock",
@@ -250,7 +251,7 @@ fn unknown_component_is_diagnostic_not_supported() {
     ] {
         assert_eq!(
             openui_rune::registry::support(n),
-            Support::Diagnostic,
+            Support::Partial,
             "{n}"
         );
     }

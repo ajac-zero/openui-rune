@@ -11,9 +11,8 @@
 //!   implemented-handler classification, not a claim of strict visual
 //!   parity with the upstream React components.
 //! - [`Support::Partial`] — rendered natively, with named missing aspects.
-//! - [`Support::Diagnostic`] — not rendered as the real component (for
-//!   example image components: no pixels are ever loaded). An explicit
-//!   diagnostic panel is shown; never counted as support.
+//! - [`Support::Diagnostic`] — not rendered as the real component. An
+//!   explicit diagnostic panel is shown; never counted as support.
 //! - [`Support::ViaParent`] — data-only child consumed by its parent
 //!   (`Series`, `SelectItem`, card items, …). Assessed through the
 //!   parent; standalone use renders a diagnostic note.
@@ -90,21 +89,21 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "Image",
-        support: Diagnostic,
-        props: &[],
-        notes: "no image decoding or fetching; labelled diagnostic panel only",
+        support: Partial,
+        props: &["alt", "src"],
+        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded)",
     },
     ComponentInfo {
         name: "ImageBlock",
-        support: Diagnostic,
-        props: &[],
-        notes: "no image decoding or fetching; labelled diagnostic panel only",
+        support: Partial,
+        props: &["src", "alt"],
+        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded)",
     },
     ComponentInfo {
         name: "ImageGallery",
-        support: Diagnostic,
-        props: &[],
-        notes: "no image decoding or fetching; labelled diagnostic panel only",
+        support: Partial,
+        props: &["images"],
+        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); thumbnails in a wrapping row",
     },
     ComponentInfo {
         name: "CodeBlock",
@@ -432,13 +431,13 @@ pub const INFO: &[ComponentInfo] = &[
         name: "ListBlock",
         support: Partial,
         props: &["items", "variant"],
-        notes: "default variant numbers items; variant=image renders no pixels (no image support); size ignored",
+        notes: "default variant numbers items; variant=image shows each item's thumbnail (ListItem image) without numbers; size ignored",
     },
     ComponentInfo {
         name: "ListItem",
         support: Partial,
-        props: &["title", "subtitle", "actionLabel", "action"],
-        notes: "image prop not rendered (no image support)",
+        props: &["title", "subtitle", "image", "actionLabel", "action"],
+        notes: "image thumbnail loaded under the same host policy as Image; blocked/failed thumbs show an honest panel",
     },
     ComponentInfo {
         name: "Text",
@@ -472,15 +471,15 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "ImageText",
-        support: Diagnostic,
-        props: &[],
-        notes: "image part has no pixels (diagnostic panel); title/subtitle shown as text",
+        support: Partial,
+        props: &["src", "alt", "title", "subtitle", "bold", "layout", "imageSize"],
+        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); layout row/column and imageSize applied",
     },
     ComponentInfo {
         name: "ImageTextLarge",
-        support: Diagnostic,
-        props: &[],
-        notes: "image part has no pixels (diagnostic panel); title/subtitle shown as text",
+        support: Partial,
+        props: &["src", "alt", "title", "subtitle", "bold"],
+        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); large contained image above title/subtitle",
     },
     ComponentInfo {
         name: "SnippetCardBlock",
@@ -516,7 +515,7 @@ pub const INFO: &[ComponentInfo] = &[
         name: "ContextCardItem",
         support: ViaParent,
         props: &[],
-        notes: "title/body consumed by ContextCardBlock; bgColor applied, bgImage not rendered",
+        notes: "title/body consumed by ContextCardBlock; bgColor applied; bgImageSrc loaded under host image policy",
     },
     ComponentInfo {
         name: "CompositeCardBlock",
@@ -540,7 +539,7 @@ pub const INFO: &[ComponentInfo] = &[
         name: "VisualCardItem",
         support: ViaParent,
         props: &[],
-        notes: "body/tag consumed by VisualCardBlock; bgImage not rendered",
+        notes: "body/tag consumed by VisualCardBlock; bgImageSrc loaded under host image policy",
     },
     ComponentInfo {
         name: "Modal",
@@ -683,21 +682,13 @@ mod tests {
     }
 
     #[test]
-    fn diagnostic_set_is_only_images() {
+    fn diagnostic_set_is_empty() {
         let diag: HashSet<&str> = INFO
             .iter()
             .filter(|i| i.support == Support::Diagnostic)
             .map(|i| i.name)
             .collect();
-        let expected: HashSet<&str> = [
-            "Image",
-            "ImageBlock",
-            "ImageGallery",
-            "ImageText",
-            "ImageTextLarge",
-        ]
-        .into_iter()
-        .collect();
+        let expected: HashSet<&str> = HashSet::new();
         assert_eq!(diag, expected);
     }
 

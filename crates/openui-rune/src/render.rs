@@ -821,7 +821,7 @@ fn render_named<S: HostState + 'static>(
             }
             r
         }
-        "Image" | "ImageBlock" | "ImageText" | "ImageTextLarge" => render_image_like(pal, el, key),
+        "Image" | "ImageBlock" | "ImageText" | "ImageTextLarge" => render_image_like(pal, ui, el, key),
         "EntityList" => render_entity_list(el, pal, ui, key, vp),
         "ListBlock" => render_list_block::<S>(el, pal, ui, key, vp),
         "ListItem" => render_list_item::<S>(el, pal, ui, key, vp),
@@ -857,38 +857,125 @@ fn token_mono() -> rune::TextStyle {
     type_::BODY.mono()
 }
 
-fn render_image_like(pal: &Palette, el: &Element, key: &str) -> El {
-    // Diagnostic, never partial support: no pixels are decoded or
-    // fetched. The panel names the component and keeps alt/title text.
+/// One image placement: real pixels when the host policy allowed the
+/// fetch and decode finished, otherwise an honest loading / blocked /
+/// failed panel that keeps the alt text. `fit` letterboxes (`Fit`)
+/// for contained images; fixed thumbs use `Fill` cropping.
+fn image_place(
+    pal: &Palette,
+    ui: &crate::OpenUiState,
+    src: &str,
+    alt: &str,
+    key: &str,
+    fill: bool,
+) -> El {
+    use crate::assets::AssetView;
+    match ui.controller.asset_view(src) {
+        AssetView::Ready(img) => {
+            let mut e = rune_el()
+                .key(key.to_string())
+                .role("img")
+                .label(if alt.is_empty() { src.to_string() } else { alt.to_string() })
+                .radius(8.0);
+            e = if fill {
+                e.pixels_fit(img.pixels(), rune::SurfaceFit::Fill)
+            } else {
+                e.pixels(img.pixels())
+            };
+            e
+        }
+        AssetView::Loading => note_panel(
+            pal,
+            &format!("Loading image{}", if alt.is_empty() { String::new() } else { format!(": {alt}") }),
+            key,
+        ),
+        AssetView::Blocked(msg) => note_panel(
+            pal,
+            &format!("Image blocked by host policy ({msg}){}", if alt.is_empty() { String::new() } else { format!(": {alt}") }),
+            key,
+        ),
+        AssetView::Failed(msg) => note_panel(
+            pal,
+            &format!("Image failed to load ({msg}){}", if alt.is_empty() { String::new() } else { format!(": {alt}") }),
+            key,
+        ),
+    }
+}
+
+fn render_image_like(
+    pal: &Palette,
+    ui: &crate::OpenUiState,
+    el: &Element,
+    key: &str,
+) -> El {
     let src = s(el, "src");
     let alt = s(el, "alt");
-    let label = if !alt.is_empty() { alt } else { src.clone() };
-    let mut c = col()
-        .key(key.to_string())
-        .role("alert")
-        .label(format!("Unsupported in this renderer: {}", el.name))
-        .w_full()
-        .padding(10.0)
-        .gap(4.0)
-        .radius(10.0)
-        .fill(pal.accent(3).alpha(0.18));
-    c = c.child(txt(
-        pal,
-        format!(
-            "Unsupported in this renderer: {} (image not loaded): {}",
-            el.name,
-            if label.is_empty() { src } else { label }
-        ),
-        type_::LABEL,
-        pal.t.text_secondary,
-    ));
-    if !s(el, "title").is_empty() {
-        c = c.child(txt(pal, s(el, "title"), type_::LABEL, pal.t.text));
+    let texts = |mut c: El| -> El {
+        if !s(el, "title").is_empty() {
+            c = c.child(txt(
+                pal,
+                s(el, "title"),
+                if truthy(el, "bold") {
+                    type_::TITLE
+                } else {
+                    type_::BODY
+                },
+                pal.t.text,
+            ));
+        }
+        if !s(el, "subtitle").is_empty() {
+            c = c.child(muted(pal, s(el, "subtitle")));
+        }
+        c
+    };
+    match el.name.as_str() {
+        "ImageText" => {
+            let size = num(el, "imageSize");
+            let box_px = if size > 0.0 { size as f32 } else { 96.0 };
+            let img = image_place(pal, ui, &src, &alt, &format!("{key}/img"), true)
+                .size(box_px, box_px);
+            let vertical = s(el, "layout").contains("col");
+            if vertical {
+                texts(
+                    col()
+                        .key(key.to_string())
+                        .w_full()
+                        .gap(8.0)
+                        .child(img),
+                )
+            } else {
+                texts(
+                    row()
+                        .key(key.to_string())
+                        .w_full()
+                        .gap(10.0)
+                        .center_y()
+                        .child(img),
+                )
+            }
+        }
+        "ImageTextLarge" => {
+            let img = image_place(pal, ui, &src, &alt, &format!("{key}/img"), true)
+                .w_full()
+                .h(200.0);
+            texts(
+                col()
+                    .key(key.to_string())
+                    .w_full()
+                    .gap(8.0)
+                    .child(img),
+            )
+        }
+        // Image / ImageBlock: contained, intrinsic aspect from pixels.
+        _ => {
+            let img = image_place(pal, ui, &src, &alt, key, false).w_full();
+            if src.is_empty() && alt.is_empty() {
+                note_panel(pal, &format!("{} without src", el.name), key)
+            } else {
+                img
+            }
+        }
     }
-    if !s(el, "subtitle").is_empty() {
-        c = c.child(muted(pal, s(el, "subtitle")));
-    }
-    c
 }
 
 fn render_entity_list(
@@ -935,18 +1022,43 @@ fn render_entity_list(
 fn render_list_item<S: HostState + 'static>(
     el: &Element,
     pal: &Palette,
-    _ui: &crate::OpenUiState,
+    ui: &crate::OpenUiState,
     key: &str,
     _vp: &mut Viewport,
 ) -> El {
-    let mut c = col().key(key.to_string()).w_full().gap(1.0).child(txt(
+    let (img_src, img_alt) = match el.props.get("image") {
+        Some(Value::Map(m)) => (
+            m.get("src").map(value_display).unwrap_or_default(),
+            m.get("alt").map(value_display).unwrap_or_default(),
+        ),
+        Some(Value::Element(e)) => (s(e, "src"), s(e, "alt")),
+        Some(Value::Str(x)) => (x.clone(), String::new()),
+        _ => (String::new(), String::new()),
+    };
+    let mut text_col = col().key(format!("{key}/text")).gap(1.0).grow(1.0).shrink().min_w(0.0).child(txt(
         pal,
         s(el, "title"),
         type_::LABEL,
         pal.t.text,
     ));
     if !s(el, "subtitle").is_empty() {
-        c = c.child(muted(pal, s(el, "subtitle")));
+        text_col = text_col.child(muted(pal, s(el, "subtitle")));
+    }
+    let mut c = col().key(key.to_string()).w_full().gap(4.0);
+    if img_src.is_empty() {
+        c = c.child(text_col);
+    } else {
+        let thumb = image_place(pal, ui, &img_src, &img_alt, &format!("{key}/img"), true)
+            .size(56.0, 56.0);
+        c = c.child(
+            row()
+                .key(format!("{key}/row"))
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(thumb)
+                .child(text_col),
+        );
     }
     if !s(el, "actionLabel").is_empty() {
         let lbl = s(el, "actionLabel");
@@ -1046,7 +1158,8 @@ fn render_rest<S: HostState + 'static>(
             }
             c
         }
-        "Input" | "TextArea" | "DatePicker" => render_text_field::<S>(el, pal, ui, key, vp),
+        "Input" | "TextArea" => render_text_field::<S>(el, pal, ui, key, vp),
+        "DatePicker" => render_date_picker::<S>(pal, ui, el, key, vp),
         "Select" => render_select::<S>(el, pal, ui, key, vp),
         "Slider" => render_slider::<S>(el, pal, ui, key, vp),
         "CheckBoxGroup" => render_check_group::<S>(el, pal, ui, key, vp),
@@ -1196,32 +1309,27 @@ fn render_rest<S: HostState + 'static>(
         "Carousel" => render_carousel::<S>(el, pal, ui, key, vp),
         "Modal" => render_modal::<S>(el, pal, ui, key, vp),
         "Table" => render_table::<S>(el, pal, ui, key, vp),
-        "EditableTable" => render_editable_table::<S>(el, pal, ui, key, vp),
+        "EditableTable" => render_editable_table::<S>(pal, ui, el, key, vp),
         "ImageGallery" => {
-            let mut c = col().key(key.to_string()).w_full().gap(6.0);
+            let mut c = row()
+                .key(key.to_string())
+                .w_full()
+                .gap(8.0)
+                .flex_wrap();
             if let Some(Value::List(imgs)) = el.props.get("images") {
                 for (i, im) in imgs.iter().enumerate() {
-                    let label = match im {
-                        Value::Map(m) => m.get("alt").map(value_display).unwrap_or_default(),
-                        Value::Element(e) => s(e, "alt"),
-                        other => value_display(other),
+                    let (src, alt) = match im {
+                        Value::Map(m) => (
+                            m.get("src").map(value_display).unwrap_or_default(),
+                            m.get("alt").map(value_display).unwrap_or_default(),
+                        ),
+                        Value::Element(e) => (s(e, "src"), s(e, "alt")),
+                        Value::Str(x) => (x.clone(), String::new()),
+                        other => (value_display(other), String::new()),
                     };
                     c = c.child(
-                        rune_el()
-                            .key(format!("{key}/img#{i}"))
-                            .role("img")
-                            .label(label.clone())
-                            .w_full()
-                            .h(48.0)
-                            .padding(8.0)
-                            .radius(8.0)
-                            .fill(pal.t.control_off)
-                            .child(txt(
-                                pal,
-                                format!("Unsupported in this renderer: Image (image not loaded): {label}"),
-                                type_::LABEL,
-                                pal.t.text_secondary,
-                            )),
+                        image_place(pal, ui, &src, &alt, &format!("{key}/img#{i}"), true)
+                            .size(140.0, 100.0),
                     );
                 }
             }
@@ -1351,6 +1459,132 @@ fn render_text_field<S: HostState + 'static>(
 
 fn current_value(ui: &crate::OpenUiState, form: Option<&str>, el: &Element) -> Value {
     ui.controller.field_value(form, &s(el, "name"))
+}
+
+/// Real calendar field: the Rune kit month grid (keyboard roving
+/// focus, month/year navigation, range two-pick) bound to retained
+/// per-instance [`rune_kit::DatePickerState`]. Single mode writes an
+/// ISO `YYYY-MM-DD` string; range mode writes `{start, end}` (and
+/// reads all three documented forms). See `date_picker_state_for_value`.
+fn render_date_picker<S: HostState + 'static>(
+    pal: &Palette,
+    ui: &crate::OpenUiState,
+    el: &Element,
+    key: &str,
+    vp: &mut Viewport,
+) -> El {
+    let fkey = draft_key_of(vp, key, vp.form.as_deref(), el);
+    let name = s(el, "name");
+    let form = vp.form.clone();
+    let range_mode = inst_for(vp, key).is_some_and(|i| i.range_mode)
+        || s(el, "mode").contains("range");
+    let local_state;
+    let state_ref: &rune_kit::DatePickerState = match ui.date_pickers.get(&fkey) {
+        Some(st) => st,
+        None => {
+            // Not yet seeded by a sync (first frame): build view state
+            // from the runtime value; on_edit seeds the retained copy.
+            let v = match inst_for(vp, key) {
+                Some(inst) => ui.controller.field_value_for(inst),
+                None => current_value(ui, form.as_deref(), el),
+            };
+            local_state = crate::date_picker_state_for_value(&v, range_mode);
+            &local_state
+        }
+    };
+    let selected_text = if range_mode {
+        state_ref
+            .selected_range()
+            .map(|r| format!("{} .. {}", r.start, r.end))
+            .unwrap_or_default()
+    } else {
+        state_ref.selected().map(|d| d.to_string()).unwrap_or_default()
+    };
+    let fk = fkey.clone();
+    let nm = name.clone();
+    let form_c = form.clone();
+    let bind = bind_of(vp, key, el);
+    let bind_c = bind.clone();
+    let mut picker = rune_kit::DatePicker::new(state_ref)
+        .key(key.to_string())
+        .on_edit(move |st: &mut S| {
+            st.openui()
+                .date_pickers
+                .entry(fk.clone())
+                .or_insert_with(|| rune_kit::DatePickerState::new(None))
+        });
+    if range_mode {
+        let nm2 = nm.clone();
+        let fk2 = fkey.clone();
+        picker = picker.on_select_range(move |st: &mut S, r: rune_kit::DateRange| {
+            let mut m = openui_lang::Map::new();
+            m.insert("start".into(), Value::Str(r.start.to_string()));
+            m.insert("end".into(), Value::Str(r.end.to_string()));
+            st.openui().on_field_chosen(
+                form_c.as_deref(),
+                "DatePicker",
+                &nm2,
+                &fk2,
+                Value::Map(m),
+                bind_c.as_deref(),
+            );
+        });
+    } else {
+        let nm2 = nm.clone();
+        let fk2 = fkey.clone();
+        picker = picker.on_select(move |st: &mut S, d: rune_kit::DateValue| {
+            st.openui().on_field_chosen(
+                form_c.as_deref(),
+                "DatePicker",
+                &nm2,
+                &fk2,
+                Value::Str(d.to_string()),
+                bind_c.as_deref(),
+            );
+        });
+    }
+    let calendar = picker.build(&pal.kit);
+    let mut body = col()
+        .key(format!("{key}/body"))
+        .w_full()
+        .gap(6.0)
+        .child(calendar);
+    if !selected_text.is_empty() {
+        let fk3 = fkey.clone();
+        let nm3 = name.clone();
+        let form3 = form.clone();
+        let bind3 = bind.clone();
+        let clear = rune_el()
+            .key(format!("{key}/clear"))
+            .role("button")
+            .label("Clear date")
+            .focusable(true)
+            .px(8.0)
+            .py(3.0)
+            .radius(6.0)
+            .fill(pal.t.control_off)
+            .on_press(move |st: &mut S| {
+                st.openui().on_field_chosen(
+                    form3.as_deref(),
+                    "DatePicker",
+                    &nm3,
+                    &fk3,
+                    Value::Null,
+                    bind3.as_deref(),
+                );
+            })
+            .child(txt(pal, "Clear", type_::LABEL, pal.t.text));
+        body = body.child(
+            row()
+                .key(format!("{key}/value-row"))
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(txt(pal, selected_text, type_::LABEL, pal.t.text))
+                .child(clear),
+        );
+    }
+    field_shell(pal, ui, el, &fkey, body)
 }
 
 fn render_select<S: HostState + 'static>(
@@ -2314,26 +2548,50 @@ fn render_table<S: HostState + 'static>(
 }
 
 fn render_editable_table<S: HostState + 'static>(
-    el: &Element,
     pal: &Palette,
     ui: &crate::OpenUiState,
+    el: &Element,
     key: &str,
     vp: &mut Viewport,
 ) -> El {
-    // Partial: real grid with editable text cells retained in drafts;
-    // column-type editors (select/date/url) are not yet differentiated.
-    let headers: Vec<String> = match el.props.get("columns") {
-        Some(Value::List(cols)) => cols
-            .iter()
-            .map(|c| match c {
-                Value::Map(m) => m.get("header").map(value_display).unwrap_or_default(),
-                Value::Element(e) => s(e, "header"),
-                _ => String::new(),
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
+    // Real write-back grid: cell drafts are retained per (table, row
+    // id, column), and every edit writes the full rows value into the
+    // runtime field store, so validation and submission payloads
+    // carry user edits (see OpenUiState::on_table_cell_edited).
     let name = s(el, "name");
+    let form = vp.form.clone();
+    // Column definitions: maps or elements with header/label + type.
+    let mut headers: Vec<String> = Vec::new();
+    let mut col_types: Vec<String> = Vec::new();
+    if let Some(Value::List(cols)) = el.props.get("columns") {
+        for c in cols {
+            let (h, t) = match c {
+                Value::Map(m) => (
+                    m.get("header")
+                        .or_else(|| m.get("label"))
+                        .map(value_display)
+                        .unwrap_or_default(),
+                    m.get("type").map(value_display).unwrap_or_default(),
+                ),
+                Value::Element(e) => {
+                    let h = s(e, "header");
+                    let h = if h.is_empty() { s(e, "label") } else { h };
+                    (h, s(e, "type"))
+                }
+                _ => (String::new(), String::new()),
+            };
+            headers.push(h);
+            col_types.push(t);
+        }
+    }
+    let rows: Vec<(String, Vec<Value>)> = match inst_for(vp, key) {
+        Some(inst) => ui.controller.editable_table_rows(inst),
+        None => match el.props.get("data") {
+            Some(v) => crate::parse_rows_value(v),
+            None => Vec::new(),
+        },
+    };
+    let draft_key = inst_for(vp, key).map(|i| i.draft_key.clone()).unwrap_or_else(|| key.to_string());
     let mut c = col()
         .key(key.to_string())
         .role("table")
@@ -2343,55 +2601,72 @@ fn render_editable_table<S: HostState + 'static>(
     let mut hr = row().w_full().gap(8.0);
     for (i, h) in headers.iter().enumerate() {
         hr = hr.child(
-            txt(pal, h.clone(), type_::LABEL, pal.t.text_secondary).key(format!("{key}/h#{i}")),
+            col()
+                .key(format!("{key}/h#{i}"))
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(txt(pal, h.clone(), type_::LABEL, pal.t.text_secondary)),
         );
     }
     c = c.child(hr);
-    if let Some(Value::List(rows)) = el.props.get("data") {
-        for (ri, rowv) in rows.iter().enumerate() {
-            let (rid, vals) = match rowv {
-                Value::Map(m) => (
-                    m.get("id")
-                        .map(value_display)
-                        .unwrap_or_else(|| ri.to_string()),
-                    match m.get("values") {
-                        Some(Value::List(l)) => l.clone(),
-                        _ => Vec::new(),
-                    },
-                ),
-                other => (ri.to_string(), vec![other.clone()]),
-            };
-            let mut r = row().key(format!("{key}/row#{ri}")).w_full().gap(8.0);
-            for (ci, v) in vals.iter().enumerate() {
-                let cellkey = format!("{key}/{rid}/{ci}");
-                let seed = value_display(v);
-                let fallback = TextEdit::new(seed.clone());
-                let edit = ui.edits.get(&cellkey).unwrap_or(&fallback);
-                let fk = cellkey.clone();
-                let seed2 = seed.clone();
-                let inp = text_input(edit, type_::BODY)
-                    .key(format!("{key}/cell#{ri}-{ci}"))
-                    .label(format!("{rid} column {ci}"))
-                    .role("textbox")
-                    .single_line()
-                    .w_full()
-                    .h(30.0)
-                    .px(6.0)
-                    .radius(6.0)
-                    .fill(pal.t.control_off)
-                    .color(pal.t.text)
-                    .on_edit(move |st: &mut S| {
-                        st.openui()
-                            .edits
-                            .entry(fk.clone())
-                            .or_insert_with(|| TextEdit::new(seed2.clone()))
-                    });
-                r = r.child(inp);
-            }
-            c = c.child(r);
+    for (ri, (rid, vals)) in rows.iter().enumerate() {
+        let mut r = row().key(format!("{key}/row#{rid}")).w_full().gap(8.0);
+        for (ci, v) in vals.iter().enumerate() {
+            let cellkey = format!("{key}/{rid}/{ci}");
+            let seed = value_display(v);
+            let fallback = TextEdit::new(seed.clone());
+            let edit = ui.edits.get(&cellkey).unwrap_or(&fallback);
+            let numeric = col_types.get(ci).is_some_and(|t| t == "number");
+            let fk = cellkey.clone();
+            let fk2 = cellkey.clone();
+            let tk = draft_key.clone();
+            let nm = name.clone();
+            let form_c = form.clone();
+            let rid_c = rid.clone();
+            let seed2 = seed.clone();
+            let inp = text_input(edit, type_::BODY)
+                .key(cellkey.clone())
+                .label(format!("{rid} column {ci}"))
+                .role("textbox")
+                .single_line()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .h(30.0)
+                .px(6.0)
+                .radius(6.0)
+                .fill(pal.t.control_off)
+                .color(pal.t.text)
+                .on_edit(move |st: &mut S| {
+                    st.openui()
+                        .edits
+                        .entry(fk.clone())
+                        .or_insert_with(|| TextEdit::new(seed2.clone()))
+                })
+                .on_input_change(move |st: &mut S, _tx: &mut rune::Tx| {
+                    let text = st
+                        .openui()
+                        .edits
+                        .get(&fk2)
+                        .map(|e| e.text.clone())
+                        .unwrap_or_default();
+                    st.openui().on_table_cell_edited(
+                        form_c.as_deref(),
+                        &nm,
+                        &tk,
+                        &fk2,
+                        &rid_c,
+                        ci,
+                        &text,
+                        numeric,
+                    );
+                });
+            let _ = ri;
+            r = r.child(inp);
         }
+        c = c.child(r);
     }
-    let _ = vp;
     c
 }
 
@@ -2476,6 +2751,14 @@ fn render_card_item<S: HostState + 'static>(
                     a: 1.0,
                 });
             }
+            let bg_src = s(el, "bgImageSrc");
+            if !bg_src.is_empty() {
+                c = c.child(
+                    image_place(pal, ui, &bg_src, &s(el, "bgImageAlt"), &format!("{key}/bgimg"), true)
+                        .w_full()
+                        .h(110.0),
+                );
+            }
             if !s(el, "title").is_empty() {
                 c = c.child(heading(pal, s(el, "title")));
             }
@@ -2484,6 +2767,14 @@ fn render_card_item<S: HostState + 'static>(
             }
         }
         "VisualCardItem" => {
+            let bg_src = s(el, "bgImageSrc");
+            if !bg_src.is_empty() {
+                c = c.child(
+                    image_place(pal, ui, &bg_src, &s(el, "bgImageAlt"), &format!("{key}/bgimg"), true)
+                        .w_full()
+                        .h(110.0),
+                );
+            }
             if let Some(b) = prop_elem(el, "body") {
                 c = render_one(c, b, &node_key(key, b, 0, 0), vp);
             }

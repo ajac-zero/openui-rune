@@ -809,3 +809,275 @@ ia = Input("x", "X field", null, null, $x)
         openui_lang::Value::Str("AdaZ".into())
     );
 }
+
+/// Tiny loopback HTTP server for image tests: serves a generated PNG
+/// at /img.png, a redirect at /redir, an SVG at /vec.svg, 404 else.
+fn spawn_image_server() -> String {
+    use std::io::{Read, Write};
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(6, 4, image::Rgba([180, 40, 40, 255]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut png),
+            image::ImageFormat::Png,
+        )
+        .expect("encode test png");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let png = png.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = stream.read(&mut buf) else { return };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .split('?')
+                    .next()
+                    .unwrap_or("/")
+                    .to_string();
+                match path.as_str() {
+                    "/img.png" => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            png.len()
+                        );
+                        let _ = stream.write_all(&png);
+                    }
+                    "/redir" => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 302 Found\r\nLocation: /img.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                    }
+                    "/vec.svg" => {
+                        let body = "<svg xmlns='http://www.w3.org/2000/svg'></svg>";
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                    }
+                    _ => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                    }
+                }
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+fn app_with_images(prog: &str) -> Runtime<App> {
+    let mut ui = OpenUiState::new();
+    ui.controller.policy_mut().allow_loopback_images = true;
+    ui.controller.set_source(prog, true);
+    ui.sync_edits();
+    let mut rt = Runtime::new(App { ui }, view, (800.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn pump_until_asset(
+    rt: &mut Runtime<App>,
+    url: &str,
+    pred: impl Fn(&openui_rune::assets::AssetView) -> bool,
+) {
+    for _ in 0..300 {
+        rt.update(|st: &mut App, _: &mut rune::Tx| st.ui.controller.pump_assets());
+        rt.frame(1.0 / 60.0);
+        if pred(&rt.state.ui.controller.asset_view(url)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("asset {url} never reached expected state");
+}
+
+#[test]
+fn images_load_real_pixels_blocked_and_failed_states() {
+    let base = spawn_image_server();
+    let prog = format!(
+        r#"
+root = Stack([im1, im2, gal, blocked, local])
+im1 = Image("red photo", "{base}/img.png")
+im2 = ImageText("{base}/redir", "tiny", "Redirected", "via 302", false)
+gal = ImageGallery(["{base}/img.png"])
+blocked = Image("remote", "https://example.com/x.png")
+local = Image("missing", "{base}/nope.png")
+"#
+    );
+    let mut rt = app_with_images(&prog);
+    // Loading first (policy allowed, fetch enqueued).
+    assert!(matches!(
+        rt.state.ui.controller.asset_view(&format!("{base}/img.png")),
+        openui_rune::assets::AssetView::Loading
+            | openui_rune::assets::AssetView::Ready(_)
+    ));
+    pump_until_asset(&mut rt, &format!("{base}/img.png"), |v| {
+        matches!(v, openui_rune::assets::AssetView::Ready(_))
+    });
+    pump_until_asset(&mut rt, &format!("{base}/redir"), |v| {
+        matches!(v, openui_rune::assets::AssetView::Ready(_))
+    });
+    pump_until_asset(&mut rt, &format!("{base}/nope.png"), |v| matches!(v, openui_rune::assets::AssetView::Failed(_)));
+    // Blocked: https host not allowlisted — never fetched.
+    assert!(
+        matches!(
+            rt.state.ui.controller.asset_view("https://example.com/x.png"),
+            openui_rune::assets::AssetView::Blocked(_)
+        ),
+        "remote https blocked by default policy"
+    );
+    assert!(
+        has_label(&rt, |n| n.contains("blocked by host policy")),
+        "blocked state visible"
+    );
+    assert!(
+        has_label(&rt, |n| n.contains("failed to load")),
+        "404 state visible"
+    );
+    assert_eq!(
+        rt.find_all_by_role("img", "red photo").len(),
+        1,
+        "real pixel image carries alt label"
+    );
+    assert_eq!(
+        rt.find_all_by_role("img", "tiny").len(),
+        1,
+        "redirected ImageText image renders pixels"
+    );
+    // SVG source: fetch succeeds, decode honestly fails.
+    let prog2 = format!(
+        r#"root = Stack([im])
+im = Image("vector", "{base}/vec.svg")
+"#
+    );
+    let mut rt2 = app_with_images(&prog2);
+    pump_until_asset(&mut rt2, &format!("{base}/vec.svg"), |v| {
+        matches!(v, openui_rune::assets::AssetView::Failed(_))
+    });
+}
+
+#[test]
+fn datepicker_single_and_range_select_write_runtime() {
+    let prog = r#"
+$v = "2026-04-15"
+$r = null
+root = Stack([f1])
+f1 = Form("f", saveB, [dp1, dp2])
+saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
+dp1 = DatePicker("d", null, null, $v)
+dp2 = DatePicker("r", "range", null, $r)
+"#;
+    let mut rt = app_with(prog);
+    let kd = draft_of(&rt, |i| i.name == "d");
+    // Calendar seeded from the runtime value; picker state retained.
+    assert_eq!(
+        rt.state.ui.date_pickers[&kd].selected().map(|d| d.to_string()),
+        Some("2026-04-15".to_string())
+    );
+    // Click day 20 of the visible April grid.
+    tap(&mut rt, "-day-2026-04-20");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$v"),
+        openui_lang::Value::Str("2026-04-20".into()),
+        "single pick writes ISO string to the binding"
+    );
+    // Keyboard: focus the 20th cell, Right then Enter selects the 21st.
+    tap(&mut rt, "-day-2026-04-20");
+    press(&mut rt, Key::Right);
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state.ui.controller.state_value("$v"),
+        openui_lang::Value::Str("2026-04-21".into()),
+        "keyboard navigation selects the focused day"
+    );
+    // Range: two picks commit a normalized {start, end} map.
+    tap(&mut rt, "-day-2026-04-22");
+    tap(&mut rt, "-day-2026-04-24");
+    match rt.state.ui.controller.state_value("$r") {
+        openui_lang::Value::Map(m) => {
+            assert_eq!(
+                m.get("start"),
+                Some(&openui_lang::Value::Str("2026-04-22".into()))
+            );
+            assert_eq!(
+                m.get("end"),
+                Some(&openui_lang::Value::Str("2026-04-24".into()))
+            );
+        }
+        other => panic!("range value should be a map, got {other:?}"),
+    }
+    // Pristine model edit moves the single picker (month follows).
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("$v = \"2026-05-01\"\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    let picked = rt.state.ui.date_pickers[&kd].selected().map(|d| d.to_string());
+    assert_eq!(picked, Some("2026-05-01".to_string()), "picker follows model edit");
+}
+
+#[test]
+fn editable_table_writes_back_and_submits() {
+    let prog = r#"
+root = Stack([f1])
+f1 = Form("f", saveB, [et1, et2])
+saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
+et1 = EditableTable("rows", [{header: "City", type: "string"}, {header: "Nights", type: "number"}], [{id: "r1", values: ["Kyoto", 3]}, {id: "r2", values: ["Oslo", 2]}])
+et2 = EditableTable("other", [{header: "City", type: "string"}], [{id: "x1", values: ["Rome"]}])
+"#;
+    let mut rt = app_with(prog);
+    // Pristine seeding: declared rows are in the runtime store.
+    let seeded = rt.state.ui.controller.field_value(Some("f"), "rows");
+    assert!(
+        format!("{seeded:?}").contains("Kyoto"),
+        "rows seeded into runtime: {seeded:?}"
+    );
+    // Edit r1/city (append X) and r1/nights (replace 3 with 7).
+    tap(&mut rt, "/r1/0");
+    type_text(&mut rt, "X");
+    tap(&mut rt, "/r1/1");
+    press(&mut rt, Key::Backspace);
+    type_text(&mut rt, "7");
+    rt.frame(1.0 / 60.0);
+    let v = rt.state.ui.controller.field_value(Some("f"), "rows");
+    let text = format!("{v:?}");
+    assert!(text.contains("KyotoX"), "city edit in runtime: {text}");
+    assert!(text.contains("Num(7.0)"), "numeric column parsed: {text}");
+    // Edit model-side rows: the dirty r1/city cell keeps its draft,
+    // pristine r2/city follows the runtime.
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit(
+            "et1 = EditableTable(\"rows\", [{header: \"City\", type: \"string\"}, {header: \"Nights\", type: \"number\"}], [{id: \"r1\", values: [\"Paris\", 9]}, {id: \"r2\", values: [\"Lima\", 4]}])\n",
+        );
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    let rows_key = draft_of(&rt, |i| i.component == "EditableTable" && i.name == "rows");
+    let dirty = rt.state.ui.edits[&format!("{rows_key}/r1/0")].text.clone();
+    assert_eq!(dirty, "KyotoX", "dirty cell survives model edit");
+    let pristine = rt.state.ui.edits[&format!("{rows_key}/r2/0")].text.clone();
+    assert_eq!(pristine, "Lima", "pristine cell follows model edit");
+    // The independent second table is untouched.
+    let other = rt.state.ui.controller.field_value(Some("f"), "other");
+    assert!(
+        format!("{other:?}").contains("Rome"),
+        "second table independent: {other:?}"
+    );
+    // Submission payload carries the edited rows.
+    tap(&mut rt, "Button@saveB");
+    assert_eq!(rt.state.ui.submissions.len(), 1, "saved once");
+    let payload = format!("{}", rt.state.ui.submissions[0]);
+    assert!(payload.contains("KyotoX"), "payload has edit: {payload}");
+    assert!(payload.contains("\"rows\""), "payload carries table field");
+}
