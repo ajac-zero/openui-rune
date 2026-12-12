@@ -643,6 +643,55 @@ pub const CATALOG: &[&str] = &[
     "Modal",
 ];
 
+/// The README support-matrix block, generated from [`INFO`] + [`CATALOG`]
+/// so the published table can never drift from the audited code. The
+/// `coverage` binary prints exactly this; a test requires the README to
+/// contain it verbatim between its generated markers. Edit [`INFO`]
+/// notes/classifications, then regenerate — never hand-edit the block.
+pub fn coverage_markdown() -> String {
+    fn cell_names(support: Support) -> String {
+        let names: Vec<&str> = CATALOG
+            .iter()
+            .filter(|n| info(n).is_some_and(|i| i.support == support))
+            .copied()
+            .collect();
+        if names.is_empty() {
+            "— none".to_string()
+        } else {
+            names.join(", ")
+        }
+    }
+    let count = |support: Support| {
+        CATALOG
+            .iter()
+            .filter(|n| info(n).is_some_and(|i| i.support == support))
+            .count()
+    };
+    let mut out = String::new();
+    out.push_str("| Class | Count | Components |\n");
+    out.push_str("|---|---|---|\n");
+    for (label, support) in [
+        ("Native", Support::Native),
+        ("Partial", Support::Partial),
+        ("Diagnostic", Support::Diagnostic),
+        ("Via parent", Support::ViaParent),
+    ] {
+        out.push_str(&format!(
+            "| {label} | {} | {} |\n",
+            count(support),
+            cell_names(support)
+        ));
+    }
+    out.push_str("\nPartial gaps (verbatim from `registry.rs` notes):\n\n");
+    for name in CATALOG {
+        let i = info(name).expect("catalog covered by INFO");
+        if i.support == Support::Partial {
+            out.push_str(&format!("- {name}: {}\n", i.notes.replace('|', "\\|")));
+        }
+    }
+    out
+}
+
 pub fn info(name: &str) -> Option<&'static ComponentInfo> {
     INFO.iter().find(|i| i.name == name)
 }
@@ -687,6 +736,30 @@ mod tests {
         let infos: HashSet<&str> = INFO.iter().map(|i| i.name).collect();
         assert_eq!(infos.len(), 82, "duplicate INFO entry");
         assert_eq!(catalog, infos, "INFO must cover exactly the catalog");
+    }
+
+    /// The README support matrix must be the generated block, byte for
+    /// byte, between its markers — regenerate with
+    /// `cargo run -p openui-rune --bin coverage` after classification
+    /// changes. This keeps the published counts honest by construction.
+    #[test]
+    fn readme_coverage_block_matches_generated() {
+        let readme_path = format!("{}/../../README.md", env!("CARGO_MANIFEST_DIR"));
+        let readme = std::fs::read_to_string(&readme_path)
+            .unwrap_or_else(|e| panic!("read {readme_path}: {e}"));
+        let start = "<!-- coverage:generated:start -->";
+        let end = "<!-- coverage:generated:end -->";
+        let block = readme
+            .split_once(start)
+            .and_then(|(_, rest)| rest.split_once(end).map(|(b, _)| b))
+            .unwrap_or_else(|| panic!("README missing coverage markers:\n{readme_path}"));
+        assert_eq!(
+            block.trim(),
+            coverage_markdown().trim(),
+            "README coverage block is stale; regenerate with \
+             `cargo run -q -p openui-rune --bin coverage` and splice \
+             between the coverage markers"
+        );
     }
 
     #[test]

@@ -201,12 +201,43 @@ is not a claim of strict visual parity with the upstream React components,
 and no blanket coverage percentage is claimed. Unknown names render an
 explicit diagnostic and count as unsupported.
 
-| Class | Count | Components (supported props / gaps) |
+The table and gap list below are **generated from `registry.rs`** — run
+`cargo run -q -p openui-rune --bin coverage -- --readme README.md` after any
+classification change; a registry test fails when the block is stale.
+
+<!-- coverage:generated:start -->
+| Class | Count | Components |
 |---|---|---|
-| Native | 41 | Stack, Card (all layout props incl. align/justify/wrap), CardHeader, TextContent, Callout, TextCallout, CodeBlock, InlineHeader, BarChart (grouped/stacked, y ticks), LineChart, AreaChart (linear/smooth, y ticks), HorizontalBarChart (category labels, x ticks), SingleStackedBarChart, ScatterChart (x/y ticks), Form, FormControl, Label, Input (password masks), TextArea, Select (inline list; size), DatePicker (kit calendar, keyboard nav; single + range), Slider (kit drag/keyboard/range), CheckBoxGroup, RadioGroup, Chips (item icons), OptionCards (disabled honoured), Button (size), Buttons, Tabs, Accordion, Steps, Separator (orientation), TagBlock, Tag (lucide glyph), Icon (lucide glyph; unknown = diagnostic), EntityList, Text, BoldText, MetricIndicatorInline, MetricIndicatorWithStrikethrough (trend), Modal (kit Dialog: backdrop, Escape, focus trap/restore) |
-| Partial | 22 | MarkDownRenderer (kit-parsed; variant ignored, links inert), Table (number alignment only; other Col.type formatting not applied), PieChart (appearance ignored), RadialChart (variant/appearance ignored), RadarChart (axis labels listed under chart), SwitchGroup (variant styling ignored), IconButton (real glyph; shape approximated; unknown icon = labelled fallback button), Carousel (real paging; variant presentation approximated), ListBlock (size ignored), ListItem (image thumb via policy), EditableTable (runtime write-back + numeric validation; select/date column editors not implemented), IconText (glyph real; iconVariant ignored), Image, ImageBlock, ImageGallery, ImageText, ImageTextLarge (real raster pixels under host policy; SVG sources not decoded), Snippet/Overview/Context/Composite/Visual CardBlocks (responsive/action ignored; item gaps assessed via blocks) |
-| Diagnostic | 0 | No catalog component is diagnostic-only. Unknown component names still render a labelled diagnostic and count as unsupported. |
-| Via parent | 19 | Col (Table), Series, Slice, ScatterSeries, Point (charts), SelectItem (Select), CheckBoxItem, RadioItem, SwitchItem, ChipItem, OptionCard, TabItem, AccordionItem, StepsItem, SnippetCardItem, OverviewCardItem, ContextCardItem, CompositeCardItem, VisualCardItem — data-only children assessed through their parents; standalone use renders a diagnostic note |
+| Native | 41 | Card, CardHeader, TextContent, Callout, TextCallout, CodeBlock, InlineHeader, BarChart, LineChart, AreaChart, HorizontalBarChart, SingleStackedBarChart, ScatterChart, Form, FormControl, Label, Input, TextArea, Select, DatePicker, Slider, CheckBoxGroup, RadioGroup, Chips, OptionCards, Button, Buttons, Stack, Tabs, Accordion, Steps, Separator, TagBlock, Tag, Icon, EntityList, Text, BoldText, MetricIndicatorInline, MetricIndicatorWithStrikethrough, Modal |
+| Partial | 22 | MarkDownRenderer, Image, ImageBlock, ImageGallery, Table, EditableTable, RadarChart, PieChart, RadialChart, SwitchGroup, IconButton, Carousel, ListBlock, ListItem, IconText, ImageText, ImageTextLarge, SnippetCardBlock, OverviewCardBlock, ContextCardBlock, CompositeCardBlock, VisualCardBlock |
+| Diagnostic | 0 | — none |
+| Via parent | 19 | Col, Series, Slice, ScatterSeries, Point, SelectItem, CheckBoxItem, RadioItem, SwitchItem, ChipItem, OptionCard, TabItem, AccordionItem, StepsItem, SnippetCardItem, OverviewCardItem, ContextCardItem, CompositeCardItem, VisualCardItem |
+
+Partial gaps (verbatim from `registry.rs` notes):
+
+- MarkDownRenderer: parsed and rendered by the Rune kit Markdown widget; variant styling not applied; links inert (host navigation is never triggered by model output)
+- Image: raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded)
+- ImageBlock: raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded)
+- ImageGallery: raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); thumbnails in a wrapping row
+- Table: header + data rows rendered natively; Col.type=number right-aligns scalar cells; other type formatting (currency/percent/date) not applied
+- EditableTable: cell edits write the full rows value back into runtime form state (submissions carry them); same-(form,name) instances converge on canonical runtime rows; row-id-keyed drafts survive model edits per dirty-cell policy; type=number columns parse and validate numeric input; select/date column editors are not implemented (no pinned schema evidence for editor types)
+- RadarChart: rings + series polygons; axis labels listed in vertex order under the chart instead of positioned at vertices
+- PieChart: appearance prop ignored
+- RadialChart: spoke rendering; variant/appearance ignored
+- SwitchGroup: variant styling ignored
+- IconButton: native lucide glyph button; shape maps circle/square/rounded approximately (no pinned upstream enum evidence); unknown icon falls back to a labelled text button naming the icon
+- Carousel: one page at a time with prev/next and indicators, page retained per scoped key; variant presentation approximated (arrows/dots keywords)
+- ListBlock: default variant numbers items; variant=image shows each item's thumbnail (ListItem image) without numbers; size ignored
+- ListItem: image thumbnail loaded under the same host policy as Image; blocked/failed thumbs show an honest panel
+- IconText: lucide glyph rendered; iconSize and layout (row/column) applied; iconVariant styling ignored
+- ImageText: raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); layout row/column and imageSize applied
+- ImageTextLarge: raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); large contained image above title/subtitle
+- SnippetCardBlock: responsive+action props ignored; layout row wraps items
+- OverviewCardBlock: responsive+action props ignored; layout row wraps items
+- ContextCardBlock: responsive+action props ignored; layout row wraps items
+- CompositeCardBlock: responsive+action props ignored; layout row wraps items
+- VisualCardBlock: responsive+action props ignored; layout row wraps items
+<!-- coverage:generated:end -->
 
 Synthesized containers (Carousel pages, Tabs panes, Modal layer, Table
 element cells, card-item slots) key their children with the same
