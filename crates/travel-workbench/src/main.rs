@@ -7,6 +7,7 @@
 //! never a live model. Fetches are answered by a fixed host tool
 //! (`trip_data` in program.rs).
 
+mod gallery_program;
 mod ops_program;
 mod program;
 
@@ -33,14 +34,15 @@ enum Mode {
     Network,
 }
 
-/// The two bundled demo programs. Both stream through the identical
-/// replay/network paths; only the OpenUI source (and its host tool)
-/// differs. Travel is the first-launch default.
+/// The three bundled demo programs. All stream through the
+/// identical replay/network paths; only the OpenUI source (and its
+/// host tool) differs. Travel is the first-launch default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum DemoScene {
     #[default]
     Travel,
     Ops,
+    Gallery,
 }
 
 impl DemoScene {
@@ -48,24 +50,28 @@ impl DemoScene {
         match self {
             DemoScene::Travel => program::PROGRAM,
             DemoScene::Ops => ops_program::OPS_PROGRAM,
+            DemoScene::Gallery => gallery_program::GALLERY_PROGRAM,
         }
     }
     fn edit_patch(self) -> &'static str {
         match self {
             DemoScene::Travel => program::EDIT_PATCH,
             DemoScene::Ops => ops_program::OPS_EDIT_PATCH,
+            DemoScene::Gallery => gallery_program::GALLERY_EDIT_PATCH,
         }
     }
     fn label(self) -> &'static str {
         match self {
             DemoScene::Travel => "Travel plan",
             DemoScene::Ops => "Ops dashboard",
+            DemoScene::Gallery => "Gallery",
         }
     }
     fn key(self) -> &'static str {
         match self {
             DemoScene::Travel => "scene-travel",
             DemoScene::Ops => "scene-ops",
+            DemoScene::Gallery => "scene-gallery",
         }
     }
     /// Label of this scene's primary save button, for the footer hint.
@@ -73,6 +79,7 @@ impl DemoScene {
         match self {
             DemoScene::Travel => "Save preferences",
             DemoScene::Ops => "Save alerts",
+            DemoScene::Gallery => "Save gallery picks",
         }
     }
 }
@@ -235,7 +242,7 @@ fn restart(state: &mut State) {
     state.last_event = String::new();
 }
 
-/// Switch the bundled demo program (header toggle or `1`/`2` keys):
+/// Switch the bundled demo program (header toggle or `1`/`2`/`3` keys):
 /// the current document is discarded (drafts are per-scene) and the
 /// new program starts streaming immediately, keyless as always.
 fn switch_scene(state: &mut State, scene: DemoScene) {
@@ -628,8 +635,8 @@ fn step_once(state: &mut State) -> bool {
 }
 
 /// Keyboard-first stream control, all mid-stream safe: `Space`
-/// pause/resume, `→` step one chunk, `1`/`2` switch scene (travel /
-/// ops, restarting that program's keyless replay), `r` restart the
+/// pause/resume, `→` step one chunk, `1`/`2`/`3` switch scene (travel /
+/// ops / gallery, restarting that program's keyless replay), `r` restart the
 /// current replay. App-level keys only arrive here when no focused
 /// control consumed them (a focused text field eats printable keys
 /// first — see `space_types_in_focused_field_and_only_pauses_when_unfocused`),
@@ -647,6 +654,10 @@ fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
         }
         rune::Key::Text(t) if t == "2" => {
             switch_scene(state, DemoScene::Ops);
+            true
+        }
+        rune::Key::Text(t) if t == "3" => {
+            switch_scene(state, DemoScene::Gallery);
             true
         }
         rune::Key::Text(t) if (t == "r" || t == "R") && state.mode == Mode::Replay => {
@@ -738,12 +749,12 @@ fn status_line(state: &State) -> String {
     let pct = (state.sent * 100).checked_div(total).unwrap_or(0);
     match state.phase {
         Phase::Idle => {
-            "Press Play — deterministic replay, no model or network · keys: 1 travel, 2 ops, r replay"
+            "Press Play — deterministic replay, no model or network · keys: 1 travel, 2 ops, 3 gallery, r replay"
                 .to_string()
         }
         Phase::Held if state.sent < total => {
             format!(
-                "⏸ Replay paused at {pct}% ({}) — Space resumes, → steps, 1/2 switch scene · the form below stays fully usable",
+                "⏸ Replay paused at {pct}% ({}) — Space resumes, → steps, 1/2/3 switch scene · the form below stays fully usable",
                 state.sent
             )
         }
@@ -872,6 +883,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .child(text("Burn the Chat — OpenUI in Rune").font(type_::TITLE).color(t.text).grow(1.0))
             .child(scene_btn(DemoScene::Travel))
             .child(scene_btn(DemoScene::Ops))
+            .child(scene_btn(DemoScene::Gallery))
             .children(pause_btn)
             .child(play))
         .child(text("AI answers with a native interface, not a wall of text. The OpenUI source streams in on the right; the real native UI renders on the left, progressively.")
@@ -1108,6 +1120,7 @@ fn init() -> State {
         } else if args[i] == "--program" && i + 1 < args.len() {
             st.scene = match args[i + 1].as_str() {
                 "ops" => DemoScene::Ops,
+                "gallery" => DemoScene::Gallery,
                 _ => DemoScene::Travel,
             };
             i += 2;
@@ -1166,6 +1179,25 @@ fn scene_ops_edited(s: &mut State) {
     s.ui.controller.apply_edit(s.edit_patch());
     s.ui.sync_edits();
 }
+
+/// Evidence scenes for the gallery program (capture-only, like ops).
+fn scene_gallery_streaming(s: &mut State) {
+    s.scene = DemoScene::Gallery;
+    restart(s);
+    push_up_to(s, s.source().len() * 55 / 100);
+    s.phase = Phase::Held;
+}
+fn scene_gallery_complete(s: &mut State) {
+    s.scene = DemoScene::Gallery;
+    restart(s);
+    push_up_to(s, s.source().len());
+    s.phase = Phase::Done;
+}
+fn scene_gallery_edited(s: &mut State) {
+    scene_gallery_complete(s);
+    s.ui.controller.apply_edit(s.edit_patch());
+    s.ui.sync_edits();
+}
 /// Evidence scene: connect to the fixture endpoint (set by --url /
 /// OPENUI_STREAM_URL in init) so captures can show the real
 /// network-complete state. Capture with --frames so the stream runs.
@@ -1220,6 +1252,12 @@ fn main() {
             ("ops-streaming", scene_ops_streaming as fn(&mut State)),
             ("ops-complete", scene_ops_complete as fn(&mut State)),
             ("ops-edited", scene_ops_edited as fn(&mut State)),
+            (
+                "gallery-streaming",
+                scene_gallery_streaming as fn(&mut State),
+            ),
+            ("gallery-complete", scene_gallery_complete as fn(&mut State)),
+            ("gallery-edited", scene_gallery_edited as fn(&mut State)),
         ],
         poll: Some(poll),
         on_key: Some(on_key),
@@ -1626,7 +1664,7 @@ mod tests {
         // Header controls stay inside the 700px window (they wrap
         // rather than overflowing off the right edge), and the
         // active scene button is marked, not only colored.
-        for frag in ["scene-travel", "scene-ops", "play-replay"] {
+        for frag in ["scene-travel", "scene-ops", "scene-gallery", "play-replay"] {
             let b = bounds_of(&narrow_rt, frag);
             assert!(
                 b[0] >= 0.0 && b[0] + b[2] <= 700.5,
@@ -3195,7 +3233,7 @@ mod tests {
     /// short window sizes.
     #[test]
     fn source_pane_viewport_sits_below_header_and_sticks_to_bottom() {
-        for scene in [DemoScene::Travel, DemoScene::Ops] {
+        for scene in [DemoScene::Travel, DemoScene::Ops, DemoScene::Gallery] {
             for size in [
                 (1240.0, 820.0),
                 (700.0, 820.0),
@@ -3289,8 +3327,8 @@ mod tests {
     /// escaped the generated pane at narrow widths. Every generated
     /// node's box must stay inside the pane horizontally (vertical
     /// overflow is the pane's scroll viewport's job) at the default
-    /// window size and below the 900px stacking breakpoint, in both
-    /// scenes.
+    /// window size and below the 900px stacking breakpoint, in all
+    /// three scenes.
     #[test]
     fn generated_content_fits_pane_horizontally_wide_and_narrow() {
         fn scan(
@@ -3318,7 +3356,7 @@ mod tests {
                 }
             }
         }
-        for scene in [DemoScene::Travel, DemoScene::Ops] {
+        for scene in [DemoScene::Travel, DemoScene::Ops, DemoScene::Gallery] {
             for size in [(1240.0, 820.0), (700.0, 820.0)] {
                 let rt = complete_runtime(scene, size);
                 let tree = rt.accessibility_json();
@@ -3365,6 +3403,7 @@ mod tests {
         for (scene, want, other) in [
             (DemoScene::Travel, "Save preferences", "Save alerts"),
             (DemoScene::Ops, "Save alerts", "Save preferences"),
+            (DemoScene::Gallery, "Save gallery picks", "Save preferences"),
         ] {
             let rt = complete_runtime(scene, (1240.0, 820.0));
             let tree = rt.accessibility_json();
@@ -3392,5 +3431,332 @@ mod tests {
                 "{scene:?}: footer must not name {other:?}: {text:?}"
             );
         }
+    }
+
+    #[test]
+    fn gallery_program_parses_and_renders_complete() {
+        let mut s = State {
+            scene: DemoScene::Gallery,
+            phase: Phase::Held,
+            ..Default::default()
+        };
+        push_up_to(&mut s, gallery_program::GALLERY_PROGRAM.len());
+        let tree = s.ui.controller.tree().expect("gallery root");
+        assert_eq!(tree.name, "Stack");
+        assert!(!s.ui.controller.overflowed());
+        let problems: Vec<String> =
+            s.ui.controller
+                .problems()
+                .iter()
+                .filter(|p| !p.warning)
+                .map(|p| format!("{} {:?}", p.code, p.message))
+                .collect();
+        assert!(problems.is_empty(), "gallery evaluates clean: {problems:?}");
+        let rt = complete_runtime(DemoScene::Gallery, (1240.0, 820.0));
+        for frag in ["Speed", "Cost", "Quality", "Risk"] {
+            assert!(
+                has_label(&rt, |n| n == frag),
+                "radar vertex label {frag} rendered"
+            );
+        }
+        assert!(
+            has_label(&rt, |n| n == "Donut pie"),
+            "donut pie section rendered"
+        );
+        assert!(
+            has_label(&rt, |n| n.contains("Flights")),
+            "pie legend rendered"
+        );
+    }
+
+    /// Key `3` switches to the gallery mid-stream and the gallery
+    /// replay then completes hands-off (including its model edit),
+    /// resting with no wake pending.
+    #[test]
+    fn gallery_replay_completes_hands_off_via_key3() {
+        let mut rt = replay_runtime();
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        press(&mut rt, rune::Key::Text("3".into()));
+        assert_eq!(rt.state.scene, DemoScene::Gallery, "`3` switched scene");
+        assert_eq!(rt.state.phase, Phase::Streaming);
+        let frames = run_hands_off(&mut rt, 8000);
+        assert!(frames > 10, "gallery replay frames by itself: {frames}");
+        assert_eq!(rt.state.sent, gallery_program::GALLERY_PROGRAM.len());
+        assert_eq!(rt.state.phase, Phase::Done, "gallery edit applied");
+        assert!(rt.state.ui.controller.finished());
+        assert!(
+            has_label(&rt, |n| n.contains("renderer tour · updated")),
+            "gallery edit heading rendered"
+        );
+        assert!(
+            rt.next_wake().is_none(),
+            "gallery replay rests with no wake: {:?}",
+            rt.next_wake()
+        );
+    }
+
+    /// The gallery program streams over the same SSE path as travel
+    /// and ops: `/gallery/sse` deltas + edit + done complete
+    /// hands-off and the incremental edit lands.
+    #[test]
+    fn gallery_sse_stream_completes_hands_off() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = init();
+            s.phase = Phase::Idle;
+            s.scene = DemoScene::Gallery;
+            s.endpoint = TextEdit::new(format!("{base}/gallery/sse"));
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.poll = Some(poll);
+            rt.frame(0.0);
+            rt.update(|st: &mut State, _: &mut Tx| connect(st));
+            let start = std::time::Instant::now();
+            while rt.state.transport.is_some() && start.elapsed().as_secs() < 20 {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                let wait = rt.next_wake().unwrap_or_default();
+                rt.frame(wait.as_secs_f64().max(0.001));
+            }
+            assert!(rt.state.transport.is_none(), "gallery transport finished");
+            assert!(rt.state.net_done, "gallery SSE reached done");
+            assert!(rt.state.net_error.is_none(), "clean gallery SSE");
+            assert!(rt.state.ui.controller.finished());
+            assert!(
+                rt.state
+                    .ui
+                    .controller
+                    .source()
+                    .contains("your table edits, note draft and list state are untouched"),
+                "gallery edit event merged into the document"
+            );
+            assert!(
+                has_label(&rt, |n| n.contains("renderer tour · updated")),
+                "gallery edit heading rendered after SSE"
+            );
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// Typed-key guard for `3`: with the gallery note field focused,
+    /// `3` types into the draft and does not switch; after blur the
+    /// same key switches back to travel.
+    #[test]
+    fn gallery_key3_types_in_focused_note_and_switches_when_unfocused() {
+        let mut rt = complete_runtime(DemoScene::Gallery, (1240.0, 820.0));
+        rt.poll = Some(poll);
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        let note_key = draft_of(&rt, "note");
+        tap_scrolled(&mut rt, &note_key);
+        assert!(
+            focused(&rt).contains("note"),
+            "note field focused: {}",
+            focused(&rt)
+        );
+        type_text(&mut rt, "3");
+        assert!(
+            rt.state.ui.edits[&note_key].text.ends_with('3'),
+            "typed 3 landed in the note: {:?}",
+            rt.state.ui.edits[&note_key].text
+        );
+        assert_eq!(
+            rt.state.scene,
+            DemoScene::Gallery,
+            "typed key did not switch scene"
+        );
+        rt.update(|_: &mut State, tx: &mut Tx| tx.blur());
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, rune::Key::Text("1".into()));
+        assert_eq!(
+            rt.state.scene,
+            DemoScene::Travel,
+            "unfocused `1` switches scene"
+        );
+    }
+
+    /// Markdown links in the gallery go through the host allowlist:
+    /// the burnthechat.com click is reported in the footer as allowed
+    /// (never auto-opened), the example.com click as blocked.
+    #[test]
+    fn gallery_markdown_links_show_allowlist_and_blocked_in_footer() {
+        let mut rt = complete_runtime(DemoScene::Gallery, (1240.0, 820.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        let links = rt.find_all_by_role("link", "the guide");
+        assert_eq!(links.len(), 1, "one allowlisted link: {links:?}");
+        let link_key = links[0].key.clone().expect("link key");
+        scroll_to(&mut rt, &link_key);
+        tap(&mut rt, &link_key);
+        assert!(
+            rt.state
+                .last_event
+                .contains("link allowed by host policy (not auto-opened)"),
+            "allowed click shown in footer: {:?}",
+            rt.state.last_event
+        );
+        assert!(
+            rt.state
+                .last_event
+                .contains("https://burnthechat.com/guide"),
+            "allowed URL shown: {:?}",
+            rt.state.last_event
+        );
+        let links = rt.find_all_by_role("link", "the blocked link");
+        assert_eq!(links.len(), 1, "one blocked link: {links:?}");
+        let link_key = links[0].key.clone().expect("blocked link key");
+        scroll_to(&mut rt, &link_key);
+        tap(&mut rt, &link_key);
+        assert!(
+            rt.state.last_event.contains("Blocked open_url / link"),
+            "blocked click shown in footer: {:?}",
+            rt.state.last_event
+        );
+        assert!(
+            rt.state.last_event.contains("https://example.com/steal"),
+            "blocked URL shown: {:?}",
+            rt.state.last_event
+        );
+    }
+
+    /// Gallery table select edits write back to state and ride the
+    /// validated submission (the footer summary); the unlabeled
+    /// ListItem whole-item action reveals its callout.
+    #[test]
+    fn gallery_table_select_writes_back_and_list_item_shows_result() {
+        let mut rt = complete_runtime(DemoScene::Gallery, (1240.0, 820.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        // Unlabeled ListItem: tap the row's press target, callout appears.
+        let tree = rt.accessibility_json();
+        fn find_press_key(node: &serde_json::Value) -> Option<String> {
+            if let Some(k) = node.get("key").and_then(|v| v.as_str())
+                && k.contains("pickItem")
+                && k.contains("press")
+            {
+                return Some(k.to_string());
+            }
+            node.get("children")?
+                .as_array()?
+                .iter()
+                .find_map(find_press_key)
+        }
+        let row_key = find_press_key(&tree).unwrap_or_else(|| {
+            let row = find_by_name(&tree, &|n: &str| n == "Open the Kyoto row")
+                .unwrap_or_else(|| panic!("list item row rendered"));
+            row.get("key")
+                .and_then(|k| k.as_str())
+                .expect("row key")
+                .to_string()
+        });
+        scroll_to(&mut rt, &row_key);
+        tap(&mut rt, &row_key);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            has_label(&rt, |n| n == "List item opened"),
+            "list item action revealed its callout"
+        );
+        assert!(
+            rt.state.last_event.contains("gallery list item opened"),
+            "list action reached the host footer: {:?}",
+            rt.state.last_event
+        );
+        // Select column: open the tier dropdown, pick Plus.
+        let rows_key = rt
+            .state
+            .ui
+            .controller
+            .field_instances()
+            .into_iter()
+            .find(|i| i.component == "EditableTable" && i.name == "picks")
+            .expect("gallery table instance")
+            .draft_key;
+        let trigger = format!("{rows_key}/r1/1/trigger");
+        scroll_to(&mut rt, &trigger);
+        tap(&mut rt, &trigger);
+        let option = format!("{rows_key}/r1/1/option#1");
+        scroll_to(&mut rt, &option);
+        tap(&mut rt, &option);
+        let v = rt.state.ui.controller.field_value(Some("gallery"), "picks");
+        assert!(
+            format!("{v:?}").contains("plus"),
+            "select choice written back to state: {v:?}"
+        );
+        tap_scrolled(&mut rt, "Button@gallerySaveBtn");
+        assert!(
+            has_label(&rt, |n| n == "Gallery picks saved"),
+            "save revealed its callout"
+        );
+        let last = rt
+            .state
+            .ui
+            .submissions
+            .last()
+            .expect("gallery save submission");
+        assert!(
+            format!("{last}").contains("plus"),
+            "submission summary carries the choice: {last}"
+        );
+    }
+
+    /// The README "Gallery scene" list is generated from the program
+    /// source: this fails if the scene stops using a claimed
+    /// component (or gains an unclaimed one), and pins the required
+    /// gallery features in the program text.
+    #[test]
+    fn readme_gallery_section_matches_program() {
+        let src = gallery_program::GALLERY_PROGRAM;
+        let used = openui_rune::registry::components_used_in(src);
+        for required in [
+            "MarkDownRenderer",
+            "EditableTable",
+            "RadarChart",
+            "PieChart",
+            "ListItem",
+            "Image",
+            "ImageBlock",
+            "Icon",
+        ] {
+            assert!(
+                used.contains(&required),
+                "gallery must exercise {required}: {used:?}"
+            );
+        }
+        assert!(src.contains("https://burnthechat.com/guide"));
+        assert!(src.contains("https://example.com/steal"));
+        assert!(src.contains("\"donut\""), "donut pie variant present");
+        assert!(src.contains("type: \"select\""), "select column present");
+        let readme_path = format!("{}/../../README.md", env!("CARGO_MANIFEST_DIR"));
+        let readme = std::fs::read_to_string(&readme_path)
+            .unwrap_or_else(|e| panic!("read {readme_path}: {e}"));
+        let block = readme
+            .split_once("<!-- gallery:generated:start -->")
+            .and_then(|(_, rest)| {
+                rest.split_once("<!-- gallery:generated:end -->")
+                    .map(|(b, _)| b)
+            })
+            .unwrap_or_else(|| panic!("README missing gallery markers"));
+        assert_eq!(
+            block.trim(),
+            openui_rune::registry::gallery_markdown(src).trim(),
+            "README gallery block is stale; regenerate with \
+             `cargo run -q -p openui-rune --bin coverage -- --readme README.md`"
+        );
+        assert!(
+            readme.contains("## Gallery scene"),
+            "README has a Gallery scene section"
+        );
     }
 }

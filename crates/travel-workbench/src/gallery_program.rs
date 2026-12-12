@@ -1,0 +1,116 @@
+// The third demo scene's OpenUI Lang program: a component gallery.
+// It exercises, in one deterministic keyless replay, the renderer
+// features the travel and ops scenes do not show — Markdown links
+// through the host allowlist, an EditableTable select column, radar
+// and pie charts, an unlabeled ListItem action, loopback raster and
+// SVG images, and the remaining chart/control/card components.
+// Plain model-style output only, streamed through the same replay
+// and SSE paths as the other scenes. Image URLs point at the
+// loopback fixture server; with no server running they show honest
+// loading/blocked panels with their alt text.
+
+/// Main streamed program for the gallery scene (chunked by the
+/// replay clock, selected with the header button, key `3`, or
+/// `--program gallery`).
+pub const GALLERY_PROGRAM: &str = r##"
+$gallerySaved = false
+$itemOpened = false
+$showGalleryHelp = false
+$layout = "grid"
+$note = ""
+root = Stack([introCard, markdownCard, tableCard, chartsCard, moreChartsCard, mediaCard, controlsCard, blocksCard, galleryModal], "column", "m")
+introCard = Card([CardHeader("Gallery · renderer tour", "Features the travel and ops scenes do not show, in one deterministic replay"), introText, introTags, okTag, warnTag, introButtons])
+introText = TextContent("Scroll down: Markdown links, an editable table, charts, media and controls — all native Rune widgets streamed in as OpenUI source on the right. Click the list row in the table section and watch the callout appear.", "default")
+introTags = TagBlock(["markdown", "charts", "tables"], "sm")
+okTag = Tag("native", Icon("check"), "sm", "success")
+warnTag = Tag("links gated", Icon("flame"), "sm", "warning")
+introIconLine = IconText(Icon("star"), null, "sm", "Starred by the host", "Lucide glyphs render natively", false)
+introButtons = Buttons([helpBtn])
+helpBtn = Button("Gallery help", Action([@Set($showGalleryHelp, true)]), "tertiary")
+markdownCard = Card([CardHeader("Markdown and links", "Click a link: the host allowlist decides, nothing auto-opens"), markdownBody, blockedCallout])
+markdownBody = MarkDownRenderer("See [the guide](https://burnthechat.com/guide) on the allowlisted host, and [the blocked link](https://example.com/steal) off it. **Bold** text works too; the footer reports each click.", null)
+blockedCallout = TextCallout("error", "example.com is blocked", "Non-allowlisted hosts are refused by host policy and never opened. Click the blocked link above and watch the footer line.")
+tableCard = Card([CardHeader("Editable table and list", "Select column writes back to state; Save shows the payload in the footer"), galleryForm, itemCallout, gallerySavedCallout])
+galleryForm = Form("gallery", galleryButtons, [galleryTable, galleryList])
+galleryTable = EditableTable("picks", [{header: "City", type: "string"}, {header: "Tier", type: "select", options: [{value: "basic", label: "Basic"}, {value: "plus", label: "Plus"}, {value: "pro", label: "Pro"}]}, {header: "Nights", type: "number"}], [{id: "r1", values: ["Kyoto", "basic", 3]}, {id: "r2", values: ["Oslo", "plus", 2]}])
+galleryList = ListBlock([pickItem, plainItem])
+pickItem = ListItem("Open the Kyoto row", "No button label: the whole item is the target", null, null, Action([@Set($itemOpened, true), @ToAssistant("gallery list item opened")]))
+plainItem = ListItem("Plain row", "No action: inert text")
+itemCallout = Callout("info", "List item opened", "The unlabeled whole-item action ran and set this callout visible.", $itemOpened)
+galleryButtons = Buttons([gallerySaveBtn])
+gallerySaveBtn = Button("Save gallery picks", Action([@Set($gallerySaved, true), @ToAssistant("Save gallery picks")]), "primary")
+gallerySavedCallout = Callout("success", "Gallery picks saved", "The footer shows the validated payload, including your select-column choice.", $gallerySaved)
+chartsCard = Card([CardHeader("Radar and pies", "Vertex labels on the radar; plain and donut pies"), radarChart, plainPieLabel, plainPie, donutPieLabel, donutPie])
+radarChart = RadarChart(["Speed", "Cost", "Quality", "Risk"], [radarSeries])
+radarSeries = Series("Plan A", [3, 4, 5, 2])
+plainPieLabel = TextContent("Plain pie", "default")
+plainPie = PieChart(["Flights", "Hotels", "Food"], [4, 3, 2], null, "flat")
+donutPieLabel = TextContent("Donut pie", "default")
+donutPie = PieChart(["Flights", "Hotels", "Food"], [4, 3, 2], "donut", null)
+moreChartsCard = Card([CardHeader("More charts", "One tab pane at a time"), moreTabs])
+moreTabs = Tabs([tabArea, tabHbar, tabScatter, tabRadial, tabStack])
+tabArea = TabItem("area", "Area", [areaChart])
+areaChart = AreaChart(["Mon", "Tue", "Wed", "Thu"], [areaSeries], "smooth", "Day", "USD", 160)
+areaSeries = Series("Spend", [40, 65, 52, 80])
+tabHbar = TabItem("hbar", "Bars", [hbarChart])
+hbarChart = HorizontalBarChart(["Kyoto", "Oslo", "Lima"], [hbarSeries], null, "City", "Nights")
+hbarSeries = Series("Nights", [3, 2, 4])
+tabScatter = TabItem("scatter", "Scatter", [scatterChart])
+scatterChart = ScatterChart([scatterData], "km", "minutes")
+scatterData = ScatterSeries("Ride", [pt1, pt2, pt3])
+pt1 = Point(1, 12)
+pt2 = Point(3, 20)
+pt3 = Point(5, 17)
+tabRadial = TabItem("radial", "Radial", [radialChart])
+radialChart = RadialChart(["CPU", "RAM", "Disk"], [70, 40, 55])
+tabStack = TabItem("stack", "Stacked", [stackedChart])
+stackedChart = SingleStackedBarChart(["2026"], [120, 80, 40])
+mediaCard = Card([CardHeader("Media and icons", "Loopback raster and SVG from the fixture server; honest panels offline"), mediaIntroLine, photoImg, svgBlock, photoText])
+mediaIntroLine = IconText(Icon("mountain"), null, "sm", "Fixture media", "PNG photo and SVG shapes, fetched under host image policy", false)
+photoImg = Image("Fixture photo PNG", "http://127.0.0.1:18765/img.png")
+svgBlock = ImageBlock("http://127.0.0.1:18765/vec.svg", "Vector shapes SVG")
+photoText = ImageText("http://127.0.0.1:18765/img.png", "tiny", "ImageText row", "Raster thumbnail beside text", false)
+controlsCard = Card([CardHeader("More controls", "Radio, chips, option cards, a text area and an icon button"), layoutLabel, layoutRadio, extrasChips, planCards, noteArea, starBtn])
+layoutLabel = Label("Layout")
+layoutRadio = RadioGroup("layout", [radioGrid, radioList], "grid", null, $layout)
+radioGrid = RadioItem("Grid", "Cards in columns", "grid")
+radioList = RadioItem("List", "Cards in rows", "list")
+extrasChips = Chips("extras", "multiple", [chipWifi, chipCoffee], null, "wifi")
+chipWifi = ChipItem("wifi", "Wi-Fi", null, false)
+chipCoffee = ChipItem("coffee", "Coffee", null, false)
+planCards = OptionCards("plan", "single", [planBasic, planPro], null, "basic")
+planBasic = OptionCard("basic", "Basic", "One traveller", null, false)
+planPro = OptionCard("pro", "Pro", "Priority support", null, false)
+noteArea = TextArea("note", "Add a gallery note", 2, null, $note)
+starBtn = IconButton("starred", Icon("star"), Action([@Set($itemOpened, true)]), "primary", "md", "circle")
+blocksCard = Card([CardHeader("Text, steps, carousel and card blocks", "Headings, code, steps, paging cards and more callouts"), inlineHead, bodyText, boldLine, codeSample, blockSep, tourSteps, tourCarousel, tourAccordion, snippetBlock, contextBlock, infoCallout])
+inlineHead = InlineHeader("Inline header", "A heading with a description, rendered natively")
+bodyText = Text("body", "Plain Text component value", "with a subtext", null, "sm")
+boldLine = BoldText("body", "BoldText value", null, null, "sm")
+codeSample = CodeBlock("rust", "fn greet() { println!(\"hi\"); }")
+blockSep = Separator("horizontal", true)
+tourSteps = Steps([stepPick, stepSave])
+stepPick = StepsItem("Pick", "Choose a tier in the table above")
+stepSave = StepsItem("Save", "Press Save gallery picks; the footer shows the payload")
+tourCarousel = Carousel([[carPage1], [carPage2]])
+carPage1 = TextContent("Carousel page one — pies are above", "default")
+carPage2 = TextContent("Carousel page two — tabs hide their inactive panes", "default")
+tourAccordion = Accordion([tourAccItem])
+tourAccItem = AccordionItem("about", "About this gallery", [TextContent("Every widget on this page arrived as OpenUI source and rendered as native Rune elements.", "default")])
+snippetBlock = SnippetCardBlock([snippetItem], "column", true, Action([@ToAssistant("snippet tapped")]), "m")
+snippetItem = SnippetCardItem("s1", TextContent("Snippet title", "default"), TextContent("Snippet card body", "default"))
+contextBlock = ContextCardBlock([contextItem], "column", true, null, "m")
+contextItem = ContextCardItem("c1", "Context title", "Context card body", null, null, null)
+infoCallout = Callout("info", "Gallery note", "Callout variants render in success, info, warning and error styles across this page.")
+galleryModal = Modal("Gallery help", $showGalleryHelp, [TextContent("This modal, the table, the charts and the markdown links all arrived as one streamed OpenUI document. Links never auto-open: the host allowlist records the click in the footer.", "default"), galleryModalButtons])
+galleryModalButtons = Buttons([galleryModalClose])
+galleryModalClose = Button("Close", Action([@Set($showGalleryHelp, false)]), "secondary")
+"##;
+
+/// Incremental model-style edit applied after the gallery stream
+/// completes (changed statements only, merged by the runtime).
+pub const GALLERY_EDIT_PATCH: &str = r##"
+introCard = Card([CardHeader("Gallery · renderer tour · updated", "Features the travel and ops scenes do not show, in one deterministic replay"), introText, introTags, okTag, warnTag, introButtons])
+editNote = Callout("warning", "Model edit applied", "This banner and the new heading arrived as an incremental edit — your table edits, note draft and list state are untouched.")
+root = Stack([introCard, editNote, markdownCard, tableCard, chartsCard, moreChartsCard, mediaCard, controlsCard, blocksCard, galleryModal], "column", "m")
+"##;

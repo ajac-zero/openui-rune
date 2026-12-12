@@ -1066,14 +1066,24 @@ fn render_image_like(pal: &Palette, ui: &crate::OpenUiState, el: &Element, key: 
             if vertical {
                 texts(col().key(key.to_string()).w_full().gap(8.0).child(img))
             } else {
-                texts(
-                    row()
-                        .key(key.to_string())
-                        .w_full()
-                        .gap(10.0)
-                        .center_y()
-                        .child(img),
-                )
+                // Title/subtitle live in their own grow/shrink column:
+                // as direct row children their `w_full` boxes would
+                // each claim the full row width and push past the pane.
+                let text_col = texts(
+                    col()
+                        .key(format!("{key}/text"))
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(1.0),
+                );
+                row()
+                    .key(key.to_string())
+                    .w_full()
+                    .gap(10.0)
+                    .center_y()
+                    .child(img)
+                    .child(text_col)
             }
         }
         "ImageTextLarge" => {
@@ -1199,7 +1209,8 @@ fn render_list_item<S: HostState + 'static>(
     inner_row = inner_row.child(text_col);
     if unlabeled_action {
         inner_row = inner_row.child(
-            txt(pal, "\u{203a}", type_::TITLE, pal.t.text_secondary).key(format!("{key}/chevron")),
+            inline_txt(pal, "\u{203a}", type_::TITLE, pal.t.text_secondary)
+                .key(format!("{key}/chevron")),
         );
     }
     if unlabeled_action {
@@ -1261,11 +1272,20 @@ fn render_list_block<S: HostState + 'static>(
     for (i, item) in items.into_iter().enumerate() {
         let inner = render_named::<S>(item, pal, ui, &ikeys[i], i, vp);
         if numbered {
+            // Marker is a flex-row child: content-sized (`inline_txt`,
+            // never the `w_full` `txt`), and the item gets the
+            // remaining width via a grow/shrink wrapper — otherwise
+            // marker + full-width item overflow the pane's right edge.
             let r = row()
                 .w_full()
                 .gap(8.0)
-                .child(txt(pal, format!("{}.", i + 1), marker_style, pal.accent(0)))
-                .child(inner);
+                .child(inline_txt(
+                    pal,
+                    format!("{}.", i + 1),
+                    marker_style,
+                    pal.accent(0),
+                ))
+                .child(col().grow(1.0).shrink().min_w(0.0).child(inner));
             c = c.child(r);
         } else {
             c = c.child(inner);
