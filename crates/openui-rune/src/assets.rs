@@ -216,6 +216,14 @@ impl AssetStore {
         }
     }
 
+    /// True while any image fetch is still in flight, so a host with no
+    /// other work can keep scheduling polls until it lands.
+    pub fn loading(&self) -> bool {
+        self.states
+            .values()
+            .any(|s| matches!(s, AssetState::Loading))
+    }
+
     /// Drain finished worker results into the cache (non-blocking).
     /// Returns true when any state changed (hosts use this to
     /// invalidate the window even when no stream events arrived).

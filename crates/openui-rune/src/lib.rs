@@ -279,6 +279,13 @@ impl Controller {
         changed
     }
 
+    /// True while any allowed image fetch is still in flight. Hosts use
+    /// this to keep requesting polls (e.g. `Tx::wake_after`) so a finished
+    /// image appears without any input event.
+    pub fn assets_loading(&self) -> bool {
+        self.assets.loading()
+    }
+
     pub fn library(&self) -> &Library {
         &self.lib
     }

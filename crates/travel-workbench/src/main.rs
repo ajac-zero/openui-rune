@@ -17,7 +17,7 @@ use rune::tok::{self, type_};
 use rune::{AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Phase {
     Idle,
     Streaming,
@@ -456,7 +456,45 @@ fn pump_network(state: &mut State) -> bool {
     changed
 }
 
-fn poll(state: &mut State, t: f64, _tx: &mut Tx) -> bool {
+/// Cadence at which a live network transport / image fetch is drained.
+/// The transport and asset workers are plain threads with no waker, so
+/// the host asks the shell for a poll while any of them is live.
+const LIVE_POLL: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// How long until `poll` next has work to do, or `None` when the app is
+/// fully at rest (the shell may then sleep indefinitely). Rune only runs
+/// `poll` on frames, and an idle window produces no frames, so every
+/// timer-driven state change MUST be backed by a `Tx::wake_after`.
+fn next_poll_in(state: &State, t: f64) -> Option<std::time::Duration> {
+    let until = |at: f64| std::time::Duration::from_secs_f64((at - t).max(0.0));
+    let mut wake: Option<std::time::Duration> = None;
+    let mut want = |d: std::time::Duration| wake = Some(wake.map_or(d, |w| w.min(d)));
+    if state.ui.controller.assets_loading() {
+        want(LIVE_POLL);
+    }
+    if state.mode == Mode::Network {
+        if state.transport.is_some() {
+            want(LIVE_POLL);
+        }
+    } else {
+        match state.phase {
+            Phase::Streaming => want(until(state.next_at)),
+            Phase::EditPending(at) => want(until(at)),
+            _ => {}
+        }
+    }
+    wake
+}
+
+fn poll(state: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let changed = poll_step(state, t);
+    if let Some(d) = next_poll_in(state, t) {
+        tx.wake_after(d);
+    }
+    changed
+}
+
+fn poll_step(state: &mut State, t: f64) -> bool {
     // Drain finished image fetches every frame (non-blocking); a
     // completed image must invalidate the window even when no stream
     // events arrive.
@@ -1035,6 +1073,138 @@ mod tests {
     fn tap_scrolled(rt: &mut Runtime<State>, frag: &str) {
         scroll_to(rt, frag);
         tap(rt, frag);
+    }
+
+    /// Drive a runtime like the OS shell does when there is no input:
+    /// frames happen ONLY when the app asked for a wake (`next_wake`),
+    /// and the clock jumps straight to that deadline. Returns the number
+    /// of frames produced; stops when the app is at rest (no wake
+    /// pending) or after `max_frames`.
+    fn run_hands_off(rt: &mut Runtime<State>, max_frames: usize) -> usize {
+        let mut frames = 0;
+        while frames < max_frames {
+            let Some(wait) = rt.next_wake() else { break };
+            rt.frame(wait.as_secs_f64());
+            frames += 1;
+        }
+        frames
+    }
+
+    fn replay_runtime() -> Runtime<State> {
+        let s = init();
+        assert_eq!(s.phase, Phase::Streaming);
+        let mut rt = Runtime::new(
+            s,
+            view,
+            (1240.0, 820.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        // Same hook the shell installs from AppSpec.poll.
+        rt.poll = Some(poll);
+        rt
+    }
+
+    /// Regression for the macOS "stuck at 0%/98%" bug: the replay used
+    /// to advance only inside `poll`, but `poll` only runs on frames and
+    /// an idle window makes none. With no input event at all, the
+    /// replay must schedule its own wakes and reach 100% + the model
+    /// edit.
+    #[test]
+    fn replay_completes_hands_off_without_any_input() {
+        let mut rt = replay_runtime();
+        rt.frame(0.0);
+        assert!(
+            rt.next_wake().is_some(),
+            "after the first frame the replay must have a wake pending \
+             (otherwise the shell sleeps forever at 0%)"
+        );
+        assert_eq!(rt.state.sent, 0);
+        let frames = run_hands_off(&mut rt, 5000);
+        assert!(frames > 10, "replay produced frames by itself: {frames}");
+        assert_eq!(
+            rt.state.sent,
+            program::PROGRAM.len(),
+            "every byte streamed with no input events"
+        );
+        assert_eq!(rt.state.phase, Phase::Done, "model edit applied too");
+        assert!(rt.state.ui.controller.finished());
+        // At rest afterwards: no wake pending, the loop may sleep.
+        assert!(
+            rt.next_wake().is_none(),
+            "no busy wake once complete: {:?}",
+            rt.next_wake()
+        );
+    }
+
+    /// The first frames must show progress strictly increasing in
+    /// small steps (not one jump), driven only by wakes.
+    #[test]
+    fn replay_progress_is_incremental_hands_off() {
+        let mut rt = replay_runtime();
+        rt.frame(0.0);
+        let mut last = 0;
+        let mut steps = 0;
+        for _ in 0..400 {
+            let Some(wait) = rt.next_wake() else { break };
+            rt.frame(wait.as_secs_f64());
+            let now = rt.state.sent;
+            assert!(now - last <= 40, "step of {} bytes at once", now - last);
+            if now > last {
+                steps += 1;
+            }
+            last = now;
+            if now >= program::PROGRAM.len() {
+                break;
+            }
+        }
+        assert!(steps > 50, "many incremental steps: {steps}");
+        assert_eq!(last, program::PROGRAM.len());
+    }
+
+    /// Network chunks arrive on a transport thread with no waker; the
+    /// poll must keep requesting wakes while the transport is live, so
+    /// a hands-off run reaches the end of the stream.
+    #[test]
+    fn network_stream_completes_hands_off() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = init();
+            s.phase = Phase::Idle;
+            s.endpoint = TextEdit::new(format!("{base}/raw"));
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.poll = Some(poll);
+            rt.frame(0.0);
+            rt.update(|st: &mut State, _: &mut Tx| connect(st));
+            rt.frame(0.0);
+            assert!(rt.next_wake().is_some(), "live transport keeps a wake pending");
+            let start = std::time::Instant::now();
+            while rt.state.transport.is_some() && start.elapsed().as_secs() < 20 {
+                // Real time passes between frames (the thread streams).
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                let wait = rt.next_wake().unwrap_or_default();
+                rt.frame(wait.as_secs_f64().max(0.001));
+            }
+            assert!(rt.state.transport.is_none(), "transport finished hands-off");
+            assert!(rt.state.net_done, "stream reached its end marker");
+            assert!(rt.state.ui.controller.finished());
+            assert!(rt.next_wake().is_none(), "at rest after the stream ends");
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
     }
 
     #[test]

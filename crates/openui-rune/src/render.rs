@@ -2571,8 +2571,10 @@ fn render_table<S: HostState + 'static>(
             .gap(8.0)
             .py(5.0);
         for (ci, data) in datas.iter().enumerate() {
-            let cell_key = cell_keys[ci][ri]
-                .clone()
+            let cell_key = cell_keys[ci]
+                .get(ri)
+                .cloned()
+                .flatten()
                 .unwrap_or_else(|| format!("{key}/row#{ri}/cell#{ci}"));
             if let Some(v) = data.get(ri) {
                 let numeric = s(cols[ci], "type") == "number" && !matches!(v, Value::Element(_));
