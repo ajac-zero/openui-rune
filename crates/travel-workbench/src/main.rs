@@ -624,13 +624,9 @@ fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
             switch_scene(state, DemoScene::Ops);
             true
         }
-        rune::Key::Text(t) if t == "r" || t == "R" => {
-            if state.mode == Mode::Replay {
-                restart(state);
-                true
-            } else {
-                false
-            }
+        rune::Key::Text(t) if (t == "r" || t == "R") && state.mode == Mode::Replay => {
+            restart(state);
+            true
         }
         _ => false,
     }
