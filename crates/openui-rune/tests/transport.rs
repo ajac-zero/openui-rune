@@ -446,3 +446,36 @@ fn relative_redirect_forms_resolve() {
         assert_eq!(joined_text(&events), expect, "{start} redirect form");
     }
 }
+
+#[test]
+fn garbled_sse_junk_and_tiny_splits_still_reassemble_exactly() {
+    let server = ServerGuard::start();
+    let mut clean = start_stream(StreamConfig::new(server.url("sse"), StreamFormat::Sse), 1);
+    let clean_events = collect_until_terminal(&mut clean, Duration::from_secs(30));
+    let mut h = start_stream(
+        StreamConfig::new(server.url("sse-garbled"), StreamFormat::Sse),
+        2,
+    );
+    let events = collect_until_terminal(&mut h, Duration::from_secs(30));
+    assert!(
+        matches!(events.last(), Some(TransportEvent::Done)),
+        "garbled stream still ends cleanly: {:?}",
+        events.last()
+    );
+    let text = joined_text(&events);
+    assert_eq!(
+        text,
+        joined_text(&clean_events),
+        "junk events (comments, unknown events, truncated/unknown-type envelopes) \
+         contributed nothing and 13-byte TCP splits lost nothing"
+    );
+    assert!(!text.contains("truncated envelope") && !text.contains("not source"));
+    assert!(!text.contains('\u{FFFD}'));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, TransportEvent::Edit(_)))
+            .count(),
+        1
+    );
+}

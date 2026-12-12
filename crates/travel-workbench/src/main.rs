@@ -17,7 +17,7 @@ use rune::tok::{self, type_};
 use rune::{AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Phase {
     Idle,
     Streaming,
@@ -355,6 +355,29 @@ fn finish_document(state: &mut State) {
     resolve(state);
 }
 
+/// Adopt a complete final document (network `final` event or a model
+/// re-send): subject to the adoption policy, user-edited values are
+/// transplanted into it so typing/sliders/checkboxes survive.
+fn apply_final(state: &mut State, t: &str) {
+    let mut fresh = openui_rune::Controller::new();
+    *fresh.policy_mut() = state.ui.controller.policy().clone();
+    fresh.set_source(t, true);
+    state.staged = None;
+    if adoption_acceptable(&fresh, true) {
+        transplant_user_values(&state.ui.controller, &mut fresh, &state.ui.edited_fields);
+        state.net_incomplete = fresh.parse_incomplete();
+        state.ui.controller = fresh;
+        state.net_prior_retained = false;
+        state.ui.sync_edits();
+        resolve(state);
+    } else {
+        state.net_incomplete = true;
+        state.net_prior_retained = true;
+        state.net_error =
+            Some("final document was malformed or incomplete — previous UI retained".to_string());
+    }
+}
+
 /// Drain transport events into the controller. Returns true when UI
 /// state changed. Generation fencing lives in the handle: after a
 /// restart/stop, stale events are dropped by generation mismatch.
@@ -393,29 +416,7 @@ fn pump_network(state: &mut State) -> bool {
                 // atomically, fully finished, with user values
                 // transplanted before sync/queries.
                 text_buf.clear();
-                let mut fresh = openui_rune::Controller::new();
-                *fresh.policy_mut() = state.ui.controller.policy().clone();
-                fresh.set_source(&t, true);
-                state.staged = None;
-                if adoption_acceptable(&fresh, true) {
-                    transplant_user_values(
-                        &state.ui.controller,
-                        &mut fresh,
-                        &state.ui.edited_fields,
-                    );
-                    state.net_incomplete = fresh.parse_incomplete();
-                    state.ui.controller = fresh;
-                    state.net_prior_retained = false;
-                    state.ui.sync_edits();
-                    resolve(state);
-                } else {
-                    state.net_incomplete = true;
-                    state.net_prior_retained = true;
-                    state.net_error = Some(
-                        "final document was malformed or incomplete — previous UI retained"
-                            .to_string(),
-                    );
-                }
+                apply_final(state, &t);
                 state.net_done = true;
                 terminal = true;
                 changed = true;
@@ -456,7 +457,107 @@ fn pump_network(state: &mut State) -> bool {
     changed
 }
 
-fn poll(state: &mut State, t: f64, _tx: &mut Tx) -> bool {
+/// Cadence at which a live network transport / image fetch is drained.
+/// The transport and asset workers are plain threads with no waker, so
+/// the host asks the shell for a poll while any of them is live.
+const LIVE_POLL: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// Floor for every scheduled wake: a zero or near-zero `wake_after`
+/// turns the shell loop at display rate for no benefit (each turn is a
+/// poll, a commit check and, uncovered, a redraw request). Deadlines
+/// closer than this simply fire at this cadence instead.
+const MIN_WAKE: std::time::Duration = LIVE_POLL;
+
+/// How long until `poll` next has work to do, or `None` when the app is
+/// fully at rest (the shell may then sleep indefinitely). Rune only runs
+/// `poll` on frames, and an idle window produces no frames, so every
+/// timer-driven state change MUST be backed by a `Tx::wake_after` —
+/// but at rest (`Done`/`Idle`/`Held`, nothing loading) nothing is
+/// scheduled: a paused or finished app must cost 0% CPU, not a
+/// perpetual timer.
+fn next_poll_in(state: &State, t: f64) -> Option<std::time::Duration> {
+    let until = |at: f64| std::time::Duration::from_secs_f64((at - t).max(0.0));
+    let mut wake: Option<std::time::Duration> = None;
+    let mut want = |d: std::time::Duration| {
+        let d = d.max(MIN_WAKE);
+        wake = Some(wake.map_or(d, |w| w.min(d)));
+    };
+    // Paused means paused: no asset polling either (fetches still land
+    // on the next frame from input or resume).
+    if state.phase != Phase::Held && state.ui.controller.assets_loading() {
+        want(LIVE_POLL);
+    }
+    if state.mode == Mode::Network {
+        if state.transport.is_some() {
+            want(LIVE_POLL);
+        }
+    } else {
+        match state.phase {
+            Phase::Streaming => want(until(state.next_at)),
+            Phase::EditPending(at) => want(until(at)),
+            _ => {}
+        }
+    }
+    wake
+}
+
+/// Native, keyboard-first control over the arriving stream: pause the
+/// replay mid-flight (the half-built native UI stays fully interactive),
+/// resume it, or step it one chunk at a time. Returns true if handled.
+fn toggle_pause(state: &mut State) -> bool {
+    if state.mode != Mode::Replay || state.sent >= program::PROGRAM.len() {
+        return false;
+    }
+    match state.phase {
+        Phase::Streaming => state.phase = Phase::Held,
+        Phase::Held => {
+            state.phase = Phase::Streaming;
+            state.next_at = 0.0;
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn step_once(state: &mut State) -> bool {
+    if state.mode != Mode::Replay
+        || state.phase != Phase::Held
+        || state.sent >= program::PROGRAM.len()
+    {
+        return false;
+    }
+    let end = next_boundary(state.sent);
+    push_up_to(state, end);
+    if state.sent >= program::PROGRAM.len() {
+        // Stepped onto the final chunk: hand over to the timed path so
+        // the pending model edit is scheduled instead of stranding
+        // the replay in Held at 100%.
+        state.phase = Phase::Streaming;
+        state.next_at = 0.0;
+    }
+    true
+}
+
+fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
+    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
+        return false;
+    }
+    match &ev.key {
+        rune::Key::Text(t) if t == " " => toggle_pause(state),
+        rune::Key::Right => step_once(state),
+        _ => false,
+    }
+}
+
+fn poll(state: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let changed = poll_step(state, t);
+    if let Some(d) = next_poll_in(state, t) {
+        tx.wake_after(d);
+    }
+    changed
+}
+
+fn poll_step(state: &mut State, t: f64) -> bool {
     // Drain finished image fetches every frame (non-blocking); a
     // completed image must invalidate the window even when no stream
     // events arrive.
@@ -529,6 +630,12 @@ fn status_line(state: &State) -> String {
     let pct = (state.sent * 100).checked_div(total).unwrap_or(0);
     match state.phase {
         Phase::Idle => "Press Play — deterministic replay, no model or network".to_string(),
+        Phase::Held if state.sent < total => {
+            format!(
+                "⏸ Replay paused at {pct}% ({}) — Space resumes, → steps one chunk · the form below stays fully usable",
+                state.sent
+            )
+        }
         Phase::Streaming | Phase::Held => {
             format!(
                 "● Deterministic replay streaming… {pct}% ({}) — not live AI · try typing in the form below now",
@@ -610,9 +717,28 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .on_press(|s: &mut State, _tx: &mut Tx| restart(s))
         .build(&kit)
         .key("play-replay");
+    let pause_btn = (state.mode == Mode::Replay
+        && state.sent < program::PROGRAM.len()
+        && matches!(state.phase, Phase::Streaming | Phase::Held))
+    .then(|| {
+        let label = if state.phase == Phase::Held {
+            "▶ Resume (Space)"
+        } else {
+            "⏸ Pause (Space)"
+        };
+        Button::new(label)
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Regular)
+            .on_press(|s: &mut State, _tx: &mut Tx| {
+                toggle_pause(s);
+            })
+            .build(&kit)
+            .key("pause-replay")
+    });
     let header = col().key("demo-header").w_full().gap(4.0).px(18.0).pt(14.0)
         .child(row().w_full().gap(12.0).center_y()
             .child(text("Burn the Chat — OpenUI in Rune").font(type_::TITLE).color(t.text).grow(1.0))
+            .children(pause_btn)
             .child(play))
         .child(text("AI answers with a native interface, not a wall of text. The OpenUI source streams in on the right; the real native UI renders on the left, progressively.")
             .font(type_::BODY).color(t.text_secondary).w_full().wrap())
@@ -907,6 +1033,7 @@ fn main() {
             ("showcase", scene_showcase as fn(&mut State)),
         ],
         poll: Some(poll),
+        on_key: Some(on_key),
         ..AppSpec::new(
             "OpenUI Rune — Travel Workbench",
             (1240.0, 820.0),
@@ -1035,6 +1162,541 @@ mod tests {
     fn tap_scrolled(rt: &mut Runtime<State>, frag: &str) {
         scroll_to(rt, frag);
         tap(rt, frag);
+    }
+
+    /// Drive a runtime like the OS shell does when there is no input:
+    /// frames happen ONLY when the app asked for a wake (`next_wake`),
+    /// and the clock jumps straight to that deadline. Returns the number
+    /// of frames produced; stops when the app is at rest (no wake
+    /// pending) or after `max_frames`.
+    fn run_hands_off(rt: &mut Runtime<State>, max_frames: usize) -> usize {
+        let mut frames = 0;
+        while frames < max_frames {
+            let Some(wait) = rt.next_wake() else { break };
+            rt.frame(wait.as_secs_f64());
+            frames += 1;
+        }
+        frames
+    }
+
+    fn replay_runtime() -> Runtime<State> {
+        let s = init();
+        assert_eq!(s.phase, Phase::Streaming);
+        let mut rt = Runtime::new(
+            s,
+            view,
+            (1240.0, 820.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        // Same hook the shell installs from AppSpec.poll.
+        rt.poll = Some(poll);
+        rt
+    }
+
+    /// Regression for the macOS "stuck at 0%/98%" bug: the replay used
+    /// to advance only inside `poll`, but `poll` only runs on frames and
+    /// an idle window makes none. With no input event at all, the
+    /// replay must schedule its own wakes and reach 100% + the model
+    /// edit.
+    #[test]
+    fn replay_completes_hands_off_without_any_input() {
+        let mut rt = replay_runtime();
+        rt.frame(0.0);
+        assert!(
+            rt.next_wake().is_some(),
+            "after the first frame the replay must have a wake pending \
+             (otherwise the shell sleeps forever at 0%)"
+        );
+        assert_eq!(rt.state.sent, 0);
+        let frames = run_hands_off(&mut rt, 5000);
+        assert!(frames > 10, "replay produced frames by itself: {frames}");
+        assert_eq!(
+            rt.state.sent,
+            program::PROGRAM.len(),
+            "every byte streamed with no input events"
+        );
+        assert_eq!(rt.state.phase, Phase::Done, "model edit applied too");
+        assert!(rt.state.ui.controller.finished());
+        // At rest afterwards: no wake pending, the loop may sleep.
+        assert!(
+            rt.next_wake().is_none(),
+            "no busy wake once complete: {:?}",
+            rt.next_wake()
+        );
+    }
+
+    /// The first frames must show progress strictly increasing in
+    /// small steps (not one jump), driven only by wakes.
+    #[test]
+    fn replay_progress_is_incremental_hands_off() {
+        let mut rt = replay_runtime();
+        rt.frame(0.0);
+        let mut last = 0;
+        let mut steps = 0;
+        for _ in 0..400 {
+            let Some(wait) = rt.next_wake() else { break };
+            rt.frame(wait.as_secs_f64());
+            let now = rt.state.sent;
+            assert!(now - last <= 40, "step of {} bytes at once", now - last);
+            if now > last {
+                steps += 1;
+            }
+            last = now;
+            if now >= program::PROGRAM.len() {
+                break;
+            }
+        }
+        assert!(steps > 50, "many incremental steps: {steps}");
+        assert_eq!(last, program::PROGRAM.len());
+    }
+
+    /// Network chunks arrive on a transport thread with no waker; the
+    /// poll must keep requesting wakes while the transport is live, so
+    /// a hands-off run reaches the end of the stream.
+    #[test]
+    fn network_stream_completes_hands_off() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = init();
+            s.phase = Phase::Idle;
+            s.endpoint = TextEdit::new(format!("{base}/raw"));
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.poll = Some(poll);
+            rt.frame(0.0);
+            rt.update(|st: &mut State, _: &mut Tx| connect(st));
+            rt.frame(0.0);
+            assert!(
+                rt.next_wake().is_some(),
+                "live transport keeps a wake pending"
+            );
+            let start = std::time::Instant::now();
+            while rt.state.transport.is_some() && start.elapsed().as_secs() < 20 {
+                // Real time passes between frames (the thread streams).
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                let wait = rt.next_wake().unwrap_or_default();
+                rt.frame(wait.as_secs_f64().max(0.001));
+            }
+            assert!(rt.state.transport.is_none(), "transport finished hands-off");
+            assert!(rt.state.net_done, "stream reached its end marker");
+            assert!(rt.state.ui.controller.finished());
+            assert!(rt.next_wake().is_none(), "at rest after the stream ends");
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// Priority 2: while the replay is still arriving, type, toggle a
+    /// checkbox and move the slider; the rest of the stream (driven by its
+    /// own wakes), the model edit and a full model re-send of the same
+    /// form must neither erase values nor steal focus.
+    #[test]
+    fn midstream_form_state_survives_stream_edit_and_resend() {
+        use openui_lang::Value;
+        let mut s = init();
+        s.phase = Phase::Held;
+        push_up_to(&mut s, program::PROGRAM.len() * 93 / 100);
+        let mut rt = Runtime::new(
+            s,
+            view,
+            (1240.0, 820.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        let name_key = draft_of(&rt, "name");
+
+        tap_scrolled(&mut rt, "interestsCheck#0/item#1");
+        let interests = rt.state.ui.controller.state_value("$interests");
+        assert!(
+            format!("{interests:?}").contains("food"),
+            "checkbox toggled mid-stream: {interests:?}"
+        );
+        scroll_to(&mut rt, "Slider@budgetSlider");
+        let slider_key = rt
+            .find_all_by_role("slider", "Total budget")
+            .into_iter()
+            .next()
+            .and_then(|i| i.key)
+            .expect("budget slider");
+        rt.update(|_, tx| tx.focus(&slider_key, true));
+        rt.frame(0.0);
+        press(&mut rt, rune::Key::Right);
+        press(&mut rt, rune::Key::Right);
+        assert_eq!(
+            rt.state.ui.controller.state_value("$budget"),
+            Value::List(vec![Value::Num(2000.0)])
+        );
+        tap_scrolled(&mut rt, "Input@nameInput");
+        let base = rt.state.ui.edits[&name_key].text.clone();
+        type_text(&mut rt, "Ann");
+        let typed = format!("{base}Ann");
+        assert_eq!(rt.state.ui.edits[&name_key].text, typed);
+
+        // Resume the stream hands-off through finish + model edit.
+        rt.update(|st: &mut State, _: &mut Tx| {
+            st.phase = Phase::Streaming;
+            st.next_at = 0.0;
+        });
+        rt.frame(0.0);
+        run_hands_off(&mut rt, 5000);
+        assert_eq!(rt.state.phase, Phase::Done);
+        let check = |rt: &Runtime<State>, text: &str, when: &str| {
+            assert_eq!(
+                rt.state.ui.controller.state_value("$budget"),
+                Value::List(vec![Value::Num(2000.0)]),
+                "slider value kept {when}"
+            );
+            let i = rt.state.ui.controller.state_value("$interests");
+            assert!(
+                format!("{i:?}").contains("food"),
+                "checkbox kept {when}: {i:?}"
+            );
+            assert_eq!(rt.state.ui.edits[&name_key].text, text, "text kept {when}");
+            assert!(
+                focused(rt).contains("Input@nameInput"),
+                "focus kept {when}: {}",
+                focused(rt)
+            );
+        };
+        check(&rt, &typed, "after stream end + model edit");
+        type_text(&mut rt, "!");
+        let typed = format!("{typed}!");
+        assert_eq!(rt.state.ui.edits[&name_key].text, typed);
+
+        // Model re-sends the whole same form.
+        rt.update(|st: &mut State, _: &mut Tx| apply_final(st, program::PROGRAM));
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        check(&rt, &typed, "after full re-send");
+        type_text(&mut rt, "?");
+        assert_eq!(rt.state.ui.edits[&name_key].text, format!("{typed}?"));
+    }
+
+    /// Real-network reconnect, hands-off: a dropped SSE stream keeps the
+    /// prior document and reports failure; pressing Connect again to a
+    /// hostile (junk + tiny TCP splits) SSE stream completes by itself
+    /// and the user's typing survives the adoption.
+    #[test]
+    fn sse_reconnect_after_drop_and_garbled_stream_complete_hands_off() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = init();
+            s.phase = Phase::Held;
+            push_up_to(&mut s, program::PROGRAM.len());
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.poll = Some(poll);
+            rt.frame(0.0);
+            let name_key = draft_of(&rt, "name");
+            tap_scrolled(&mut rt, "Input@nameInput");
+            type_text(&mut rt, "Zed");
+            let typed = rt.state.ui.edits[&name_key].text.clone();
+
+            let drive = |rt: &mut Runtime<State>| {
+                let start = std::time::Instant::now();
+                while rt.state.transport.is_some() && start.elapsed().as_secs() < 30 {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    // Frames must come from the app's own wakes, never
+                    // from test-injected input: while the transport is
+                    // live a wake is always pending.
+                    let wait = rt
+                        .next_wake()
+                        .expect("live transport keeps a wake pending (hands-off)");
+                    rt.frame(wait.as_secs_f64().max(0.001));
+                }
+                assert!(rt.state.transport.is_none(), "transport ended");
+            };
+            // 1. Drop: SSE EOF without done.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/drop"));
+                connect(st);
+            });
+            rt.frame(0.0);
+            drive(&mut rt);
+            assert!(rt.state.net_error.is_some(), "drop reported as failure");
+            assert!(rt.state.ui.controller.tree().is_some(), "prior UI retained");
+            assert_eq!(rt.state.ui.edits[&name_key].text, typed);
+            // 2. Reconnect to the hostile stream.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/sse-garbled"));
+                connect(st);
+            });
+            rt.frame(0.0);
+            assert!(rt.state.net_error.is_none(), "reconnect clears the error");
+            drive(&mut rt);
+            assert!(rt.state.net_done, "garbled stream reached done");
+            assert!(rt.state.net_error.is_none(), "{:?}", rt.state.net_error);
+            assert!(!rt.state.net_incomplete);
+            assert!(rt.state.ui.controller.finished());
+            assert!(
+                !rt.state
+                    .ui
+                    .controller
+                    .source()
+                    .contains("truncated envelope"),
+                "junk never reached the source"
+            );
+            assert_eq!(
+                rt.state.ui.edits[&name_key].text, typed,
+                "typed text survives reconnect adoption"
+            );
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// Native mid-stream interaction: Space pauses the arriving stream
+    /// (the app goes fully idle — no wake pending), the half-built form
+    /// stays usable, → steps one chunk, Space resumes to the end.
+    #[test]
+    fn space_pauses_steps_and_resumes_stream_midstream() {
+        let mut rt = replay_runtime();
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        // Run until ~half way, hands-off.
+        while rt.state.sent < program::PROGRAM.len() / 2 {
+            let w = rt.next_wake().expect("stream has wakes");
+            rt.frame(w.as_secs_f64());
+        }
+        press(&mut rt, rune::Key::Text(" ".into()));
+        assert_eq!(rt.state.phase, Phase::Held, "Space pauses");
+        let at = rt.state.sent;
+        // Let in-flight reveal animations settle; then fully idle.
+        for _ in 0..600 {
+            match rt.next_wake() {
+                Some(w) => rt.frame(w.as_secs_f64().max(1.0 / 60.0)),
+                None => break,
+            };
+        }
+        assert!(
+            rt.next_wake().is_none(),
+            "paused stream settles to fully idle: {:?}",
+            rt.next_wake()
+        );
+        rt.frame(5.0);
+        assert_eq!(rt.state.sent, at, "no progress while paused");
+        assert!(status_line(&rt.state).contains("paused"));
+        press(&mut rt, rune::Key::Right);
+        assert!(
+            rt.state.sent > at && rt.state.sent - at <= 40,
+            "→ steps a chunk"
+        );
+        assert_eq!(rt.state.phase, Phase::Held, "still paused after a step");
+        press(&mut rt, rune::Key::Text(" ".into()));
+        assert_eq!(rt.state.phase, Phase::Streaming, "Space resumes");
+        run_hands_off(&mut rt, 5000);
+        assert_eq!(rt.state.phase, Phase::Done);
+        assert_eq!(rt.state.sent, program::PROGRAM.len());
+    }
+
+    /// The Space pause shortcut must not eat a typed space: AppSpec
+    /// `on_key` only sees keys the focused control did not handle, so
+    /// with the name field focused Space types and → does not step
+    /// the stream out from under the caret; after blur, Space pauses
+    /// again and stepping onto the final chunk hands over to the
+    /// timed edit instead of stranding in Held at 100%.
+    #[test]
+    fn space_types_in_focused_field_and_only_pauses_when_unfocused() {
+        let mut s = init();
+        s.phase = Phase::Held;
+        push_up_to(&mut s, program::PROGRAM.len() * 93 / 100);
+        let mut rt = Runtime::new(
+            s,
+            view,
+            (1240.0, 820.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.poll = Some(poll);
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        let name_key = draft_of(&rt, "name");
+        tap_scrolled(&mut rt, "Input@nameInput");
+        assert!(focused(&rt).contains("Input@nameInput"));
+        let sent_before = rt.state.sent;
+        type_text(&mut rt, "A B");
+        assert!(
+            rt.state.ui.edits[&name_key].text.ends_with("A B"),
+            "space typed into the focused field: {:?}",
+            rt.state.ui.edits[&name_key].text
+        );
+        assert_eq!(rt.state.phase, Phase::Held, "typing did not pause/resume");
+        assert_eq!(
+            rt.state.sent, sent_before,
+            "typing did not advance the stream"
+        );
+        // Blur: shortcuts reach the app again.
+        rt.update(|_: &mut State, tx: &mut Tx| tx.blur());
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, rune::Key::Text(" ".into()));
+        assert_eq!(
+            rt.state.phase,
+            Phase::Streaming,
+            "Space resumes when unfocused"
+        );
+        press(&mut rt, rune::Key::Text(" ".into()));
+        assert_eq!(rt.state.phase, Phase::Held, "Space pauses again");
+        // Step (unfocused) onto the final chunk.
+        for _ in 0..200 {
+            if rt.state.sent >= program::PROGRAM.len() {
+                break;
+            }
+            press(&mut rt, rune::Key::Right);
+        }
+        assert_eq!(rt.state.sent, program::PROGRAM.len());
+        assert!(
+            matches!(rt.state.phase, Phase::Streaming | Phase::EditPending(_)),
+            "final step hands over to the timed edit path, got {:?}",
+            rt.state.phase
+        );
+        run_hands_off(&mut rt, 5000);
+        assert_eq!(
+            rt.state.phase,
+            Phase::Done,
+            "model edit applied after stepping to the end"
+        );
+    }
+
+    /// Steady-state CPU guard, unit level: `next_poll_in` is the ONLY
+    /// source of `wake_after` calls, so it must return `None` in every
+    /// at-rest phase (Done/Idle/Held with nothing loading) and must
+    /// never return a zero/near-zero delay while work is pending. A
+    /// perpetual wake here is a perpetual timer in the windowed shell:
+    /// every wake is a poll turn and, uncovered, a redraw request.
+    #[test]
+    fn next_poll_in_is_none_at_rest_and_floored_while_streaming() {
+        use std::time::Duration;
+        let t = 10.0;
+        let mut s = init();
+        for phase in [Phase::Done, Phase::Idle, Phase::Held] {
+            s.phase = phase;
+            assert_eq!(
+                next_poll_in(&s, t),
+                None,
+                "{phase:?} at rest must schedule no wake"
+            );
+        }
+        // Streaming: the 50 ms chunk cadence, and past-due deadlines
+        // floor at MIN_WAKE instead of collapsing to zero.
+        s.phase = Phase::Streaming;
+        s.next_at = t + 0.05;
+        assert_eq!(next_poll_in(&s, t), Some(Duration::from_millis(50)));
+        s.next_at = t - 5.0;
+        assert_eq!(
+            next_poll_in(&s, t),
+            Some(MIN_WAKE),
+            "past-due streaming deadline floors, never zero"
+        );
+        s.next_at = t + 0.001;
+        assert_eq!(
+            next_poll_in(&s, t),
+            Some(MIN_WAKE),
+            "near-due streaming deadline floors, never near-zero"
+        );
+        // EditPending: remaining time when far, floored when due.
+        s.phase = Phase::EditPending(t + 2.5);
+        assert_eq!(next_poll_in(&s, t), Some(Duration::from_millis(2500)));
+        s.phase = Phase::EditPending(t - 1.0);
+        assert_eq!(
+            next_poll_in(&s, t),
+            Some(MIN_WAKE),
+            "past-due edit deadline floors, never zero"
+        );
+        assert!(MIN_WAKE >= Duration::from_millis(30));
+    }
+
+    /// Steady-state CPU guard, runtime level: after the replay reaches
+    /// Done hands-off and framework animations settle, the runtime
+    /// must hold no pending wake at all — and producing further frames
+    /// by hand must not schedule one. Same for the Idle start state.
+    /// (Animations schedule their own short wakes while settling;
+    /// once settled, our poll must add none.)
+    #[test]
+    fn done_and_idle_steady_states_schedule_no_wake() {
+        fn settle(rt: &mut Runtime<State>) {
+            for _ in 0..2000 {
+                match rt.next_wake() {
+                    Some(w) => {
+                        rt.frame(w.as_secs_f64().max(1.0 / 60.0));
+                    }
+                    None => break,
+                }
+            }
+        }
+        let mut rt = replay_runtime();
+        rt.frame(0.0);
+        run_hands_off(&mut rt, 5000);
+        assert_eq!(rt.state.phase, Phase::Done);
+        settle(&mut rt);
+        assert!(
+            rt.next_wake().is_none(),
+            "Done at steady state holds no wake: {:?}",
+            rt.next_wake()
+        );
+        rt.frame(5.0);
+        rt.frame(5.0);
+        assert!(
+            rt.next_wake().is_none(),
+            "extra Done frames schedule no wake: {:?}",
+            rt.next_wake()
+        );
+        assert_eq!(rt.state.phase, Phase::Done);
+
+        let s = State {
+            phase: Phase::Idle,
+            ..Default::default()
+        };
+        let mut rt = Runtime::new(
+            s,
+            view,
+            (1240.0, 820.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        settle(&mut rt);
+        assert!(
+            rt.next_wake().is_none(),
+            "Idle at steady state holds no wake: {:?}",
+            rt.next_wake()
+        );
+        rt.frame(5.0);
+        assert!(
+            rt.next_wake().is_none(),
+            "extra Idle frames schedule no wake"
+        );
     }
 
     #[test]
