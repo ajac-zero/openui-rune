@@ -83,6 +83,14 @@ impl Policy {
     /// Why this image URL may not be fetched, or `None` when the host
     /// policy allows it. Secret-free; safe to show in the UI.
     pub fn image_url_error(&self, url: &str) -> Option<String> {
+        // Embedded `data:` image URIs fetch nothing: they are allowed
+        // for a fixed image mediatype list under the same decoded-size
+        // cap as remote images (strict base64 validation happens once
+        // at decode, in `assets`). Everything else about `data:` —
+        // and every non-image scheme below — stays refused.
+        if url.len() >= 5 && url[..5].eq_ignore_ascii_case("data:") {
+            return assets::data_uri_error(url).map(|why| format!("image URL refused ({why})"));
+        }
         // Fail closed: an unparseable URL is refused, never allowed by
         // default. (Regression: `%%%CANARY…` once slipped through `?`.)
         let Ok(u) = url::Url::parse(url) else {

@@ -91,19 +91,19 @@ pub const INFO: &[ComponentInfo] = &[
         name: "Image",
         support: Native,
         props: &["alt", "src"],
-        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded)",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, loopback http when the host opts in, or embedded data: URIs under the same caps); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded)",
     },
     ComponentInfo {
         name: "ImageBlock",
         support: Native,
         props: &["src", "alt"],
-        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded)",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, loopback http when the host opts in, or embedded data: URIs under the same caps); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded)",
     },
     ComponentInfo {
         name: "ImageGallery",
         support: Native,
         props: &["images"],
-        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); thumbnails in a wrapping row",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, loopback http when the host opts in, or embedded data: URIs under the same caps); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); thumbnails in a wrapping row",
     },
     ComponentInfo {
         name: "CodeBlock",
@@ -437,7 +437,7 @@ pub const INFO: &[ComponentInfo] = &[
         name: "ListItem",
         support: Native,
         props: &["title", "subtitle", "image", "actionLabel", "action"],
-        notes: "image thumbnail loaded and decoded (raster or SVG) under the same host policy as Image; blocked/failed thumbs show an honest panel; an action without an actionLabel makes the whole item the press target with a chevron affordance",
+        notes: "image thumbnail loaded and decoded (raster or SVG) under the same host policy as Image (embedded data: URIs included); blocked/failed thumbs show an honest panel; an action without an actionLabel makes the whole item the press target with a chevron affordance",
     },
     ComponentInfo {
         name: "Text",
@@ -489,13 +489,13 @@ pub const INFO: &[ComponentInfo] = &[
             "layout",
             "imageSize",
         ],
-        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); layout row/column and imageSize applied",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, loopback http when the host opts in, or embedded data: URIs under the same caps); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); layout row/column and imageSize applied",
     },
     ComponentInfo {
         name: "ImageTextLarge",
         support: Native,
         props: &["src", "alt", "title", "subtitle", "bold"],
-        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); large contained image above title/subtitle",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, loopback http when the host opts in, or embedded data: URIs under the same caps); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); large contained image above title/subtitle",
     },
     ComponentInfo {
         name: "SnippetCardBlock",
@@ -651,17 +651,73 @@ pub const CATALOG: &[&str] = &[
     "Modal",
 ];
 
+/// Catalog components a demo-program source uses, as `Name(`
+/// occurrences at a word boundary (so `Text(` does not match inside
+/// `IconText(`). Purely textual, generated, never hand-written: the
+/// `coverage` binary and the README tests derive the demo-scene
+/// marks from the actual program sources with this function.
+pub fn components_used_in(source: &str) -> Vec<&'static str> {
+    CATALOG
+        .iter()
+        .copied()
+        .filter(|name| {
+            let needle = format!("{name}(");
+            source.match_indices(&needle).any(|(at, _)| {
+                at == 0
+                    || !source[..at]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            })
+        })
+        .collect()
+}
+
+/// The README "Gallery scene" component list, generated from the
+/// gallery program source with [`components_used_in`]. A test in
+/// `travel-workbench` fails if the scene stops using a component
+/// this block claims (or starts using one it does not claim).
+pub fn gallery_markdown(source: &str) -> String {
+    let used = components_used_in(source);
+    format!(
+        "Components exercised by the gallery scene (generated from `gallery_program.rs`): {}.\n",
+        used.join(", ")
+    )
+}
+
 /// The README support-matrix block, generated from [`INFO`] + [`CATALOG`]
 /// so the published table can never drift from the audited code. The
 /// `coverage` binary prints exactly this; a test requires the README to
 /// contain it verbatim between its generated markers. Edit [`INFO`]
 /// notes/classifications, then regenerate — never hand-edit the block.
-pub fn coverage_markdown() -> String {
-    fn cell_names(support: Support) -> String {
-        let names: Vec<&str> = CATALOG
+///
+/// `scenes` are `(tag, source)` pairs for the bundled demo programs
+/// (tags `T` travel, `O` ops, `G` gallery); a component used in a
+/// scene source carries a `(T/O/G)` suffix listing the tags whose
+/// scenes use it. [`coverage_markdown`] passes no scenes.
+pub fn coverage_markdown_with_scenes(scenes: &[(&str, &str)]) -> String {
+    fn cell_names(support: Support, scenes: &[(&str, &str)]) -> String {
+        let scene_of: Vec<Vec<&str>> = CATALOG
             .iter()
-            .filter(|n| info(n).is_some_and(|i| i.support == support))
-            .copied()
+            .map(|name| {
+                scenes
+                    .iter()
+                    .filter(|(_, src)| components_used_in(src).contains(name))
+                    .map(|(tag, _)| *tag)
+                    .collect()
+            })
+            .collect();
+        let names: Vec<String> = CATALOG
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| info(n).is_some_and(|i| i.support == support))
+            .map(|(i, n)| {
+                if scene_of[i].is_empty() {
+                    (*n).to_string()
+                } else {
+                    format!("{}({})", n, scene_of[i].join("/"))
+                }
+            })
             .collect();
         if names.is_empty() {
             "— none".to_string()
@@ -687,8 +743,13 @@ pub fn coverage_markdown() -> String {
         out.push_str(&format!(
             "| {label} | {} | {} |\n",
             count(support),
-            cell_names(support)
+            cell_names(support, scenes)
         ));
+    }
+    if !scenes.is_empty() {
+        out.push_str(
+            "\nScene suffixes (generated by scanning the demo program sources): (T) travel scene, (O) ops scene, (G) gallery scene. No suffix means the component appears in no demo scene.\n",
+        );
     }
     out.push_str("\nPartial gaps (verbatim from `registry.rs` notes):\n\n");
     for name in CATALOG {
@@ -698,6 +759,11 @@ pub fn coverage_markdown() -> String {
         }
     }
     out
+}
+
+/// [`coverage_markdown_with_scenes`] with no demo scenes (no suffixes).
+pub fn coverage_markdown() -> String {
+    coverage_markdown_with_scenes(&[])
 }
 
 pub fn info(name: &str) -> Option<&'static ComponentInfo> {
@@ -750,6 +816,27 @@ mod tests {
     /// byte, between its markers — regenerate with
     /// `cargo run -p openui-rune --bin coverage` after classification
     /// changes. This keeps the published counts honest by construction.
+    /// Demo program sources by scene tag, read from the sibling demo
+    /// crate so the generated suffixes always reflect the code.
+    fn demo_scene_sources() -> Vec<(String, String)> {
+        let base = format!(
+            "{}/../../crates/travel-workbench/src",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        [
+            ("T", format!("{base}/program.rs")),
+            ("O", format!("{base}/ops_program.rs")),
+            ("G", format!("{base}/gallery_program.rs")),
+        ]
+        .into_iter()
+        .map(|(tag, path)| {
+            let src = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read demo source {path}: {e}"));
+            (tag.to_string(), src)
+        })
+        .collect()
+    }
+
     #[test]
     fn readme_coverage_block_matches_generated() {
         let readme_path = format!("{}/../../README.md", env!("CARGO_MANIFEST_DIR"));
@@ -761,12 +848,31 @@ mod tests {
             .split_once(start)
             .and_then(|(_, rest)| rest.split_once(end).map(|(b, _)| b))
             .unwrap_or_else(|| panic!("README missing coverage markers:\n{readme_path}"));
+        let owned = demo_scene_sources();
+        let scenes: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(t, s)| (t.as_str(), s.as_str()))
+            .collect();
         assert_eq!(
             block.trim(),
-            coverage_markdown().trim(),
+            coverage_markdown_with_scenes(&scenes).trim(),
             "README coverage block is stale; regenerate with \
              `cargo run -q -p openui-rune --bin coverage` and splice \
              between the coverage markers"
+        );
+        // The gallery component list is generated the same way.
+        let gstart = "<!-- gallery:generated:start -->";
+        let gend = "<!-- gallery:generated:end -->";
+        let gblock = readme
+            .split_once(gstart)
+            .and_then(|(_, rest)| rest.split_once(gend).map(|(b, _)| b))
+            .unwrap_or_else(|| panic!("README missing gallery markers:\n{readme_path}"));
+        let gallery_src = &owned[2].1;
+        assert_eq!(
+            gblock.trim(),
+            gallery_markdown(gallery_src).trim(),
+            "README gallery block is stale; regenerate with \
+             `cargo run -q -p openui-rune --bin coverage -- --readme README.md`"
         );
     }
 

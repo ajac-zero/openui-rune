@@ -392,11 +392,119 @@ fn resolve_redirect(base: &url::Url, location: &str, policy: &Policy) -> Result<
     Ok(next)
 }
 
+/// Mediatypes an embedded `data:` image URI may carry. Raster types
+/// match the decoders below; SVG rides the same bounded resvg path.
+const DATA_URI_IMAGE_TYPES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+    "image/svg+xml",
+];
+
+/// Why a `data:` URI may not be used as an image, or `None` when it
+/// may (see [`Policy::image_url_error`](crate::Policy::image_url_error)).
+/// Cheap and allocation-light enough for per-render view checks: the
+/// mediatype allowlist, a required `;base64` token, a non-empty
+/// payload, and the encoded-length ceiling implied by
+/// [`MAX_IMAGE_BYTES`]. Alphabet/padding strictness is enforced once
+/// by [`decode_data_uri`] on the worker.
+pub fn data_uri_error(url: &str) -> Option<String> {
+    let Some(rest) = url.get(5..) else {
+        return Some("data URI malformed".to_string());
+    };
+    let Some((header, payload)) = rest.split_once(',') else {
+        return Some("data URI malformed (no data separator)".to_string());
+    };
+    let mut parts = header.split(';');
+    let mediatype = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    if !DATA_URI_IMAGE_TYPES.contains(&mediatype.as_str()) {
+        return Some("data URI mediatype not an allowed image type".to_string());
+    }
+    if !parts.any(|p| p.trim().eq_ignore_ascii_case("base64")) {
+        return Some("data URI must be base64-encoded".to_string());
+    }
+    if payload.is_empty() {
+        return Some("data URI has no image data".to_string());
+    }
+    // One base64 char more than the cap can encode is refused here;
+    // the decoder re-checks the exact decoded length.
+    let max_payload = MAX_IMAGE_BYTES.div_ceil(3) * 4;
+    if payload.len() > max_payload {
+        return Some("data URI exceeds image size limit".to_string());
+    }
+    None
+}
+
+/// Strictly decode a policy-approved `data:` image URI to bytes:
+/// standard alphabet, length a multiple of 4, padding only as a
+/// 1-2 char suffix, decoded size within [`MAX_IMAGE_BYTES`]. The
+/// bytes then go through the same bounded [`decode_image`] path
+/// (raster caps; SVG via resvg under the same caps).
+fn decode_data_uri(url: &str) -> Result<Vec<u8>, String> {
+    if let Some(why) = data_uri_error(url) {
+        return Err(format!("data URI refused ({why})"));
+    }
+    let payload = url.split_once(',').map(|(_, p)| p).unwrap_or("");
+    let bytes = payload.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return Err("data URI base64 length invalid".to_string());
+    }
+    let padding = bytes.iter().rev().take_while(|b| **b == b'=').count();
+    if padding > 2 {
+        return Err("data URI base64 padding invalid".to_string());
+    }
+    let val = |b: u8| -> Result<u32, String> {
+        match b {
+            b'A'..=b'Z' => Ok((b - b'A') as u32),
+            b'a'..=b'z' => Ok((b - b'a' + 26) as u32),
+            b'0'..=b'9' => Ok((b - b'0' + 52) as u32),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err("data URI base64 alphabet invalid".to_string()),
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    let quads = bytes.len() / 4;
+    for (qi, quad) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        let mut acc = 0u32;
+        for (i, b) in quad.iter().enumerate() {
+            if *b == b'=' {
+                // Padding only as the suffix of the final quad.
+                if i < 2 || qi != quads - 1 || padding == 0 {
+                    return Err("data URI base64 padding invalid".to_string());
+                }
+                acc <<= 6;
+            } else {
+                acc = (acc << 6) | val(*b)?;
+            }
+        }
+        out.extend_from_slice(&acc.to_be_bytes()[1..]);
+        if out.len() > MAX_IMAGE_BYTES {
+            return Err("image exceeds size limit".to_string());
+        }
+    }
+    if padding > 0 {
+        out.truncate(out.len() - padding);
+    }
+    if out.len() > MAX_IMAGE_BYTES {
+        return Err("image exceeds size limit".to_string());
+    }
+    Ok(out)
+}
+
 /// GET one image (manual bounded redirects, each hop re-validated,
 /// no credentials), then decode. Runs on a worker thread.
 fn fetch_and_decode(url: &str, policy: &Policy) -> Result<Arc<DecodedImage>, String> {
     if let Some(msg) = policy.image_url_error(url) {
         return Err(format!("blocked: {msg}"));
+    }
+    // Embedded images never touch the network: decode in place under
+    // the same caps as a fetched body.
+    if url.len() >= 5 && url[..5].eq_ignore_ascii_case("data:") {
+        let bytes = decode_data_uri(url)?;
+        return decode_image(&bytes);
     }
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))
@@ -596,6 +704,55 @@ mod tests {
             p2.image_url_error("https://sub.cdn.example/x.png")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn data_uri_policy_and_decoder() {
+        let p = Policy::default();
+        // Allowed: listed mediatypes, base64, within the size cap.
+        for ok in [
+            "data:image/png;base64,aGVsbG8=",
+            "data:image/svg+xml;base64,PHN2Zz4=",
+            "DATA:IMAGE/JPEG;base64,aGVsbG8=",
+        ] {
+            assert!(p.image_url_error(ok).is_none(), "{ok:?} must be allowed");
+        }
+        // Refused: wrong mediatype, not base64, empty, no separator,
+        // and payloads over the encoded ceiling for MAX_IMAGE_BYTES.
+        for bad in [
+            "data:text/plain;base64,aGVsbG8=",
+            "data:image/png,aGVsbG8=",
+            "data:image/png;base64,",
+            "data:image/png;base64",
+            "data:;base64,aGVsbG8=",
+            "data:image/png;charset=utf-8;base64,",
+        ] {
+            assert!(p.image_url_error(bad).is_some(), "{bad:?} must be refused");
+        }
+        let oversize = format!(
+            "data:image/png;base64,{}",
+            "A".repeat(MAX_IMAGE_BYTES.div_ceil(3) * 4 + 4)
+        );
+        assert!(p.image_url_error(&oversize).is_some(), "oversize refused");
+        // Decoder round-trips and rejects strictness violations.
+        assert_eq!(
+            decode_data_uri("data:image/png;base64,aGVsbG8=").unwrap(),
+            b"hello"
+        );
+        for bad in [
+            "data:image/png;base64,aGVs*bG8=",
+            "data:image/png;base64,aGVsbG8",
+            "data:image/png;base64,YQ==YQ==",
+            "data:image/png;base64,YQ==YQ",
+            "data:image/png;base64,====",
+        ] {
+            assert!(decode_data_uri(bad).is_err(), "{bad:?} must not decode");
+        }
+        // End to end on the worker path: an embedded SVG decodes
+        // under the same caps, with no network involved.
+        let svg = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHdpZHRoPSc4JyBoZWlnaHQ9JzgnPjxyZWN0IHdpZHRoPSc4JyBoZWlnaHQ9JzgnIGZpbGw9JyMxZTc4YzgnLz48L3N2Zz4=";
+        let img = fetch_and_decode(svg, &p).expect("embedded SVG decodes");
+        assert_eq!((img.width, img.height), (8, 8));
     }
 
     #[test]

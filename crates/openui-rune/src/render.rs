@@ -965,17 +965,25 @@ fn token_mono() -> rune::TextStyle {
     type_::BODY.mono()
 }
 
+/// How a decoded image is fitted into its placement box: `Contain`
+/// letterboxes (`Fit`, aspect preserved, never cropped or stretched)
+/// for hero/large images; `Fill` crops for small fixed thumbs.
+#[derive(Clone, Copy, PartialEq)]
+enum ImgFit {
+    Fill,
+    Contain,
+}
+
 /// One image placement: real pixels when the host policy allowed the
 /// fetch and decode finished, otherwise an honest loading / blocked /
-/// failed panel that keeps the alt text. `fit` letterboxes (`Fit`)
-/// for contained images; fixed thumbs use `Fill` cropping.
+/// failed panel that keeps the alt text.
 fn image_place(
     pal: &Palette,
     ui: &crate::OpenUiState,
     src: &str,
     alt: &str,
     key: &str,
-    fill: bool,
+    fit: ImgFit,
 ) -> El {
     use crate::assets::AssetView;
     match ui.controller.asset_view(src) {
@@ -989,10 +997,9 @@ fn image_place(
                     alt.to_string()
                 })
                 .radius(8.0);
-            e = if fill {
-                e.pixels_fit(img.pixels(), rune::SurfaceFit::Fill)
-            } else {
-                e.pixels(img.pixels())
+            e = match fit {
+                ImgFit::Contain => e.pixels_fit(img.pixels(), rune::SurfaceFit::Fit),
+                ImgFit::Fill => e.pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
             };
             e
         }
@@ -1060,32 +1067,44 @@ fn render_image_like(pal: &Palette, ui: &crate::OpenUiState, el: &Element, key: 
         "ImageText" => {
             let size = num(el, "imageSize");
             let box_px = if size > 0.0 { size as f32 } else { 96.0 };
-            let img =
-                image_place(pal, ui, &src, &alt, &format!("{key}/img"), true).size(box_px, box_px);
+            let img = image_place(pal, ui, &src, &alt, &format!("{key}/img"), ImgFit::Contain)
+                .size(box_px, box_px);
             let vertical = s(el, "layout").contains("col");
             if vertical {
                 texts(col().key(key.to_string()).w_full().gap(8.0).child(img))
             } else {
-                texts(
-                    row()
-                        .key(key.to_string())
-                        .w_full()
-                        .gap(10.0)
-                        .center_y()
-                        .child(img),
-                )
+                // Title/subtitle live in their own grow/shrink column:
+                // as direct row children their `w_full` boxes would
+                // each claim the full row width and push past the pane.
+                let text_col = texts(
+                    col()
+                        .key(format!("{key}/text"))
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(1.0),
+                );
+                row()
+                    .key(key.to_string())
+                    .w_full()
+                    .gap(10.0)
+                    .center_y()
+                    .child(img)
+                    .child(text_col)
             }
         }
         "ImageTextLarge" => {
-            let img = image_place(pal, ui, &src, &alt, &format!("{key}/img"), true)
+            let img = image_place(pal, ui, &src, &alt, &format!("{key}/img"), ImgFit::Contain)
                 .w_full()
                 .h(200.0);
             texts(col().key(key.to_string()).w_full().gap(8.0).child(img))
         }
-        // Image / ImageBlock: fitted into a bounded hero area so a
-        // tall-aspect source cannot push the rest of the page away.
+        // Image / ImageBlock: contained (aspect preserved, never
+        // cropped or stretched) in a bounded hero area at most
+        // 210px tall, so a wide source stays a compact strip
+        // instead of dominating the scroll.
         _ => {
-            let img = image_place(pal, ui, &src, &alt, key, true)
+            let img = image_place(pal, ui, &src, &alt, key, ImgFit::Contain)
                 .w_full()
                 .h(210.0);
             if src.is_empty() && alt.is_empty() {
@@ -1192,14 +1211,22 @@ fn render_list_item<S: HostState + 'static>(
         .gap(10.0)
         .center_y();
     if !img_src.is_empty() {
-        let thumb =
-            image_place(pal, ui, &img_src, &img_alt, &format!("{key}/img"), true).size(56.0, 56.0);
+        let thumb = image_place(
+            pal,
+            ui,
+            &img_src,
+            &img_alt,
+            &format!("{key}/img"),
+            ImgFit::Fill,
+        )
+        .size(56.0, 56.0);
         inner_row = inner_row.child(thumb);
     }
     inner_row = inner_row.child(text_col);
     if unlabeled_action {
         inner_row = inner_row.child(
-            txt(pal, "\u{203a}", type_::TITLE, pal.t.text_secondary).key(format!("{key}/chevron")),
+            inline_txt(pal, "\u{203a}", type_::TITLE, pal.t.text_secondary)
+                .key(format!("{key}/chevron")),
         );
     }
     if unlabeled_action {
@@ -1261,11 +1288,20 @@ fn render_list_block<S: HostState + 'static>(
     for (i, item) in items.into_iter().enumerate() {
         let inner = render_named::<S>(item, pal, ui, &ikeys[i], i, vp);
         if numbered {
+            // Marker is a flex-row child: content-sized (`inline_txt`,
+            // never the `w_full` `txt`), and the item gets the
+            // remaining width via a grow/shrink wrapper — otherwise
+            // marker + full-width item overflow the pane's right edge.
             let r = row()
                 .w_full()
                 .gap(8.0)
-                .child(txt(pal, format!("{}.", i + 1), marker_style, pal.accent(0)))
-                .child(inner);
+                .child(inline_txt(
+                    pal,
+                    format!("{}.", i + 1),
+                    marker_style,
+                    pal.accent(0),
+                ))
+                .child(col().grow(1.0).shrink().min_w(0.0).child(inner));
             c = c.child(r);
         } else {
             c = c.child(inner);
@@ -1493,7 +1529,7 @@ fn render_rest<S: HostState + 'static>(
                         other => (value_display(other), String::new()),
                     };
                     c = c.child(
-                        image_place(pal, ui, &src, &alt, &format!("{key}/img#{i}"), true)
+                        image_place(pal, ui, &src, &alt, &format!("{key}/img#{i}"), ImgFit::Fill)
                             .size(140.0, 100.0),
                     );
                 }
@@ -3272,7 +3308,7 @@ fn render_card_item<S: HostState + 'static>(
                         &bg_src,
                         &s(el, "bgImageAlt"),
                         &format!("{key}/bgimg"),
-                        true,
+                        ImgFit::Fill,
                     )
                     .w_full()
                     .h(110.0),
@@ -3295,7 +3331,7 @@ fn render_card_item<S: HostState + 'static>(
                         &bg_src,
                         &s(el, "bgImageAlt"),
                         &format!("{key}/bgimg"),
-                        true,
+                        ImgFit::Fill,
                     )
                     .w_full()
                     .h(110.0),
@@ -3721,6 +3757,11 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
             }
         }
         "PieChart" | "RadialChart" => {
+            // Square logical space (side = chart height), like radar:
+            // a wide logical view box stretched over a full-width
+            // canvas would render the pie as an ellipse in wide panes.
+            vb_w = h;
+            vb_h = h;
             let vals = nums(&el.props.get("values").cloned().unwrap_or(Value::Null));
             legend_names = labels
                 .iter()
@@ -3736,9 +3777,9 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
                 let donut = appearance.donut;
                 let (mut a, cx, cy, r) = (
                     -std::f32::consts::FRAC_PI_2,
-                    w / 2.0,
                     h / 2.0,
-                    (h / 2.0 - 4.0).min(w / 2.0),
+                    h / 2.0,
+                    h / 2.0 - 4.0,
                 );
                 // Slice polygons + boundary angles first, so the
                 // shadow/separator appearance passes can reuse them.
@@ -3790,7 +3831,7 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
                 }
             } else {
                 let maxv = vals.iter().copied().fold(0.0f64, f64::max).max(1.0);
-                let (cx, cy, r) = (w / 2.0, h / 2.0, h / 2.0 - 4.0);
+                let (cx, cy, r) = (h / 2.0, h / 2.0, h / 2.0 - 4.0);
                 for (i, v) in vals.iter().enumerate() {
                     let t = -std::f32::consts::FRAC_PI_2
                         + std::f32::consts::TAU * i as f32 / vals.len().max(1) as f32;
@@ -3942,7 +3983,7 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
         .label(format!("{} chart", el.name))
         .w_full()
         .gap(6.0);
-    let canvas_el = if el.name == "RadarChart" {
+    let canvas_el = if matches!(el.name.as_str(), "RadarChart" | "PieChart" | "RadialChart") {
         canvas(shape).key(format!("{key}/canvas")).size(h, h)
     } else {
         canvas(shape).key(format!("{key}/canvas")).w_full().h(h)
@@ -4123,6 +4164,21 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
                 // absolutely-positioned text elements around the
                 // square canvas, centered as a group).
                 c = c.child(radar_vertex_plot(pal, key, canvas_el, &labels, h));
+            } else if matches!(el.name.as_str(), "PieChart" | "RadialChart") {
+                // Square plot centered in the pane width: the canvas
+                // element is exactly the view-box size, so the pie
+                // stays a circle at any pane width.
+                let plot = rune_el()
+                    .key(format!("{key}/pie-plot"))
+                    .size(h, h)
+                    .child(canvas_el);
+                c = c.child(
+                    row()
+                        .key(format!("{key}/pie-wrap"))
+                        .w_full()
+                        .justify_center()
+                        .child(plot),
+                );
             } else {
                 c = c.child(canvas_el);
             }

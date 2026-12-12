@@ -12,6 +12,10 @@
 //!   then an `edit` event, then `done`.
 //! - `GET /ops/raw`, `/ops/sse`  the ops-dashboard program in the
 //!   same raw/SSE shapes (for `--program ops` network streaming).
+//! - `GET /gallery/raw`, `/gallery/sse`  the gallery program in the
+//!   same shapes (for `--program gallery` network streaming); only
+//!   `/gallery/sse` swaps the embedded media URIs for loopback URLs.
+//! - `GET /vec.svg`   a small inline SVG (shapes only) for Image.
 //! - `GET /sse-lines` SSE named events with CRLF and multi-line data.
 //! - `GET /img.png`   the fixture photo (`fixtures/test-photo.png`).
 //! - `GET /img-redirect` 302 to `/img.png`.
@@ -32,6 +36,10 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
 
+mod gallery_program {
+    include!("../gallery_program.rs");
+}
+
 mod ops_program {
     include!("../ops_program.rs");
 }
@@ -41,6 +49,8 @@ mod program {
 }
 
 const PHOTO: &[u8] = include_bytes!("../../fixtures/test-photo.png");
+
+const VECTOR: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80'><rect width='120' height='80' fill='#1e78c8'/><circle cx='60' cy='40' r='24' fill='#f2a900'/></svg>";
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -105,8 +115,10 @@ fn handle(mut stream: TcpStream) {
     match path.as_str() {
         "/raw" => serve_raw(&mut stream, program::PROGRAM),
         "/ops/raw" => serve_raw(&mut stream, ops_program::OPS_PROGRAM),
+        "/gallery/raw" => serve_raw(&mut stream, gallery_program::GALLERY_PROGRAM),
         "/sse" => serve_sse(&mut stream),
         "/ops/sse" => serve_sse_ops(&mut stream),
+        "/gallery/sse" => serve_sse_gallery(&mut stream),
         "/sse-lines" => serve_sse_lines(&mut stream),
         "/sse-garbled" => serve_sse_garbled(&mut stream),
         "/img.png" => {
@@ -116,6 +128,14 @@ fn handle(mut stream: TcpStream) {
                 PHOTO.len()
             );
             let _ = stream.write_all(PHOTO);
+        }
+        "/vec.svg" => {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                VECTOR.len()
+            );
+            let _ = stream.write_all(VECTOR);
         }
         "/img-redirect" => {
             let _ = write!(
@@ -304,6 +324,20 @@ fn serve_sse_events(stream: &mut TcpStream, evs: Vec<String>) {
 
 fn serve_sse(stream: &mut TcpStream) {
     serve_sse_events(stream, sse_events());
+}
+
+/// The gallery program over the same SSE envelope shape as `/sse`.
+/// This route alone serves the fixture-URL variant (embedded media
+/// swapped for loopback URLs); `/gallery/raw` and the in-app replay
+/// stream the embedded-data-URI program, which needs no server.
+fn serve_sse_gallery(stream: &mut TcpStream) {
+    serve_sse_events(
+        stream,
+        sse_events_for(
+            &gallery_program::gallery_fixture_url_program(),
+            gallery_program::GALLERY_EDIT_PATCH,
+        ),
+    );
 }
 
 /// The ops program over the same SSE envelope shape as `/sse`.

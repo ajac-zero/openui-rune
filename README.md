@@ -1,8 +1,8 @@
 # openui-rune
 
 A reusable, Rune-native renderer for streaming [OpenUI Lang](https://github.com/thesysdev/openui),
-plus two bundled demo scenes (a Kyoto travel plan and a production
-ops dashboard) streamed through the same paths. AI answers with a native interface, not a wall of
+plus three bundled demo scenes (a Kyoto travel plan, a production
+ops dashboard and a component gallery) streamed through the same paths. AI answers with a native interface, not a wall of
 text: model output streams in as OpenUI source, is parsed/evaluated by a pinned Rust
 runtime, and is drawn as a real Rune element tree you can type into, tab through and
 submit — while the stream is still arriving.
@@ -19,11 +19,13 @@ Anomaly. Third-party pins and licences: [THIRD_PARTY.md](THIRD_PARTY.md).
 - One **Play / Replay** button, an unmistakable streaming status line
   (`● Streaming… 42% — try typing in the form now`), and after the stream a
   host-tool query answer followed by an incremental model-style edit.
-- A **Travel plan / Ops dashboard** toggle (or keys `1` / `2`): the second
-  scene is a service-health dashboard — metric indicators, latency/error
-  charts in tabs, a typed incidents table, an editable service fleet and
-  an alert-preferences form — streamed through the identical replay/SSE
-  machinery. `r` restarts the current scene; `Space`/`→` pause/step.
+- A **Travel plan / Ops dashboard / Gallery** toggle (or keys `1` / `2` / `3`):
+  the second scene is a service-health dashboard — metric indicators,
+  latency/error charts in tabs, a typed incidents table, an editable
+  service fleet and an alert-preferences form; the third is a component
+  gallery (see [Gallery scene](#gallery-scene)) — both streamed through
+  the identical replay/SSE machinery. `r` restarts the current scene;
+  `Space`/`→` pause/step.
 
 The replay is deterministic and keyless: no model API, no network. The
 `trip_data` query is answered by a fixed host tool in the demo (the ops
@@ -50,12 +52,46 @@ the app bundle the way the playtest does:
 
 ## Scenes and keyboard
 
-- **Travel plan / Ops dashboard** header buttons (the live scene
-  carries a ✓) or keys **1** / **2** switch scene and restart its
-  replay; **r** restarts the current scene.
+- **Travel plan / Ops dashboard / Gallery** header buttons (the live
+  scene carries a ✓) or keys **1** / **2** / **3** switch scene and
+  restart its replay; **r** restarts the current scene.
 - **Space** pauses/resumes the replay and **→** steps one chunk
   while it streams — except when a text field has focus, where
-  Space types a space and `1`/`2`/`r` type too.
+  Space types a space and `1`/`2`/`3`/`r` type too.
+
+## Gallery scene
+
+The third scene (**Gallery** button, key `3`, or
+`--program gallery`) is a deterministic, keyless component tour
+streamed through the same replay/SSE paths as travel and ops
+(fixture routes `/gallery/raw` and `/gallery/sse`, with the same
+incremental-edit ending). It groups, in titled scrollable sections:
+
+- **Markdown links**: an allowlisted `burnthechat.com` link and a
+  blocked `example.com` link. Clicking either records a host event
+  in the footer (allowed hosts are reported, never auto-opened;
+  non-allowlisted hosts are reported as blocked) — the renderer
+  itself never opens a URL.
+- **Editable table + list**: an `EditableTable` with a `select`
+  column whose choice writes back to state (Save shows the validated
+  payload, tiers included, in the footer), beside a `ListItem` with
+  an unlabeled whole-item action that reveals a callout.
+- **Charts**: a `RadarChart` with vertex labels, a plain `PieChart`
+  and a donut `PieChart`, plus area, horizontal-bar, scatter, radial
+  and single-stacked charts one tab at a time.
+- **Media**: an embedded PNG (`Image`, `ImageText`) and an embedded
+  SVG (`ImageBlock`) as `data:` URIs, so they render with no server
+  running, plus Lucide `Icon` glyphs and one small deliberate
+  failed-image demo. Only the `/gallery/sse` fixture variant swaps
+  the embedded URIs for loopback URLs (`/img.png`, `/vec.svg`).
+- **The rest of the registry in one page**: radio group, chips,
+  option cards, text area, icon button, tabs, accordion, carousel,
+  steps, modal, tags, callout variants, code block, headings, text
+  components, separator and card blocks.
+
+<!-- gallery:generated:start -->
+Components exercised by the gallery scene (generated from `gallery_program.rs`): Card, CardHeader, TextContent, MarkDownRenderer, Callout, TextCallout, Image, ImageBlock, CodeBlock, InlineHeader, EditableTable, AreaChart, RadarChart, HorizontalBarChart, Series, PieChart, RadialChart, SingleStackedBarChart, ScatterChart, ScatterSeries, Point, Form, Label, TextArea, RadioGroup, RadioItem, ChipItem, Chips, OptionCard, OptionCards, Button, Buttons, IconButton, Stack, Tabs, TabItem, Accordion, AccordionItem, Steps, StepsItem, Carousel, Separator, TagBlock, Tag, Icon, ListBlock, ListItem, Text, BoldText, IconText, ImageText, SnippetCardItem, SnippetCardBlock, ContextCardItem, ContextCardBlock, Modal.
+<!-- gallery:generated:end -->
 
 ## Prerequisites
 
@@ -94,6 +130,7 @@ the app bundle the way the playtest does:
 ```sh
 cargo run -p travel-workbench --bin travel-workbench          # windowed demo (auto-starts the travel replay)
 cargo run -p travel-workbench --bin travel-workbench -- --program ops        # ops dashboard scene instead
+cargo run -p travel-workbench --bin travel-workbench -- --program gallery    # component gallery scene instead
 cargo run -p travel-workbench --bin travel-workbench -- --scene start     # intro + Play button only
 cargo run -p travel-workbench --bin travel-workbench -- --scene streaming # held mid-stream state
 cargo run -p travel-workbench --bin travel-workbench -- --scene complete  # finished stream + query data
@@ -103,7 +140,8 @@ cargo run -p travel-workbench --bin travel-workbench -- --theme light --scene co
 ```
 
 Capture-only scenes for the ops program: `ops-streaming`, `ops-complete`,
-`ops-edited`. In the window, narrow (<900px) windows stack the source
+`ops-edited`; for the gallery program: `gallery-streaming`,
+`gallery-complete`, `gallery-edited`. In the window, narrow (<900px) windows stack the source
 pane below the generated UI instead of beside it (headless bounds test
 at 1240px vs 700px).
 
@@ -132,6 +170,8 @@ cargo run -p travel-workbench --bin travel-workbench -- --program ops --url http
 pressing Connect) selects the endpoint; model output never chooses URLs.
 Routes: `/raw` chunked UTF-8, `/sse` JSON-envelope deltas + heartbeat +
 edit + done, `/ops/raw` and `/ops/sse` (the ops program, same shapes),
+`/gallery/raw` and `/gallery/sse` (the gallery program, same shapes),
+`/vec.svg` (inline SVG shapes),
 `/sse-lines` named events with CRLF/multi-line data,
 `/img.png`, `/img-redirect`, `/fail` (HTTP 500), `/drop` (SSE EOF with
 no `done`). This is **real transport of synthetic source, not a live
@@ -196,9 +236,11 @@ auto-opened), ListItem actions without a label, RadarChart vertex
 labels and PieChart appearance tokens, typed Table formatting, card-block press
 actions, and a windowed-path network test (typing during `/raw`
 transport on the real Runtime, cancel fencing, `/fail` keeps prior UI).
-Demo-level tests add both scenes' hands-off replays, the ops program
-over `/ops/sse`, mid-stream `1`/`2`/`r` scene shortcuts (with the
-focused-field typing guard), and the narrow-window stacked layout.
+Demo-level tests add all three scenes' hands-off replays, the ops and
+gallery programs over SSE, mid-stream `1`/`2`/`3`/`r` scene shortcuts
+(with the focused-field typing guard), gallery link/table/list
+interactions, generated README-claim checks, and the narrow-window
+stacked layout.
 
 ## Architecture
 
@@ -221,9 +263,10 @@ model chunks ─► openui-lang Stream ─► Runtime (state/forms/queries/actio
   dispatch to native Rune widgets, canvas charts, table, forms wired to
   `Runtime::set_field`/`act`), `registry` (honest support classification).
 - `crates/travel-workbench` — demo app (host chrome + replay clock + scenes)
-  and the `openui-replay` CLI. Both demo scenes are 100% OpenUI Lang
-  (`src/program.rs` travel, `src/ops_program.rs` ops) streamed through
-  the same replay/SSE paths; there is no hand-built parallel dashboard.
+  and the `openui-replay` CLI. All three demo scenes are 100% OpenUI Lang
+  (`src/program.rs` travel, `src/ops_program.rs` ops,
+  `src/gallery_program.rs` gallery) streamed through the same
+  replay/SSE paths; there is no hand-built parallel dashboard.
 - `transport` — host-configured HTTP streaming (`StreamConfig`,
   worker thread, bounded channels, generation fencing); hosts pump it
   and feed `Controller::{push_chunk,set_source,apply_edit}`.
@@ -259,10 +302,12 @@ classification change; a registry test fails when the block is stale.
 <!-- coverage:generated:start -->
 | Class | Count | Components |
 |---|---|---|
-| Native | 63 | Card, CardHeader, TextContent, MarkDownRenderer, Callout, TextCallout, Image, ImageBlock, ImageGallery, CodeBlock, InlineHeader, Table, EditableTable, BarChart, LineChart, AreaChart, RadarChart, HorizontalBarChart, PieChart, RadialChart, SingleStackedBarChart, ScatterChart, Form, FormControl, Label, Input, TextArea, Select, DatePicker, Slider, CheckBoxGroup, RadioGroup, SwitchGroup, Chips, OptionCards, Button, Buttons, IconButton, Stack, Tabs, Accordion, Steps, Carousel, Separator, TagBlock, Tag, Icon, EntityList, ListBlock, ListItem, Text, BoldText, IconText, ImageText, ImageTextLarge, MetricIndicatorInline, MetricIndicatorWithStrikethrough, SnippetCardBlock, OverviewCardBlock, ContextCardBlock, CompositeCardBlock, VisualCardBlock, Modal |
+| Native | 63 | Card(T/O/G), CardHeader(T/O/G), TextContent(T/O/G), MarkDownRenderer(G), Callout(T/O/G), TextCallout(G), Image(G), ImageBlock(G), ImageGallery, CodeBlock(G), InlineHeader(G), Table(T/O), EditableTable(O/G), BarChart(T/O), LineChart(O), AreaChart(G), RadarChart(G), HorizontalBarChart(G), PieChart(G), RadialChart(G), SingleStackedBarChart(G), ScatterChart(G), Form(T/O/G), FormControl(T/O), Label(G), Input(T/O), TextArea(G), Select(T/O), DatePicker(O), Slider(T/O), CheckBoxGroup(T/O), RadioGroup(G), SwitchGroup(T/O), Chips(G), OptionCards(G), Button(T/O/G), Buttons(T/O/G), IconButton(G), Stack(T/O/G), Tabs(O/G), Accordion(O/G), Steps(G), Carousel(G), Separator(G), TagBlock(O/G), Tag(O/G), Icon(O/G), EntityList, ListBlock(G), ListItem(G), Text(G), BoldText(G), IconText(O/G), ImageText(G), ImageTextLarge, MetricIndicatorInline(O), MetricIndicatorWithStrikethrough(O), SnippetCardBlock(G), OverviewCardBlock, ContextCardBlock(G), CompositeCardBlock, VisualCardBlock, Modal(T/G) |
 | Partial | 0 | — none |
 | Diagnostic | 0 | — none |
-| Via parent | 19 | Col, Series, Slice, ScatterSeries, Point, SelectItem, CheckBoxItem, RadioItem, SwitchItem, ChipItem, OptionCard, TabItem, AccordionItem, StepsItem, SnippetCardItem, OverviewCardItem, ContextCardItem, CompositeCardItem, VisualCardItem |
+| Via parent | 19 | Col(T/O), Series(T/O/G), Slice, ScatterSeries(G), Point(G), SelectItem(T/O), CheckBoxItem(T/O), RadioItem(G), SwitchItem(T/O), ChipItem(G), OptionCard(G), TabItem(O/G), AccordionItem(O/G), StepsItem(G), SnippetCardItem(G), OverviewCardItem, ContextCardItem(G), CompositeCardItem, VisualCardItem |
+
+Scene suffixes (generated by scanning the demo program sources): (T) travel scene, (O) ops scene, (G) gallery scene. No suffix means the component appears in no demo scene.
 
 Partial gaps (verbatim from `registry.rs` notes):
 <!-- coverage:generated:end -->
@@ -276,7 +321,10 @@ open/close and model edits (covered by native tests).
 Images and icons: image components load real raster pixels (PNG/JPEG/
 GIF/WebP/BMP) off-thread under host policy — `Policy::image_hosts`
 (https, exact hosts) or loopback http only when the host opts in
-(`allow_loopback_images`, as the demo does for its fixture). No
+(`allow_loopback_images`, as the demo does for its fixture). Embedded
+`data:` image URIs (fixed mediatype list, base64 only) fetch nothing
+and decode under the same caps, so bundled/demo media works offline.
+No
 credentials are ever sent, `file://` and credential-bearing or
 malformed URLs are refused (fail closed), redirects are re-validated
 with `Url::join` and https downgrades refused, and downloads/decodes
@@ -379,7 +427,7 @@ app wake pending at steady state the loop has nothing to turn on —
 locked-vs-unlocked CPU on a real Mac is still the deciding check.
 
 While the replay streams, **Space** pauses/resumes it, **→** steps one
-chunk, **`1`/`2`** switch scene (travel/ops) and **`r`** restarts the
+chunk, **`1`/`2`/`3`** switch scene (travel/ops/gallery) and **`r`** restarts the
 current replay (also header buttons) — only for keys the focused control
 does not handle: typing Space into a text field still types a space
 (`space_types_in_focused_field_and_only_pauses_when_unfocused`).

@@ -1663,3 +1663,32 @@ fn pie_chart_appearance_variants_render() {
         );
     }
 }
+
+/// Regression (M1 real-window check): pies rendered as ellipses
+/// wider than tall because a wide logical view box was stretched
+/// over a full-width canvas. The pie (and radial) plot must be
+/// square — plot rect and canvas rect alike — at any pane width.
+#[test]
+fn pie_and_radial_plots_are_square() {
+    let prog = r#"
+root = Stack([pc, rc])
+pc = PieChart(["A", "B"], [3, 1], "donut", null)
+rc = RadialChart(["CPU", "RAM"], [70, 40])
+"#;
+    let rt = app_with(prog);
+    for frag in ["PieChart@pc#0/pie-plot", "RadialChart@rc#0/pie-plot"] {
+        let plot = a11y_bounds(&rt, frag);
+        assert!(
+            (plot[2] - plot[3]).abs() <= 1.0,
+            "{frag} plot square: {plot:?}"
+        );
+        assert!(plot[2] > 50.0, "{frag} plot sized: {plot:?}");
+    }
+    for frag in ["PieChart@pc#0/canvas", "RadialChart@rc#0/canvas"] {
+        let canvas = a11y_bounds(&rt, frag);
+        assert!(
+            (canvas[2] - canvas[3]).abs() <= 1.0,
+            "{frag} canvas square: {canvas:?}"
+        );
+    }
+}
