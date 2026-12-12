@@ -45,6 +45,15 @@
 - Fixture licence: `crates/openui-rune/tests/fixtures/openui-1.0/LICENSE`
   (MIT, Thesys).
 
+## SVG image decoding — resvg/usvg (pinned via Rune)
+
+- `crates/openui-rune` depends on `resvg 0.50` (Apache-2.0 OR MIT) with
+  `default-features = false`, the same pin and feature set Rune's own
+  `rune-image` crate uses. It was already in `Cargo.lock` transitively
+  through Rune; the direct dependency introduces no new crates.
+  SVG `<text>` elements do not render (no font stack is loaded);
+  external resources referenced from inside an SVG are never fetched.
+
 ## Rune kit markdown feature
 
 - The workspace `rune-kit` dependency enables its `markdown` feature

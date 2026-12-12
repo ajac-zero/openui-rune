@@ -2185,6 +2185,7 @@ dependencies = [
  "image",
  "openui-lang",
  "regex",
+ "resvg",
  "rune",
  "rune-kit",
  "serde_json",

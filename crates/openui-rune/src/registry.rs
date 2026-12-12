@@ -89,21 +89,21 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "Image",
-        support: Partial,
+        support: Native,
         props: &["alt", "src"],
-        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded)",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded)",
     },
     ComponentInfo {
         name: "ImageBlock",
-        support: Partial,
+        support: Native,
         props: &["src", "alt"],
-        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded)",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded)",
     },
     ComponentInfo {
         name: "ImageGallery",
-        support: Partial,
+        support: Native,
         props: &["images"],
-        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); thumbnails in a wrapping row",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); thumbnails in a wrapping row",
     },
     ComponentInfo {
         name: "CodeBlock",
@@ -437,7 +437,7 @@ pub const INFO: &[ComponentInfo] = &[
         name: "ListItem",
         support: Partial,
         props: &["title", "subtitle", "image", "actionLabel", "action"],
-        notes: "image thumbnail loaded under the same host policy as Image; blocked/failed thumbs show an honest panel; an action without an actionLabel renders no button (there is no label to show)",
+        notes: "image thumbnail loaded and decoded (raster or SVG) under the same host policy as Image; blocked/failed thumbs show an honest panel; an action without an actionLabel renders no button (there is no label to show)",
     },
     ComponentInfo {
         name: "Text",
@@ -479,7 +479,7 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "ImageText",
-        support: Partial,
+        support: Native,
         props: &[
             "src",
             "alt",
@@ -489,13 +489,13 @@ pub const INFO: &[ComponentInfo] = &[
             "layout",
             "imageSize",
         ],
-        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); layout row/column and imageSize applied",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); layout row/column and imageSize applied",
     },
     ComponentInfo {
         name: "ImageTextLarge",
-        support: Partial,
+        support: Native,
         props: &["src", "alt", "title", "subtitle", "bold"],
-        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); large contained image above title/subtitle",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); large contained image above title/subtitle",
     },
     ComponentInfo {
         name: "SnippetCardBlock",

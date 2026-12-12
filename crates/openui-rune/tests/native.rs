@@ -852,7 +852,7 @@ fn spawn_image_server() -> String {
                         );
                     }
                     "/vec.svg" => {
-                        let body = "<svg xmlns='http://www.w3.org/2000/svg'></svg>";
+                        let body = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8' fill='#1e78c8'/></svg>";
                         let _ = write!(
                             stream,
                             "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -961,7 +961,8 @@ local = Image("missing", "{base}/nope.png")
         1,
         "redirected ImageText image renders pixels"
     );
-    // SVG source: fetch succeeds, decode honestly fails.
+    // SVG source: fetched under the same policy and decoded to real
+    // pixels (not a failed panel).
     let prog2 = format!(
         r#"root = Stack([im])
 im = Image("vector", "{base}/vec.svg")
@@ -969,8 +970,17 @@ im = Image("vector", "{base}/vec.svg")
     );
     let mut rt2 = app_with_images(&prog2);
     pump_until_asset(&mut rt2, &format!("{base}/vec.svg"), |v| {
-        matches!(v, openui_rune::assets::AssetView::Failed(_))
+        matches!(v, openui_rune::assets::AssetView::Ready(_))
     });
+    assert_eq!(
+        rt2.find_all_by_role("img", "vector").len(),
+        1,
+        "decoded SVG renders as a real image with its alt label"
+    );
+    assert!(
+        !has_label(&rt2, |n| n.contains("failed to load")),
+        "decoded SVG shows no failure panel"
+    );
 }
 
 #[test]
