@@ -1,0 +1,759 @@
+//! Component support registry: the honest denominator.
+//!
+//! The catalog has 82 registered names (derived from the pinned upstream
+//! `openuiLibrary.tsx` at the rev in THIRD_PARTY.md; the three
+//! `*Condensed` chart registrations resolve to `BarChart`/`LineChart`/
+//! `AreaChart`). Every name is classified exactly once in [`INFO`]:
+//!
+//! - [`Support::Native`] — drawn natively in Rune with real behavior, and
+//!   every schema prop of the component is in its supported-props list
+//!   (enforced by a test against `library.json`). This is an
+//!   implemented-handler classification, not a claim of strict visual
+//!   parity with the upstream React components.
+//! - [`Support::Partial`] — rendered natively, with named missing aspects.
+//! - [`Support::Diagnostic`] — not rendered as the real component. An
+//!   explicit diagnostic panel is shown; never counted as support.
+//! - [`Support::ViaParent`] — data-only child consumed by its parent
+//!   (`Series`, `SelectItem`, card items, …). Assessed through the
+//!   parent; standalone use renders a diagnostic note.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    Native,
+    Partial,
+    Diagnostic,
+    ViaParent,
+}
+
+/// One catalog entry: classification, the schema props with real
+/// behavior, and a short note on gaps or evidence.
+pub struct ComponentInfo {
+    pub name: &'static str,
+    pub support: Support,
+    pub props: &'static [&'static str],
+    pub notes: &'static str,
+}
+
+use Support::*;
+
+pub const INFO: &[ComponentInfo] = &[
+    ComponentInfo {
+        name: "Stack",
+        support: Native,
+        props: &["children", "direction", "gap", "align", "justify", "wrap"],
+        notes: "flex layout via Rune align/justify/wrap",
+    },
+    ComponentInfo {
+        name: "Card",
+        support: Native,
+        props: &[
+            "children",
+            "variant",
+            "direction",
+            "gap",
+            "align",
+            "justify",
+            "wrap",
+        ],
+        notes: "variant clear/card; layout props as Stack",
+    },
+    ComponentInfo {
+        name: "CardHeader",
+        support: Native,
+        props: &["title", "subtitle"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "TextContent",
+        support: Native,
+        props: &["text", "size"],
+        notes: "size variants small/default/large ± heavy",
+    },
+    ComponentInfo {
+        name: "MarkDownRenderer",
+        support: Partial,
+        props: &["textMarkdown"],
+        notes: "parsed and rendered by the Rune kit Markdown widget; variant styling not applied; links inert (host navigation is never triggered by model output)",
+    },
+    ComponentInfo {
+        name: "Callout",
+        support: Native,
+        props: &["variant", "title", "description", "visible"],
+        notes: "visible gates rendering via its $binding",
+    },
+    ComponentInfo {
+        name: "TextCallout",
+        support: Native,
+        props: &["variant", "title", "description"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "Image",
+        support: Partial,
+        props: &["alt", "src"],
+        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded)",
+    },
+    ComponentInfo {
+        name: "ImageBlock",
+        support: Partial,
+        props: &["src", "alt"],
+        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded)",
+    },
+    ComponentInfo {
+        name: "ImageGallery",
+        support: Partial,
+        props: &["images"],
+        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); thumbnails in a wrapping row",
+    },
+    ComponentInfo {
+        name: "CodeBlock",
+        support: Native,
+        props: &["language", "codeString"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "InlineHeader",
+        support: Native,
+        props: &["heading", "description"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "Table",
+        support: Partial,
+        props: &["columns"],
+        notes: "header + data rows rendered natively; Col.type=number right-aligns scalar cells; other type formatting (currency/percent/date) not applied",
+    },
+    ComponentInfo {
+        name: "Col",
+        support: ViaParent,
+        props: &[],
+        notes: "label+data consumed by Table",
+    },
+    ComponentInfo {
+        name: "EditableTable",
+        support: Partial,
+        props: &["name", "columns", "data"],
+        notes: "cell edits write the full rows value back into runtime form state (submissions carry them); same-(form,name) instances converge on canonical runtime rows; row-id-keyed drafts survive model edits per dirty-cell policy; type=number columns parse and validate numeric input; select/date column editors are not implemented (no pinned schema evidence for editor types)",
+    },
+    ComponentInfo {
+        name: "BarChart",
+        support: Native,
+        props: &["labels", "series", "variant", "xLabel", "yLabel", "height"],
+        notes: "grouped and stacked variants; numeric y-axis ticks with yLabel units",
+    },
+    ComponentInfo {
+        name: "LineChart",
+        support: Native,
+        props: &["labels", "series", "variant", "xLabel", "yLabel", "height"],
+        notes: "variant linear/smooth; numeric y-axis ticks",
+    },
+    ComponentInfo {
+        name: "AreaChart",
+        support: Native,
+        props: &["labels", "series", "variant", "xLabel", "yLabel", "height"],
+        notes: "variant linear/smooth; numeric y-axis ticks",
+    },
+    ComponentInfo {
+        name: "RadarChart",
+        support: Partial,
+        props: &["labels", "series"],
+        notes: "rings + series polygons; axis labels listed in vertex order under the chart instead of positioned at vertices",
+    },
+    ComponentInfo {
+        name: "HorizontalBarChart",
+        support: Native,
+        props: &["labels", "series", "variant", "xLabel", "yLabel"],
+        notes: "category labels beside bars; grouped/stacked variants",
+    },
+    ComponentInfo {
+        name: "Series",
+        support: ViaParent,
+        props: &[],
+        notes: "category+values consumed by chart parents",
+    },
+    ComponentInfo {
+        name: "PieChart",
+        support: Partial,
+        props: &["labels", "values", "variant"],
+        notes: "appearance prop ignored",
+    },
+    ComponentInfo {
+        name: "RadialChart",
+        support: Partial,
+        props: &["labels", "values"],
+        notes: "spoke rendering; variant/appearance ignored",
+    },
+    ComponentInfo {
+        name: "SingleStackedBarChart",
+        support: Native,
+        props: &["labels", "values"],
+        notes: "legend shows label + value",
+    },
+    ComponentInfo {
+        name: "Slice",
+        support: ViaParent,
+        props: &[],
+        notes: "category+value consumed by PieChart parent shapes",
+    },
+    ComponentInfo {
+        name: "ScatterChart",
+        support: Native,
+        props: &["datasets", "xLabel", "yLabel"],
+        notes: "points from ScatterSeries; numeric x/y ticks",
+    },
+    ComponentInfo {
+        name: "ScatterSeries",
+        support: ViaParent,
+        props: &[],
+        notes: "name+points consumed by ScatterChart",
+    },
+    ComponentInfo {
+        name: "Point",
+        support: ViaParent,
+        props: &[],
+        notes: "x/y consumed by ScatterSeries points",
+    },
+    ComponentInfo {
+        name: "Form",
+        support: Native,
+        props: &["name", "buttons", "fields"],
+        notes: "fields scope drafts and validation",
+    },
+    ComponentInfo {
+        name: "FormControl",
+        support: Native,
+        props: &["label", "input", "hint"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "Label",
+        support: Native,
+        props: &["text"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "Input",
+        support: Native,
+        props: &["name", "placeholder", "type", "rules", "value"],
+        notes: "type=password masks input; other types are single-line text",
+    },
+    ComponentInfo {
+        name: "TextArea",
+        support: Native,
+        props: &["name", "placeholder", "rows", "rules", "value"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "Select",
+        support: Native,
+        props: &["name", "items", "placeholder", "rules", "value", "size"],
+        notes: "inline expanding option list (not a floating popup); size sets trigger height",
+    },
+    ComponentInfo {
+        name: "SelectItem",
+        support: ViaParent,
+        props: &[],
+        notes: "value+label consumed by Select",
+    },
+    ComponentInfo {
+        name: "DatePicker",
+        support: Native,
+        props: &["name", "mode", "rules", "value"],
+        notes: "Rune kit calendar (mouse + keyboard grid navigation, retained per instance); single writes YYYY-MM-DD, range writes {start,end} and also reads start..end / [start,end] forms (pinned schema gives no range enum)",
+    },
+    ComponentInfo {
+        name: "Slider",
+        support: Native,
+        props: &[
+            "name",
+            "variant",
+            "min",
+            "max",
+            "step",
+            "defaultValue",
+            "label",
+            "rules",
+            "value",
+        ],
+        notes: "Rune kit slider/range: pointer drag, keyboard stepping, assistive increment/decrement/set-value",
+    },
+    ComponentInfo {
+        name: "CheckBoxGroup",
+        support: Native,
+        props: &["name", "items", "rules", "value"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "CheckBoxItem",
+        support: ViaParent,
+        props: &[],
+        notes: "label/description/name/defaultChecked consumed by CheckBoxGroup",
+    },
+    ComponentInfo {
+        name: "RadioGroup",
+        support: Native,
+        props: &["name", "items", "defaultValue", "rules", "value"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "RadioItem",
+        support: ViaParent,
+        props: &[],
+        notes: "label/description/value consumed by RadioGroup",
+    },
+    ComponentInfo {
+        name: "SwitchGroup",
+        support: Partial,
+        props: &["name", "items", "value"],
+        notes: "variant styling ignored",
+    },
+    ComponentInfo {
+        name: "SwitchItem",
+        support: ViaParent,
+        props: &[],
+        notes: "label/description/name/defaultChecked consumed by SwitchGroup",
+    },
+    ComponentInfo {
+        name: "Chips",
+        support: Native,
+        props: &["name", "type", "items", "rules", "defaultValue"],
+        notes: "type single/multiple; disabled items honoured",
+    },
+    ComponentInfo {
+        name: "ChipItem",
+        support: ViaParent,
+        props: &[],
+        notes: "value/label/icon/disabled consumed by Chips; icon rendered as a lucide glyph",
+    },
+    ComponentInfo {
+        name: "OptionCards",
+        support: Native,
+        props: &["name", "type", "items", "rules", "defaultValue"],
+        notes: "type single/multiple; disabled items honoured",
+    },
+    ComponentInfo {
+        name: "OptionCard",
+        support: ViaParent,
+        props: &[],
+        notes: "value/title/subtitle/disabled consumed by OptionCards",
+    },
+    ComponentInfo {
+        name: "Button",
+        support: Native,
+        props: &["label", "action", "variant", "type", "size"],
+        notes: "type=primary/destructive styling via variant+type; size maps to kit ControlSize",
+    },
+    ComponentInfo {
+        name: "Buttons",
+        support: Native,
+        props: &["buttons", "direction"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "IconButton",
+        support: Partial,
+        props: &["name", "icon", "action", "variant", "size", "shape"],
+        notes: "native lucide glyph button; shape maps circle/square/rounded approximately (no pinned upstream enum evidence); unknown icon falls back to a labelled text button naming the icon",
+    },
+    ComponentInfo {
+        name: "Tabs",
+        support: Native,
+        props: &["items"],
+        notes: "one pane at a time; active tab retained per scoped key",
+    },
+    ComponentInfo {
+        name: "TabItem",
+        support: ViaParent,
+        props: &[],
+        notes: "value/trigger/content consumed by Tabs",
+    },
+    ComponentInfo {
+        name: "Accordion",
+        support: Native,
+        props: &["items"],
+        notes: "expand/collapse retained per scoped key",
+    },
+    ComponentInfo {
+        name: "AccordionItem",
+        support: ViaParent,
+        props: &[],
+        notes: "value/trigger/content consumed by Accordion",
+    },
+    ComponentInfo {
+        name: "Steps",
+        support: Native,
+        props: &["items"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "StepsItem",
+        support: ViaParent,
+        props: &[],
+        notes: "title/details consumed by Steps",
+    },
+    ComponentInfo {
+        name: "Carousel",
+        support: Partial,
+        props: &["children"],
+        notes: "one page at a time with prev/next and indicators, page retained per scoped key; variant presentation approximated (arrows/dots keywords)",
+    },
+    ComponentInfo {
+        name: "Separator",
+        support: Native,
+        props: &["orientation", "decorative"],
+        notes: "horizontal/vertical",
+    },
+    ComponentInfo {
+        name: "TagBlock",
+        support: Native,
+        props: &["tags", "size"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "Tag",
+        support: Native,
+        props: &["text", "icon", "size", "variant"],
+        notes: "lucide glyph before text; unknown icon shows a labelled diagnostic note",
+    },
+    ComponentInfo {
+        name: "Icon",
+        support: Native,
+        props: &["name", "category"],
+        notes: "pinned lucide glyphs rendered natively; category accepted (lucide is the only bundled set); unknown name shows a diagnostic panel",
+    },
+    ComponentInfo {
+        name: "EntityList",
+        support: Native,
+        props: &["rows", "size", "header", "footer"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "ListBlock",
+        support: Partial,
+        props: &["items", "variant"],
+        notes: "default variant numbers items; variant=image shows each item's thumbnail (ListItem image) without numbers; size ignored",
+    },
+    ComponentInfo {
+        name: "ListItem",
+        support: Partial,
+        props: &["title", "subtitle", "image", "actionLabel", "action"],
+        notes: "image thumbnail loaded under the same host policy as Image; blocked/failed thumbs show an honest panel",
+    },
+    ComponentInfo {
+        name: "Text",
+        support: Native,
+        props: &["variant", "value", "subtext", "subtextVariant", "size"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "BoldText",
+        support: Native,
+        props: &["variant", "value", "subtext", "subtextVariant", "size"],
+        notes: "",
+    },
+    ComponentInfo {
+        name: "IconText",
+        support: Partial,
+        props: &["icon", "iconSize", "title", "subtitle", "bold", "layout"],
+        notes: "lucide glyph rendered; iconSize and layout (row/column) applied; iconVariant styling ignored",
+    },
+    ComponentInfo {
+        name: "MetricIndicatorInline",
+        support: Native,
+        props: &["value", "subtext", "trend"],
+        notes: "trend arrow + color",
+    },
+    ComponentInfo {
+        name: "MetricIndicatorWithStrikethrough",
+        support: Native,
+        props: &["value", "subtext", "previousValue", "trend"],
+        notes: "trend arrow + color",
+    },
+    ComponentInfo {
+        name: "ImageText",
+        support: Partial,
+        props: &[
+            "src",
+            "alt",
+            "title",
+            "subtitle",
+            "bold",
+            "layout",
+            "imageSize",
+        ],
+        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); layout row/column and imageSize applied",
+    },
+    ComponentInfo {
+        name: "ImageTextLarge",
+        support: Partial,
+        props: &["src", "alt", "title", "subtitle", "bold"],
+        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); large contained image above title/subtitle",
+    },
+    ComponentInfo {
+        name: "SnippetCardBlock",
+        support: Partial,
+        props: &["items", "layout", "gap"],
+        notes: "responsive+action props ignored; layout row wraps items",
+    },
+    ComponentInfo {
+        name: "SnippetCardItem",
+        support: ViaParent,
+        props: &[],
+        notes: "lhs/rhs consumed by SnippetCardBlock",
+    },
+    ComponentInfo {
+        name: "OverviewCardBlock",
+        support: Partial,
+        props: &["items", "layout", "gap"],
+        notes: "responsive+action props ignored; layout row wraps items",
+    },
+    ComponentInfo {
+        name: "OverviewCardItem",
+        support: ViaParent,
+        props: &[],
+        notes: "top/bottom consumed by OverviewCardBlock",
+    },
+    ComponentInfo {
+        name: "ContextCardBlock",
+        support: Partial,
+        props: &["items", "layout", "gap"],
+        notes: "responsive+action props ignored; layout row wraps items",
+    },
+    ComponentInfo {
+        name: "ContextCardItem",
+        support: ViaParent,
+        props: &[],
+        notes: "title/body consumed by ContextCardBlock; bgColor applied; bgImageSrc loaded under host image policy",
+    },
+    ComponentInfo {
+        name: "CompositeCardBlock",
+        support: Partial,
+        props: &["items", "layout", "gap"],
+        notes: "responsive+action props ignored; layout row wraps items",
+    },
+    ComponentInfo {
+        name: "CompositeCardItem",
+        support: ViaParent,
+        props: &[],
+        notes: "header/body/footer consumed by CompositeCardBlock",
+    },
+    ComponentInfo {
+        name: "VisualCardBlock",
+        support: Partial,
+        props: &["items", "layout", "gap"],
+        notes: "responsive+action props ignored; layout row wraps items",
+    },
+    ComponentInfo {
+        name: "VisualCardItem",
+        support: ViaParent,
+        props: &[],
+        notes: "body/tag consumed by VisualCardBlock; bgImageSrc loaded under host image policy",
+    },
+    ComponentInfo {
+        name: "Modal",
+        support: Native,
+        props: &["title", "open", "children", "size"],
+        notes: "Rune kit Dialog overlay: backdrop click, Escape and focus trap/restore drive the open $binding",
+    },
+];
+
+/// All 82 catalog names, in `openuiLibrary.tsx` registration order.
+pub const CATALOG: &[&str] = &[
+    "Card",
+    "CardHeader",
+    "TextContent",
+    "MarkDownRenderer",
+    "Callout",
+    "TextCallout",
+    "Image",
+    "ImageBlock",
+    "ImageGallery",
+    "CodeBlock",
+    "InlineHeader",
+    "Table",
+    "Col",
+    "EditableTable",
+    "BarChart",
+    "LineChart",
+    "AreaChart",
+    "RadarChart",
+    "HorizontalBarChart",
+    "Series",
+    "PieChart",
+    "RadialChart",
+    "SingleStackedBarChart",
+    "Slice",
+    "ScatterChart",
+    "ScatterSeries",
+    "Point",
+    "Form",
+    "FormControl",
+    "Label",
+    "Input",
+    "TextArea",
+    "Select",
+    "SelectItem",
+    "DatePicker",
+    "Slider",
+    "CheckBoxGroup",
+    "CheckBoxItem",
+    "RadioGroup",
+    "RadioItem",
+    "SwitchGroup",
+    "SwitchItem",
+    "ChipItem",
+    "Chips",
+    "OptionCard",
+    "OptionCards",
+    "Button",
+    "Buttons",
+    "IconButton",
+    "Stack",
+    "Tabs",
+    "TabItem",
+    "Accordion",
+    "AccordionItem",
+    "Steps",
+    "StepsItem",
+    "Carousel",
+    "Separator",
+    "TagBlock",
+    "Tag",
+    "Icon",
+    "EntityList",
+    "ListBlock",
+    "ListItem",
+    "Text",
+    "BoldText",
+    "IconText",
+    "ImageText",
+    "ImageTextLarge",
+    "MetricIndicatorInline",
+    "MetricIndicatorWithStrikethrough",
+    "SnippetCardItem",
+    "SnippetCardBlock",
+    "OverviewCardItem",
+    "OverviewCardBlock",
+    "ContextCardItem",
+    "ContextCardBlock",
+    "CompositeCardItem",
+    "CompositeCardBlock",
+    "VisualCardItem",
+    "VisualCardBlock",
+    "Modal",
+];
+
+pub fn info(name: &str) -> Option<&'static ComponentInfo> {
+    INFO.iter().find(|i| i.name == name)
+}
+
+pub fn support(name: &str) -> Support {
+    info(name).map_or(Support::Diagnostic, |i| i.support)
+}
+
+pub fn in_catalog(name: &str) -> bool {
+    CATALOG.contains(&name)
+}
+
+/// Bindable input components whose value the user can edit (draft-keyed).
+pub fn is_field(name: &str) -> bool {
+    matches!(
+        name,
+        "Input"
+            | "TextArea"
+            | "Select"
+            | "DatePicker"
+            | "Slider"
+            | "CheckBoxGroup"
+            | "RadioGroup"
+            | "SwitchGroup"
+            | "Chips"
+            | "OptionCards"
+            | "EditableTable"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn catalog_is_82_and_classified_once() {
+        assert_eq!(CATALOG.len(), 82);
+        assert_eq!(INFO.len(), 82);
+        let catalog: HashSet<&str> = CATALOG.iter().copied().collect();
+        assert_eq!(catalog.len(), 82, "duplicate catalog name");
+        let infos: HashSet<&str> = INFO.iter().map(|i| i.name).collect();
+        assert_eq!(infos.len(), 82, "duplicate INFO entry");
+        assert_eq!(catalog, infos, "INFO must cover exactly the catalog");
+    }
+
+    #[test]
+    fn diagnostic_set_is_empty() {
+        let diag: HashSet<&str> = INFO
+            .iter()
+            .filter(|i| i.support == Support::Diagnostic)
+            .map(|i| i.name)
+            .collect();
+        let expected: HashSet<&str> = HashSet::new();
+        assert_eq!(diag, expected);
+    }
+
+    /// Deterministic catalog/prop-derived audit: supported props must be
+    /// real schema props of the pinned library, and a Native claim must
+    /// cover every schema prop. Partial/ViaParent must name their gaps.
+    #[test]
+    fn supported_props_match_pinned_schema() {
+        let lib: serde_json::Value =
+            serde_json::from_str(crate::LIBRARY_JSON).expect("library.json parses");
+        let defs = lib["schema"]["$defs"]
+            .as_object()
+            .expect("schema $defs present");
+        for entry in INFO {
+            let schema = defs
+                .get(entry.name)
+                .unwrap_or_else(|| panic!("{} missing from library.json schema", entry.name));
+            let schema_props: HashSet<&str> = schema["properties"]
+                .as_object()
+                .expect("properties object")
+                .keys()
+                .map(|k| k.as_str())
+                .collect();
+            for p in entry.props {
+                assert!(
+                    schema_props.contains(p),
+                    "{}: supported prop {p} is not in the pinned schema",
+                    entry.name
+                );
+            }
+            match entry.support {
+                Support::Native => {
+                    let supported: HashSet<&str> = entry.props.iter().copied().collect();
+                    assert_eq!(
+                        supported,
+                        schema_props,
+                        "{}: Native must support every schema prop (missing: {:?})",
+                        entry.name,
+                        schema_props.difference(&supported).collect::<Vec<_>>()
+                    );
+                }
+                Support::Partial => {
+                    assert!(
+                        !entry.notes.is_empty(),
+                        "{}: Partial must name its gaps",
+                        entry.name
+                    );
+                }
+                Support::Diagnostic | Support::ViaParent => {
+                    assert!(
+                        entry.props.is_empty(),
+                        "{}: {:?} must not claim supported props",
+                        entry.name,
+                        entry.support
+                    );
+                }
+            }
+        }
+    }
+}

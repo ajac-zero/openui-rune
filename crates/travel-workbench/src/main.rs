@@ -1,0 +1,1970 @@
+//! Travel-planning workbench: a deterministic, keyless replay of a model
+//! streaming OpenUI Lang by default, or the same renderer fed over real
+//! HTTP (raw or SSE) from a host-configured endpoint. The left pane is
+//! the native Rune UI produced by the `openui-rune` renderer; the right
+//! pane shows the exact OpenUI source arriving so far. The bundled
+//! fixture server is synthetic source over real localhost transport —
+//! never a live model. Fetches are answered by a fixed host tool
+//! (`trip_data` in program.rs).
+
+mod program;
+
+use openui_rune::transport::{
+    StreamConfig, StreamFormat, TransportEvent, TransportHandle, start_stream,
+};
+use openui_rune::{Controller, HostState, OpenUiState};
+use rune::tok::{self, type_};
+use rune::{AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Idle,
+    Streaming,
+    Held,
+    EditPending(f64),
+    Done,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mode {
+    Replay,
+    Network,
+}
+
+pub struct State {
+    ui: OpenUiState,
+    phase: Phase,
+    sent: usize,
+    next_at: f64,
+    edit_at: f64,
+    last_event: String,
+    mode: Mode,
+    transport: Option<TransportHandle>,
+    net_gen: u64,
+    net_origin: String,
+    net_format_label: String,
+    net_error: Option<String>,
+    net_done: bool,
+    /// Staged next document while a network stream connects: chunks
+    /// feed this controller first; the visible controller is swapped
+    /// atomically only once the staged parse yields a usable tree, so
+    /// a failed or partial connect never blanks prior usable UI.
+    staged: Option<openui_rune::Controller>,
+    net_incomplete: bool,
+    /// True when the currently displayed document is still the prior
+    /// one (a staged connect failed before adoption); false once a
+    /// new (possibly partial) document has been adopted.
+    net_prior_retained: bool,
+    endpoint: TextEdit,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            ui: OpenUiState::new(),
+            phase: Phase::Idle,
+            sent: 0,
+            next_at: 0.0,
+            edit_at: 0.0,
+            last_event: String::new(),
+            mode: Mode::Replay,
+            transport: None,
+            net_gen: 0,
+            net_origin: String::new(),
+            net_format_label: "SSE".to_string(),
+            net_error: None,
+            net_done: false,
+            staged: None,
+            net_incomplete: false,
+            net_prior_retained: false,
+            endpoint: TextEdit::new("http://127.0.0.1:18765/sse"),
+        }
+    }
+}
+
+impl HostState for State {
+    fn openui(&mut self) -> &mut OpenUiState {
+        &mut self.ui
+    }
+    fn openui_ref(&self) -> &OpenUiState {
+        &self.ui
+    }
+}
+
+fn next_boundary(from: usize) -> usize {
+    let mut end = (from + 36).min(program::PROGRAM.len());
+    while end < program::PROGRAM.len() && !program::PROGRAM.is_char_boundary(end) {
+        end += 1;
+    }
+    end
+}
+
+fn resolve(state: &mut State) {
+    state.ui.controller.resolve_fetches(&mut program::trip_tool);
+    state.ui.sync_edits();
+    let events = state.ui.controller.drain_events();
+    for e in events {
+        state.last_event = match e {
+            openui_rune::HostEvent::ToAssistant { message, .. } => format!("Host event: {message}"),
+            openui_rune::HostEvent::OpenUrlAllowed { url } => format!("Host event: open {url}"),
+            openui_rune::HostEvent::OpenUrlBlocked { url } => format!("Blocked open_url: {url}"),
+            openui_rune::HostEvent::Custom { name, .. } => format!("Host event: {name}"),
+        };
+    }
+}
+
+/// Push everything up to `target` bytes (as one chunk), for scenes/tests.
+fn push_up_to(state: &mut State, target: usize) {
+    let target = target.min(program::PROGRAM.len());
+    if target <= state.sent {
+        return;
+    }
+    let last = target >= program::PROGRAM.len();
+    let chunk = &program::PROGRAM[state.sent..target];
+    state.ui.controller.push_chunk(chunk, last);
+    state.sent = target;
+    state.ui.sync_edits();
+    if last {
+        resolve(state);
+    }
+}
+
+fn restart(state: &mut State) {
+    if let Some(h) = state.transport.take() {
+        h.cancel();
+    }
+    state.net_gen += 1;
+    state.mode = Mode::Replay;
+    state.net_error = None;
+    state.net_done = false;
+    state.staged = None;
+    state.net_incomplete = false;
+    state.net_prior_retained = false;
+    // Host policy (image allowlists/opt-ins) survives document
+    // restarts: it is host configuration, not document state.
+    let policy = state.ui.controller.policy().clone();
+    state.ui = OpenUiState {
+        controller: Controller::with_policy(policy),
+        ..OpenUiState::new()
+    };
+    state.sent = 0;
+    state.phase = Phase::Streaming;
+    state.next_at = 0.0;
+    state.last_event = String::new();
+}
+
+/// Host-selected stream endpoint format: explicit env override wins,
+/// else a `/raw` path selects raw and everything else SSE.
+fn endpoint_format(url: &str) -> StreamFormat {
+    match std::env::var("OPENUI_STREAM_FORMAT").as_deref() {
+        Ok("raw") => StreamFormat::Raw,
+        Ok("sse") => StreamFormat::Sse,
+        _ => {
+            if url.contains("/raw") {
+                StreamFormat::Raw
+            } else {
+                StreamFormat::Sse
+            }
+        }
+    }
+}
+
+/// Start (or restart) a network stream from the endpoint field. The
+/// previous document stays visible until the first bytes of the new
+/// response arrive (pending restart), so a failed connect never blanks
+/// usable UI. Any credential comes from the host's local environment
+/// (`OPENUI_STREAM_AUTH`) and is never displayed.
+fn connect(state: &mut State) {
+    if let Some(h) = state.transport.take() {
+        h.cancel();
+    }
+    state.net_gen += 1;
+    let url = state.endpoint.text.trim().to_string();
+    let format = endpoint_format(&url);
+    state.net_format_label = match format {
+        StreamFormat::Raw => "raw".to_string(),
+        StreamFormat::Sse => "SSE".to_string(),
+    };
+    state.net_origin = StreamConfig::origin_of(&url).unwrap_or_else(|| "invalid URL".to_string());
+    let mut cfg = StreamConfig::new(url, format);
+    if let Ok(auth) = std::env::var("OPENUI_STREAM_AUTH")
+        && !auth.is_empty()
+    {
+        cfg.authorization = Some(auth);
+    }
+    let mut staged = openui_rune::Controller::new();
+    *staged.policy_mut() = state.ui.controller.policy().clone();
+    state.staged = Some(staged);
+    state.transport = Some(start_stream(cfg, state.net_gen));
+    state.mode = Mode::Network;
+    state.net_error = None;
+    state.net_done = false;
+    state.net_incomplete = false;
+    state.net_prior_retained = true;
+}
+
+fn stop_network(state: &mut State) {
+    if let Some(h) = state.transport.take() {
+        h.cancel();
+    }
+    state.net_gen += 1;
+    state.staged = None;
+    state.net_error = Some("cancelled by user".to_string());
+    state.net_done = false;
+}
+
+/// Transfer canonical user values from the old controller into its
+/// replacement, for every field the user has edited and whose
+/// identity (binding, or form+name+component) still exists in the new
+/// document. Values move as typed `Value`s (select strings, switch
+/// lists, slider numbers, date maps, table rows), never as stringified
+/// drafts, and nothing emits host actions. Pristine fields are left
+/// to follow the new document. Must run BEFORE sync/queries so
+/// dependent UI and submissions agree with the visible drafts.
+fn transplant_user_values(
+    old: &openui_rune::Controller,
+    new: &mut openui_rune::Controller,
+    edited: &std::collections::HashSet<String>,
+) {
+    let new_instances = new.field_instances();
+    let mut done_binds = std::collections::HashSet::new();
+    for inst in old.field_instances() {
+        if !edited.contains(&inst.draft_key) {
+            continue;
+        }
+        if let Some(bind) = &inst.bind {
+            if done_binds.insert(bind.clone())
+                && new_instances
+                    .iter()
+                    .any(|n| n.bind.as_deref() == Some(bind.as_str()))
+            {
+                new.write(bind, old.state_value(bind));
+            }
+        } else if new_instances.iter().any(|n| {
+            n.form == inst.form
+                && n.name == inst.name
+                && n.component == inst.component
+                && n.bind.is_none()
+        }) {
+            new.set_field(
+                inst.form.as_deref(),
+                &inst.component,
+                &inst.name,
+                old.field_value(inst.form.as_deref(), &inst.name),
+            );
+        }
+    }
+}
+
+/// Whether a controller may replace the visible document: it has a
+/// usable tree, or it finished cleanly with an intentional empty
+/// (null/rootless) document. Incomplete/malformed no-root parses are
+/// never acceptable adoption targets.
+fn adoption_acceptable(c: &openui_rune::Controller, finished: bool) -> bool {
+    // Clean-empty is parser-derived (`finished_clean_empty`): the
+    // tolerant parser drops malformed statements silently, so
+    // `!parse_incomplete` alone would accept `root = @@@` as an
+    // intentional empty document and wipe the prior UI.
+    c.tree().is_some() || (finished && c.finished_clean_empty())
+}
+
+/// Swap the staged controller into view if it has produced a usable
+/// tree. Returns true when adoption happened.
+fn adopt_staged(state: &mut State) -> bool {
+    let ready = state.staged.as_ref().is_some_and(|c| c.tree().is_some());
+    if ready {
+        let mut staged = state.staged.take().expect("staged present");
+        transplant_user_values(&state.ui.controller, &mut staged, &state.ui.edited_fields);
+        state.ui.controller = staged;
+        state.net_incomplete = false;
+        state.net_prior_retained = false;
+        true
+    } else {
+        false
+    }
+}
+
+/// Feed one text segment: into the staged controller while a new
+/// document is connecting (adopting atomically at the first usable
+/// tree), otherwise straight into the visible controller. Consecutive
+/// transport Text events are coalesced by the caller into one segment
+/// per poll, so parse/eval work on the UI thread is bounded to one
+/// push per frame-batch (network/UTF-8 assembly stays off-thread).
+fn feed_text(state: &mut State, text: &str) {
+    let mut live = state.staged.is_none();
+    if let Some(staged) = &mut state.staged {
+        staged.push_chunk(text, false);
+    } else {
+        state.ui.controller.push_chunk(text, false);
+    }
+    if state.staged.is_some() && adopt_staged(state) {
+        live = true;
+    }
+    if live {
+        state.ui.sync_edits();
+        resolve(state);
+    }
+}
+
+fn feed_edit(state: &mut State, patch: &str) {
+    let mut live = state.staged.is_none();
+    if let Some(staged) = &mut state.staged {
+        staged.apply_edit(patch);
+    } else {
+        state.ui.controller.apply_edit(patch);
+    }
+    if state.staged.is_some() && adopt_staged(state) {
+        live = true;
+    }
+    if live {
+        state.ui.sync_edits();
+        resolve(state);
+    }
+}
+
+/// Finish the current document at a clean transport end (raw EOF or
+/// SSE `done`): the controller is marked finished, deferred host
+/// queries resolve, and dirty drafts/caret survive via sync. If the
+/// staged document never became usable, the prior UI is retained and
+/// the end is reported as an error, never as accepted source. A
+/// finished-but-incomplete adopted document sets `net_incomplete`.
+fn finish_document(state: &mut State) {
+    if let Some(mut staged) = state.staged.take() {
+        staged.push_chunk("", true);
+        if adoption_acceptable(&staged, true) {
+            state.net_incomplete = staged.parse_incomplete();
+            transplant_user_values(&state.ui.controller, &mut staged, &state.ui.edited_fields);
+            state.ui.controller = staged;
+            state.net_prior_retained = false;
+        } else {
+            state.net_incomplete = true;
+            state.net_prior_retained = true;
+            state.net_error = Some(
+                "stream ended before a usable document arrived — previous UI retained".to_string(),
+            );
+            return;
+        }
+    } else {
+        if !state.ui.controller.finished() {
+            state.ui.controller.push_chunk("", true);
+        }
+        state.net_incomplete = state.ui.controller.parse_incomplete();
+    }
+    state.ui.sync_edits();
+    resolve(state);
+}
+
+/// Drain transport events into the controller. Returns true when UI
+/// state changed. Generation fencing lives in the handle: after a
+/// restart/stop, stale events are dropped by generation mismatch.
+fn pump_network(state: &mut State) -> bool {
+    let Some(handle) = state.transport.as_mut() else {
+        return false;
+    };
+    let events = handle.poll();
+    if events.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    let mut terminal = false;
+    let mut text_buf = String::new();
+    for ev in events {
+        match ev {
+            TransportEvent::Text(t) => {
+                text_buf.push_str(&t);
+                changed = true;
+            }
+            TransportEvent::Edit(patch) => {
+                if !text_buf.is_empty() {
+                    feed_text(state, &text_buf);
+                    text_buf.clear();
+                }
+                feed_edit(state, &patch);
+                changed = true;
+            }
+            TransportEvent::Final(t) => {
+                // A final document supersedes everything staged or
+                // buffered — subject to the same adoption policy as
+                // staged streams: usable tree, or clean intentional
+                // empty. A malformed/incomplete final never replaces
+                // the visible document; the prior UI is retained and
+                // the rejection is reported. Accepted finals adopt
+                // atomically, fully finished, with user values
+                // transplanted before sync/queries.
+                text_buf.clear();
+                let mut fresh = openui_rune::Controller::new();
+                *fresh.policy_mut() = state.ui.controller.policy().clone();
+                fresh.set_source(&t, true);
+                state.staged = None;
+                if adoption_acceptable(&fresh, true) {
+                    transplant_user_values(
+                        &state.ui.controller,
+                        &mut fresh,
+                        &state.ui.edited_fields,
+                    );
+                    state.net_incomplete = fresh.parse_incomplete();
+                    state.ui.controller = fresh;
+                    state.net_prior_retained = false;
+                    state.ui.sync_edits();
+                    resolve(state);
+                } else {
+                    state.net_incomplete = true;
+                    state.net_prior_retained = true;
+                    state.net_error = Some(
+                        "final document was malformed or incomplete — previous UI retained"
+                            .to_string(),
+                    );
+                }
+                state.net_done = true;
+                terminal = true;
+                changed = true;
+            }
+            TransportEvent::Done => {
+                if !text_buf.is_empty() {
+                    feed_text(state, &text_buf);
+                    text_buf.clear();
+                }
+                finish_document(state);
+                state.net_done = true;
+                terminal = true;
+                changed = true;
+            }
+            TransportEvent::Failed(m) => {
+                text_buf.clear();
+                // Discard an unadopted staged document: the prior UI
+                // (and typed drafts in it) stay exactly as they were.
+                // An adopted partial doc stays visible and usable;
+                // the error line reports the truncation honestly.
+                let discarded = state.staged.take().is_some();
+                state.net_prior_retained = discarded;
+                if !discarded && !state.ui.controller.finished() {
+                    state.net_incomplete = true;
+                }
+                state.net_error = Some(m);
+                terminal = true;
+                changed = true;
+            }
+        }
+    }
+    if !text_buf.is_empty() {
+        feed_text(state, &text_buf);
+    }
+    if terminal {
+        state.transport = None;
+    }
+    changed
+}
+
+fn poll(state: &mut State, t: f64, _tx: &mut Tx) -> bool {
+    // Drain finished image fetches every frame (non-blocking); a
+    // completed image must invalidate the window even when no stream
+    // events arrive.
+    let assets_changed = state.ui.controller.pump_assets();
+    if state.mode == Mode::Network {
+        return pump_network(state) || assets_changed;
+    }
+    match state.phase {
+        Phase::Streaming => {
+            if t < state.next_at {
+                return assets_changed;
+            }
+            state.next_at = t + 0.05;
+            let end = next_boundary(state.sent);
+            push_up_to(state, end);
+            if state.sent >= program::PROGRAM.len() {
+                state.phase = Phase::EditPending(t + 2.5);
+                state.edit_at = t + 2.5;
+            }
+            true
+        }
+        Phase::EditPending(at) => {
+            if t < at {
+                return assets_changed;
+            }
+            state.ui.controller.apply_edit(program::EDIT_PATCH);
+            state.ui.sync_edits();
+            state.phase = Phase::Done;
+            true
+        }
+        _ => assets_changed,
+    }
+}
+
+fn status_line(state: &State) -> String {
+    if state.mode == Mode::Network {
+        if let Some(err) = &state.net_error {
+            return if state.net_prior_retained {
+                format!(
+                    "⚠ Network stream failed: {err} — previous UI retained · press Connect to retry"
+                )
+            } else {
+                format!(
+                    "⚠ Network stream failed: {err} — current (partial) document retained · press Connect to retry"
+                )
+            };
+        }
+        if state.transport.is_some() {
+            return format!(
+                "● Network {} stream from {} — real HTTP transport of a synthetic fixture source, not a live model · try typing in the form now",
+                state.net_format_label, state.net_origin
+            );
+        }
+        if state.net_done && state.net_incomplete {
+            return format!(
+                "⚠ Network stream from {} ended mid-document — last usable source retained; incomplete sources are not accepted as complete · try the form",
+                state.net_origin
+            );
+        }
+        if state.net_done {
+            return format!(
+                "✓ Network stream complete from {} — synthetic fixture source over real HTTP, not live AI · try the form",
+                state.net_origin
+            );
+        }
+        return "Network mode — press Connect to stream from the endpoint (Play replay stays keyless and offline)"
+            .to_string();
+    }
+    let total = program::PROGRAM.len();
+    let pct = (state.sent * 100).checked_div(total).unwrap_or(0);
+    match state.phase {
+        Phase::Idle => "Press Play — deterministic replay, no model or network".to_string(),
+        Phase::Streaming | Phase::Held => {
+            format!(
+                "● Deterministic replay streaming… {pct}% ({}) — not live AI · try typing in the form below now",
+                state.sent
+            )
+        }
+        Phase::EditPending(_) => {
+            format!(
+                "✓ Replay stream complete ({pct}%) — host tool answered the query · deterministic replay, not live AI · model edit in 2s"
+            )
+        }
+        Phase::Done => {
+            "✓ Replay + incremental model edit complete — deterministic replay, not live AI · try the form, tabs and buttons"
+                .to_string()
+        }
+    }
+}
+
+fn net_row(state: &State, kit: &Kit, dark: bool) -> El {
+    let active = state.transport.is_some();
+    let (label, variant) = if active {
+        ("Stop", ButtonVariant::Danger)
+    } else {
+        ("Connect", ButtonVariant::Neutral)
+    };
+    let btn = Button::new(label)
+        .variant(variant)
+        .control_size(ControlSize::Regular)
+        .on_press(|s: &mut State, _tx: &mut Tx| {
+            if s.transport.is_some() {
+                stop_network(s);
+            } else {
+                connect(s);
+            }
+            s.mode = Mode::Network;
+        })
+        .build(kit)
+        .key("net-toggle");
+    let theme = tok::theme(dark);
+    let input = text_input(&state.endpoint, type_::BODY)
+        .key("endpoint-input")
+        .label("Stream endpoint URL")
+        .role("textbox")
+        .grow(1.0)
+        .h(36.0)
+        .px(10.0)
+        .fill(theme.control_off)
+        .color(theme.text)
+        .on_edit(|s: &mut State| &mut s.endpoint);
+    row()
+        .key("net-row")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(input)
+        .child(
+            text(state.net_format_label.clone())
+                .font(type_::LABEL)
+                .color(tok::theme(dark).text_secondary),
+        )
+        .child(btn)
+}
+
+fn view(state: &State, cx: &mut Cx<State>) -> El {
+    let dark = cx.system_dark();
+    let t = tok::theme(dark);
+    let kit = Kit::neutral(dark);
+    let ui = state.openui_ref();
+
+    // Header: what this is, one clear Play/Replay, unmistakable status.
+    let play_label = if state.phase == Phase::Idle {
+        "▶ Play replay"
+    } else {
+        "↺ Replay"
+    };
+    let play = Button::new(play_label)
+        .variant(ButtonVariant::Submit)
+        .control_size(ControlSize::Regular)
+        .on_press(|s: &mut State, _tx: &mut Tx| restart(s))
+        .build(&kit)
+        .key("play-replay");
+    let header = col().key("demo-header").w_full().gap(4.0).px(18.0).pt(14.0)
+        .child(row().w_full().gap(12.0).center_y()
+            .child(text("Burn the Chat — OpenUI in Rune").font(type_::TITLE).color(t.text).grow(1.0))
+            .child(play))
+        .child(text("AI answers with a native interface, not a wall of text. The OpenUI source streams in on the right; the real native UI renders on the left, progressively.")
+            .font(type_::BODY).color(t.text_secondary).w_full().wrap())
+        .child(text(status_line(state)).font(type_::LABEL).color(tok::accent(0, dark)).w_full().key("stream-status"))
+        .child(net_row(state, &kit, dark));
+
+    // Left: generated native UI. Modal dialogs mount into the overlay
+    // layer returned alongside the base tree.
+    let (generated, layer) = if ui.controller.tree().is_none() {
+        (
+            text(if state.mode == Mode::Network {
+                "Nothing streamed yet — press Connect and watch native UI appear here as the OpenUI source arrives over HTTP."
+            } else {
+                "Nothing streamed yet — press Play replay and watch native UI appear here as the OpenUI source arrives."
+            })
+                .font(type_::BODY).color(t.text_secondary).w_full().wrap().key("empty-state"),
+            Vec::new(),
+        )
+    } else {
+        openui_rune::render::render_root_layered::<State>(state, dark)
+    };
+    let main_pane = col()
+        .key("generated-pane")
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(col().w_full().padding(14.0).gap(14.0).child(generated));
+
+    // Right: arriving source. The tail is rendered as whole visual
+    // lines packed to the pane bottom (justify_end), so the first
+    // visible line is never straddled by a scroll offset.
+    let received = ui.controller.source();
+    let (_win_w, win_h) = cx.window_size();
+    let line_budget = (((win_h - 210.0) / 18.0) as usize).clamp(10, 40);
+    let mut visual_lines: Vec<String> = Vec::new();
+    for line in received.lines() {
+        if line.is_empty() {
+            visual_lines.push(String::new());
+            continue;
+        }
+        // Greedy word wrap at ~47 mono chars (400px pane).
+        let mut cur = String::new();
+        for word in line.split(' ') {
+            let mut owned = word.to_string();
+            let mut w: &str = &owned;
+            loop {
+                let need = if cur.is_empty() {
+                    w.chars().count()
+                } else {
+                    cur.chars().count() + 1 + w.chars().count()
+                };
+                if need <= 47 {
+                    if !cur.is_empty() {
+                        cur.push(' ');
+                    }
+                    cur.push_str(w);
+                    break;
+                }
+                if cur.is_empty() {
+                    // Single overlong word: hard-split one chunk.
+                    let take: String = w.chars().take(47).collect();
+                    owned = w.chars().skip(47).collect();
+                    visual_lines.push(take);
+                    w = &owned;
+                    if w.is_empty() {
+                        break;
+                    }
+                    continue;
+                }
+                visual_lines.push(std::mem::take(&mut cur));
+            }
+        }
+        visual_lines.push(cur);
+    }
+    let tail_start = visual_lines.len().saturating_sub(line_budget);
+    let mut source_view = col()
+        .key("source-lines")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .justify_end()
+        .gap(0.0);
+    for (i, line) in visual_lines.iter().enumerate().skip(tail_start) {
+        source_view = source_view.child(
+            text(if line.is_empty() {
+                " ".to_string()
+            } else {
+                line.clone()
+            })
+            .font(type_::BODY.mono())
+            .color(t.text)
+            .w_full()
+            .wrap_anywhere()
+            .key(format!("source-line#{i}")),
+        );
+    }
+    let source_pane = col()
+        .key("source-pane")
+        .w(400.0)
+        .shrink()
+        .min_h(0.0)
+        .gap(8.0)
+        .padding(14.0)
+        .radius(12.0)
+        .fill(t.card)
+        .child(
+            text("OpenUI source (live)")
+                .font(type_::LABEL)
+                .color(t.text)
+                .w_full(),
+        )
+        .child(
+            text(if state.mode == Mode::Network {
+                format!("{} bytes received", received.len())
+            } else {
+                format!(
+                    "{} / {} bytes received",
+                    received.len(),
+                    program::PROGRAM.len().max(received.len())
+                )
+            })
+            .font(type_::MONO_CAPTION)
+            .color(t.text_secondary)
+            .w_full(),
+        )
+        .child(source_view);
+
+    // Footer: host-observed effects (proves buttons/forms really ran).
+    let mut footer_text =
+        String::from("Host: no actions yet — press “Save preferences” in the generated form.");
+    if let Some(last) = ui.submissions.last() {
+        footer_text = format!("Last validated submission: {last}");
+    }
+    if !state.last_event.is_empty() {
+        footer_text = state.last_event.clone();
+    }
+    let n_problems = ui
+        .controller
+        .problems()
+        .iter()
+        .filter(|p| !p.warning)
+        .count();
+    let footer = row()
+        .key("demo-footer")
+        .w_full()
+        .gap(12.0)
+        .px(18.0)
+        .py(8.0)
+        .child(
+            text(footer_text)
+                .font(type_::MONO_CAPTION)
+                .color(t.text_secondary)
+                .grow(1.0),
+        )
+        .child(
+            text(format!("runtime problems: {n_problems}"))
+                .font(type_::MONO_CAPTION)
+                .color(t.text_secondary),
+        );
+
+    rune_kit::root(
+        col()
+            .key("travel-workbench")
+            .w_full()
+            .h_full()
+            .fill(t.bg)
+            .gap(10.0)
+            .child(header)
+            .child(
+                row()
+                    .key("demo-body")
+                    .w_full()
+                    .grow(1.0)
+                    .shrink()
+                    .min_h(0.0)
+                    .px(18.0)
+                    .gap(14.0)
+                    .child(main_pane)
+                    .child(source_pane),
+            )
+            .child(footer)
+            .child(el().size(1.0, 1.0)),
+        layer,
+    )
+}
+
+fn init() -> State {
+    let mut st = State::default();
+    // Host opt-in for the local fixture demo: loopback http images
+    // only. Remote https images stay blocked until a host allowlists
+    // their hosts in Policy::image_hosts.
+    st.ui.controller.policy_mut().allow_loopback_images = true;
+    st.phase = Phase::Streaming;
+    st.next_at = 0.4;
+    // Host selects the initial endpoint via CLI (--url) or environment
+    // (OPENUI_STREAM_URL); the header field stays editable either way.
+    let args: Vec<String> = std::env::args().collect();
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--url" && i + 1 < args.len() {
+            st.endpoint = TextEdit::new(args[i + 1].clone());
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    if let Ok(url) = std::env::var("OPENUI_STREAM_URL")
+        && !url.is_empty()
+    {
+        st.endpoint = TextEdit::new(url);
+    }
+    st.net_format_label = match endpoint_format(&st.endpoint.text) {
+        StreamFormat::Raw => "raw".to_string(),
+        StreamFormat::Sse => "SSE".to_string(),
+    };
+    st
+}
+
+fn scene_idle(s: &mut State) {
+    restart(s);
+    s.phase = Phase::Idle;
+}
+fn scene_streaming(s: &mut State) {
+    restart(s);
+    push_up_to(s, program::PROGRAM.len() * 55 / 100);
+    s.phase = Phase::Held;
+}
+fn scene_complete(s: &mut State) {
+    restart(s);
+    push_up_to(s, program::PROGRAM.len());
+    s.phase = Phase::Done;
+}
+fn scene_edited(s: &mut State) {
+    scene_complete(s);
+    s.ui.controller.apply_edit(program::EDIT_PATCH);
+    s.ui.sync_edits();
+}
+/// Evidence scene: connect to the fixture endpoint (set by --url /
+/// OPENUI_STREAM_URL in init) so captures can show the real
+/// network-complete state. Capture with --frames so the stream runs.
+fn scene_network(s: &mut State) {
+    restart(s);
+    connect(s);
+}
+
+/// Evidence scene: one program exercising the newer components —
+/// loaded + blocked + missing images, icons, a real DatePicker
+/// calendar, and an EditableTable. Image URLs point at the loopback
+/// fixture server (OPENUI_SHOWCASE_IMG overrides the base URL).
+fn scene_showcase(s: &mut State) {
+    restart(s);
+    s.phase = Phase::Done;
+    let base = std::env::var("OPENUI_SHOWCASE_IMG")
+        .unwrap_or_else(|_| "http://127.0.0.1:18765".to_string());
+    let prog = format!(
+        r#"
+$v = "2026-04-15"
+root = Stack([img1, gal, it, dp, et, ic])
+img1 = Image("fixture photo", "{base}/img.png")
+gal = ImageGallery(["{base}/img.png", "https://example.com/blocked.png", "{base}/missing.png"])
+it = IconText(Icon("plane"), null, "sm", "By plane", null, true)
+dp = DatePicker("d", null, null, $v)
+et = EditableTable("rows", [{{header: "City", type: "string"}}, {{header: "Nights", type: "number"}}], [{{id: "r1", values: ["Kyoto", 3]}}, {{id: "r2", values: ["Oslo", 2]}}])
+ic = Icon("mountain")
+"#
+    );
+    s.ui.controller.set_source(&prog, true);
+    s.ui.sync_edits();
+    resolve(s);
+}
+
+fn scene_modal(s: &mut State) {
+    scene_complete(s);
+    s.ui.controller
+        .write("$showDetails", openui_lang::Value::Bool(true));
+    s.ui.sync_edits();
+}
+
+fn main() {
+    rune::run(AppSpec::<State> {
+        scenes: &[
+            ("start", scene_idle as fn(&mut State)),
+            ("streaming", scene_streaming as fn(&mut State)),
+            ("complete", scene_complete as fn(&mut State)),
+            ("edited", scene_edited as fn(&mut State)),
+            ("modal", scene_modal as fn(&mut State)),
+            ("network", scene_network as fn(&mut State)),
+            ("showcase", scene_showcase as fn(&mut State)),
+        ],
+        poll: Some(poll),
+        ..AppSpec::new(
+            "OpenUI Rune — Travel Workbench",
+            (1240.0, 820.0),
+            init,
+            view,
+        )
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn program_parses_and_renders_complete() {
+        let mut s = State {
+            ui: OpenUiState::new(),
+            phase: Phase::Held,
+            sent: 0,
+            next_at: 0.0,
+            edit_at: 0.0,
+            last_event: String::new(),
+            ..Default::default()
+        };
+        push_up_to(&mut s, program::PROGRAM.len());
+        let tree = s.ui.controller.tree().expect("root");
+        assert_eq!(tree.name, "Stack");
+        assert!(!s.ui.controller.overflowed());
+        let problems: Vec<String> =
+            s.ui.controller
+                .problems()
+                .iter()
+                .map(|p| format!("{} {:?}", p.code, p.message))
+                .collect();
+        println!("problems: {problems:?}");
+    }
+
+    fn find_key(node: &serde_json::Value, frag: &str) -> Option<String> {
+        if let Some(k) = node.get("key").and_then(|v| v.as_str())
+            && k.contains(frag)
+        {
+            return Some(k.to_string());
+        }
+        node.get("children")?
+            .as_array()?
+            .iter()
+            .find_map(|c| find_key(c, frag))
+    }
+    /// True when some tree node carries a label matching `pred`. Needed
+    /// because the source pane's text always contains the program's
+    /// strings; only an exact node label proves the widget itself shows.
+    fn has_label(rt: &Runtime<State>, pred: impl Fn(&str) -> bool) -> bool {
+        fn walk(node: &serde_json::Value, pred: &dyn Fn(&str) -> bool) -> bool {
+            if let Some(name) = node.get("name").and_then(|v| v.as_str())
+                && pred(name)
+            {
+                return true;
+            }
+            node.get("children")
+                .and_then(|c| c.as_array())
+                .is_some_and(|cs| cs.iter().any(|c| walk(c, pred)))
+        }
+        walk(&rt.accessibility_json(), &pred)
+    }
+    fn tap(rt: &mut Runtime<State>, frag: &str) {
+        let a11y = rt.accessibility_json();
+        let key = find_key(&a11y, frag).unwrap_or_else(|| panic!("key {frag} in tree"));
+        let (x, y) = rt.find(&key).unwrap_or_else(|| panic!("rect {frag}"));
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+    fn type_text(rt: &mut Runtime<State>, text: &str) {
+        for ch in text.chars() {
+            rt.key(rune::KeyEvent::from(rune::Key::Text(ch.to_string())));
+            rt.frame(1.0 / 60.0);
+        }
+    }
+    fn press(rt: &mut Runtime<State>, key: rune::Key) {
+        rt.key(rune::KeyEvent::from(key));
+        rt.frame(1.0 / 60.0);
+    }
+    fn focused(rt: &Runtime<State>) -> String {
+        rt.presented_focus_key().unwrap_or("").to_string()
+    }
+    fn draft_of(rt: &Runtime<State>, field: &str) -> String {
+        rt.state
+            .ui
+            .controller
+            .field_instances()
+            .into_iter()
+            .find(|i| i.name == field)
+            .unwrap_or_else(|| panic!("draft for field {field}"))
+            .draft_key
+    }
+    /// Wheel the generated pane until `frag` is inside the normal
+    /// 1240x820 window, using real wheel events on the scroll pane.
+    /// Wheel sign is probed from actual element movement first.
+    fn scroll_to(rt: &mut Runtime<State>, frag: &str) {
+        let y_of = |rt: &Runtime<State>| -> f32 {
+            let a11y = rt.accessibility_json();
+            let key = find_key(&a11y, frag).unwrap_or_else(|| panic!("key {frag} in tree"));
+            rt.find(&key).unwrap_or_else(|| panic!("rect {frag}")).1
+        };
+        // Probe: which dy sign moves the element up-screen?
+        let y0 = y_of(rt);
+        rt.wheel(500.0, 400.0, 300.0);
+        rt.frame(1.0 / 60.0);
+        let dy_up = if y_of(rt) < y0 { 300.0 } else { -300.0 };
+        for _ in 0..80 {
+            let y = y_of(rt);
+            if (150.0..730.0).contains(&y) {
+                return;
+            }
+            let dy = if y >= 730.0 { dy_up } else { -dy_up };
+            rt.wheel(500.0, 400.0, dy);
+            rt.frame(1.0 / 60.0);
+        }
+        panic!(
+            "could not scroll {frag} into the 820px window (last y={})",
+            y_of(rt)
+        );
+    }
+    fn tap_scrolled(rt: &mut Runtime<State>, frag: &str) {
+        scroll_to(rt, frag);
+        tap(rt, frag);
+    }
+
+    #[test]
+    fn headless_midstream_typing_survives_stream_and_edit() {
+        let mut s = State {
+            ui: OpenUiState::new(),
+            phase: Phase::Held,
+            sent: 0,
+            next_at: 0.0,
+            edit_at: 0.0,
+            last_event: String::new(),
+            ..Default::default()
+        };
+        // Stream most of the program (form present), hold before the end.
+        push_up_to(&mut s, program::PROGRAM.len() * 93 / 100);
+        assert!(
+            s.ui.controller
+                .field_instances()
+                .iter()
+                .any(|i| i.form.as_deref() == Some("prefs") && i.name == "name"),
+            "form field present mid-stream: {:?}",
+            s.ui.controller.collect_field_keys()
+        );
+        // Normal laptop viewport: reach the form by scrolling, not by
+        // enlarging the window.
+        let mut rt = Runtime::new(
+            s,
+            view,
+            (1240.0, 820.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+        let name_key = draft_of(&rt, "name");
+        let email_key = draft_of(&rt, "email");
+        tap_scrolled(&mut rt, "Input@nameInput");
+        assert!(
+            focused(&rt).contains("Input@nameInput"),
+            "runtime focus on name input: {}",
+            focused(&rt)
+        );
+        type_text(&mut rt, "ZZ");
+        let draft = rt.state.ui.edits[&name_key].text.clone();
+        assert!(draft.contains("ZZ"), "typed text in draft: {draft:?}");
+        let caret = rt.state.ui.edits[&name_key].focus;
+        assert_eq!(caret, draft.len(), "caret at end after typing");
+        // Finish the stream, then apply the incremental model edit.
+        rt.update(|st: &mut State, _: &mut Tx| {
+            push_up_to(st, program::PROGRAM.len());
+            st.ui.controller.apply_edit(program::EDIT_PATCH);
+            st.ui.sync_edits();
+        });
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            focused(&rt).contains("Input@nameInput"),
+            "runtime focus retained across stream end + edit: {}",
+            focused(&rt)
+        );
+        let edit = rt.state.ui.edits.get(&name_key).expect("draft after edit");
+        assert_eq!(edit.text, draft, "draft survives stream end + model edit");
+        assert_eq!(edit.focus, caret, "caret preserved across commits");
+        // Type a distinct suffix AFTER the update with no re-click: it
+        // must land in the still-focused field at the caret.
+        type_text(&mut rt, "!");
+        let after = rt.state.ui.edits[&name_key].text.clone();
+        assert_eq!(after, format!("{draft}!"), "suffix landed in focused field");
+        let val = rt.state.ui.controller.field_value(Some("prefs"), "name");
+        assert!(
+            format!("{val:?}").contains("!"),
+            "runtime value updated: {val:?}"
+        );
+        // Non-end caret: Home, Right x2, insert "q" mid-text.
+        press(&mut rt, rune::Key::Home);
+        press(&mut rt, rune::Key::Right);
+        press(&mut rt, rune::Key::Right);
+        type_text(&mut rt, "q");
+        let mid = rt.state.ui.edits[&name_key].text.clone();
+        assert_eq!(
+            mid.as_bytes()[2],
+            b'q',
+            "mid-text insertion at caret: {mid:?}"
+        );
+        assert_eq!(
+            rt.state.ui.edits[&name_key].focus, 3,
+            "caret after inserted char"
+        );
+        // Tab routing moves focus to the next field (email); typing goes there.
+        press(&mut rt, rune::Key::Tab);
+        assert!(
+            focused(&rt).contains("Input@emailInput"),
+            "Tab routed focus to email input: {}",
+            focused(&rt)
+        );
+        type_text(&mut rt, "a@b.co");
+        assert_eq!(rt.state.ui.edits[&email_key].text, "a@b.co");
+        assert_eq!(
+            rt.state.ui.edits[&name_key].text, mid,
+            "name draft unchanged while typing in email"
+        );
+    }
+
+    #[test]
+    fn headless_validation_gate_select_and_modal() {
+        let mut s = State {
+            ui: OpenUiState::new(),
+            phase: Phase::Held,
+            sent: 0,
+            next_at: 0.0,
+            edit_at: 0.0,
+            last_event: String::new(),
+            ..Default::default()
+        };
+        push_up_to(&mut s, program::PROGRAM.len());
+        // Normal 1240x820 window: every target is reached by scrolling
+        // the generated pane with real wheel events.
+        let mut rt = Runtime::new(
+            s,
+            view,
+            (1240.0, 820.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+        // Invalid email blocks submission and shows the runtime's message.
+        tap_scrolled(&mut rt, "Input@emailInput");
+        type_text(&mut rt, "bad");
+        tap_scrolled(&mut rt, "Button@saveBtn");
+        assert!(
+            has_label(&rt, |n| n.contains("valid email")),
+            "validation message shown: errors={:?}",
+            rt.state.ui.field_errors
+        );
+        assert!(
+            rt.state.ui.submissions.is_empty(),
+            "invalid submit recorded nothing"
+        );
+        assert!(
+            !has_label(&rt, |n| n == "Preferences saved"),
+            "no success callout yet"
+        );
+        // Fix the email: clear with backspaces, type a valid address, save.
+        tap_scrolled(&mut rt, "Input@emailInput");
+        for _ in 0..3 {
+            press(&mut rt, rune::Key::Backspace);
+        }
+        type_text(&mut rt, "a@b.co");
+        tap_scrolled(&mut rt, "Button@saveBtn");
+        assert_eq!(
+            rt.state.ui.submissions.len(),
+            1,
+            "validated submission recorded: {:?}",
+            rt.state.ui.submissions
+        );
+        assert!(
+            has_label(&rt, |n| n == "Preferences saved"),
+            "success callout via @Set"
+        );
+        // Select: open it, choose "Family of four".
+        tap_scrolled(&mut rt, "travelersSelect#0/trigger");
+        // Let the newly inserted options finish their entrance
+        // animation before clicking (presented rects overlap neighbors
+        // mid-animation).
+        for _ in 0..16 {
+            rt.frame(1.0 / 60.0);
+        }
+        tap_scrolled(&mut rt, "option#2");
+        assert_eq!(
+            rt.state
+                .ui
+                .controller
+                .field_value(Some("prefs"), "travelers"),
+            openui_lang::Value::Str("4".into())
+        );
+        // Modal overlay: details button opens it; Escape closes it.
+        tap_scrolled(&mut rt, "Button@detailsBtn");
+        rt.frame(1.0 / 60.0);
+        assert!(
+            has_label(&rt, |n| n.starts_with("Flights land 11:40")),
+            "modal content shown"
+        );
+        press(&mut rt, rune::Key::Escape);
+        assert!(
+            !has_label(&rt, |n| n.starts_with("Flights land 11:40")),
+            "Escape closed the modal"
+        );
+        // Reopen and close via the content Close button (@Set false).
+        tap_scrolled(&mut rt, "Button@detailsBtn");
+        rt.frame(1.0 / 60.0);
+        assert!(
+            has_label(&rt, |n| n.starts_with("Flights land 11:40")),
+            "modal reopened"
+        );
+        tap(&mut rt, "Button@modalCloseBtn");
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !has_label(&rt, |n| n.starts_with("Flights land 11:40")),
+            "Close button closed the modal"
+        );
+    }
+
+    /// Spawn the loopback fixture server (`--port 0`) and return its
+    /// base URL and child handle. The binary sits next to the test
+    /// binary's debug dir; build it first (`cargo build --bin
+    /// fixture_server`) when running this one test in isolation.
+    fn spawn_fixture() -> (String, std::process::Child) {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        // Locate the sibling fixture binary without assuming a plain
+        // target/debug layout: CARGO_BIN_EXE when cargo provides it,
+        // else walk up from this test binary, else build on demand.
+        // (A plain `cargo test -p travel-workbench` from a clean
+        // target does not leave target/debug/fixture_server behind.)
+        fn find_fixture() -> Option<std::path::PathBuf> {
+            if let Some(p) = option_env!("CARGO_BIN_EXE_fixture_server") {
+                let p = std::path::PathBuf::from(p);
+                if p.exists() {
+                    return Some(p);
+                }
+            }
+            let exe = std::env::current_exe().expect("test exe");
+            for anc in exe.ancestors() {
+                let cand = anc.join("fixture_server");
+                if cand.exists() {
+                    return Some(cand);
+                }
+            }
+            None
+        }
+        let mut server = find_fixture();
+        if server.is_none() {
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+            let status = Command::new(&cargo)
+                .args(["build", "-p", "travel-workbench", "--bin", "fixture_server"])
+                .status()
+                .expect("build fixture_server on demand");
+            assert!(status.success(), "fixture_server build failed");
+            server = find_fixture();
+        }
+        let server = server.unwrap_or_else(|| {
+            panic!(
+                "fixture_server binary not found and build did not place it;                  run `cargo build -p travel-workbench --bin fixture_server` first"
+            )
+        });
+        let mut child = Command::new(server)
+            .arg("--port")
+            .arg("0")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn fixture server");
+        let stdout = child.stdout.take().expect("server stdout");
+        let mut line = String::new();
+        BufReader::new(stdout)
+            .read_line(&mut line)
+            .expect("read listening line");
+        let port = line
+            .trim()
+            .rsplit(':')
+            .next()
+            .expect("port in listening line")
+            .to_string();
+        (format!("http://127.0.0.1:{port}"), child)
+    }
+
+    /// Pump transport events (the headless Runtime does not run the
+    /// windowed poll callback) until `pred` holds or the real-time
+    /// budget runs out. Returns the final predicate value.
+    fn pump_until(
+        rt: &mut Runtime<State>,
+        pred: impl Fn(&State) -> bool,
+        budget: std::time::Duration,
+    ) -> bool {
+        let start = std::time::Instant::now();
+        loop {
+            rt.update(|st: &mut State, _: &mut Tx| {
+                pump_network(st);
+            });
+            rt.frame(1.0 / 60.0);
+            if pred(&rt.state) {
+                return true;
+            }
+            if start.elapsed() >= budget {
+                return pred(&rt.state);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    }
+
+    #[test]
+    fn headless_network_typing_cancel_and_failure_keep_ui() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = State {
+                ui: OpenUiState::new(),
+                phase: Phase::Idle,
+                sent: 0,
+                next_at: 0.0,
+                edit_at: 0.0,
+                last_event: String::new(),
+                ..Default::default()
+            };
+            s.endpoint = TextEdit::new(format!("{base}/raw"));
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.frame(0.0);
+            rt.update(|st: &mut State, _: &mut Tx| connect(st));
+            assert_eq!(rt.state.mode, Mode::Network);
+            // Wait until the streamed form exists, then type while the
+            // rest of the /raw stream is still in flight.
+            let form_ready = pump_until(
+                &mut rt,
+                |st| {
+                    st.ui
+                        .controller
+                        .field_instances()
+                        .iter()
+                        .any(|i| i.form.as_deref() == Some("prefs") && i.name == "name")
+                },
+                std::time::Duration::from_secs(15),
+            );
+            assert!(form_ready, "network stream produced the prefs form");
+            let name_key = draft_of(&rt, "name");
+            tap_scrolled(&mut rt, "Input@nameInput");
+            assert!(
+                focused(&rt).contains("Input@nameInput"),
+                "runtime focus on name input during transport: {}",
+                focused(&rt)
+            );
+            type_text(&mut rt, "Z");
+            let during = rt.state.ui.edits[&name_key].text.clone();
+            assert!(during.contains('Z'), "typed during stream: {during:?}");
+            // Stream completes (raw EOF ends it); the draft and focus
+            // must survive the later commits.
+            let done = pump_until(
+                &mut rt,
+                |st| st.net_done || st.net_error.is_some(),
+                std::time::Duration::from_secs(15),
+            );
+            assert!(done, "stream reached a terminal state");
+            assert!(
+                rt.state.net_error.is_none(),
+                "clean stream, no error: {:?}",
+                rt.state.net_error
+            );
+            assert!(rt.state.net_done, "stream marked done");
+            assert!(
+                focused(&rt).contains("Input@nameInput"),
+                "focus retained after stream end: {}",
+                focused(&rt)
+            );
+            assert_eq!(
+                rt.state.ui.edits[&name_key].text, during,
+                "draft survives stream completion"
+            );
+            type_text(&mut rt, "!");
+            assert_eq!(
+                rt.state.ui.edits[&name_key].text,
+                format!("{during}!"),
+                "typing continues in the same field after transport"
+            );
+            let kept = rt.state.ui.edits[&name_key].text.clone();
+
+            // Cancel/restart fencing: start a new stream, cancel it at
+            // once; nothing stale may mutate the current document.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/raw"));
+                connect(st);
+                stop_network(st);
+            });
+            let fenced = pump_until(
+                &mut rt,
+                |st| st.mode == Mode::Network && st.transport.is_none(),
+                std::time::Duration::from_secs(5),
+            );
+            assert!(fenced, "cancelled stream is no longer live");
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            rt.update(|st: &mut State, _: &mut Tx| {
+                pump_network(st);
+            });
+            rt.frame(1.0 / 60.0);
+            assert_eq!(
+                rt.state.ui.edits[&name_key].text, kept,
+                "cancelled stream did not mutate the document"
+            );
+            assert_eq!(
+                rt.state.ui.controller.tree().map(|t| t.name.as_str()),
+                Some("Stack"),
+                "prior UI intact after cancel"
+            );
+
+            // Network failure leaves the usable prior UI in place.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/fail"));
+                connect(st);
+            });
+            let failed = pump_until(
+                &mut rt,
+                |st| st.net_error.is_some(),
+                std::time::Duration::from_secs(15),
+            );
+            assert!(failed, "HTTP 500 surfaced as a transport error");
+            assert_eq!(
+                rt.state.ui.edits[&name_key].text, kept,
+                "draft intact after network failure"
+            );
+            assert_eq!(
+                rt.state.ui.controller.tree().map(|t| t.name.as_str()),
+                Some("Stack"),
+                "prior UI intact after network failure"
+            );
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// Staged adoption + finish semantics over real transport:
+    /// partial-then-disconnect streams never adopt (typed prior form
+    /// stays usable), while clean /raw EOF and SSE done both finish
+    /// the controller (finished, not streaming, queries resolved,
+    /// last source retained, dirty draft preserved).
+    #[test]
+    fn headless_network_staged_failure_and_finish_semantics() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = State {
+                ui: OpenUiState::new(),
+                phase: Phase::Held,
+                sent: 0,
+                next_at: 0.0,
+                edit_at: 0.0,
+                last_event: String::new(),
+                ..Default::default()
+            };
+            push_up_to(&mut s, program::PROGRAM.len());
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.frame(0.0);
+            let name_key = draft_of(&rt, "name");
+            tap_scrolled(&mut rt, "Input@nameInput");
+            type_text(&mut rt, "ZQ");
+            assert_eq!(rt.state.ui.edits[&name_key].text, "AlexZQ");
+            let retained_source = rt.state.ui.controller.source().to_string();
+
+            // 1) SSE partial statement then EOF without done: staged
+            // doc never becomes usable, prior typed form untouched.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/partial-sse"));
+                connect(st);
+            });
+            assert!(
+                pump_until(
+                    &mut rt,
+                    |st| st.net_error.is_some(),
+                    std::time::Duration::from_secs(15)
+                ),
+                "partial SSE surfaced an error"
+            );
+            assert_eq!(
+                rt.state.ui.controller.source(),
+                retained_source,
+                "prior source retained after staged failure"
+            );
+            assert_eq!(
+                rt.state.ui.controller.tree().map(|t| t.name.as_str()),
+                Some("Stack"),
+                "prior UI tree retained"
+            );
+            assert_eq!(
+                rt.state.ui.edits[&name_key].text, "AlexZQ",
+                "typed draft intact"
+            );
+            assert!(
+                focused(&rt).contains("Input@nameInput"),
+                "focus retained on prior form: {}",
+                focused(&rt)
+            );
+            type_text(&mut rt, "!");
+            assert_eq!(rt.state.ui.edits[&name_key].text, "AlexZQ!");
+
+            // 2) Raw partial EOF: clean transport end, unusable doc —
+            // same retention, reported as an error (not accepted).
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/raw-partial"));
+                connect(st);
+            });
+            assert!(
+                pump_until(
+                    &mut rt,
+                    |st| st.net_done && st.net_error.is_some(),
+                    std::time::Duration::from_secs(15)
+                ),
+                "raw partial EOF reported honestly"
+            );
+            assert_eq!(rt.state.ui.edits[&name_key].text, "AlexZQ!");
+            assert_eq!(
+                rt.state.ui.controller.source(),
+                retained_source,
+                "raw-partial did not replace prior source"
+            );
+
+            // 3) Clean /raw EOF finishes the controller: finished, not
+            // streaming, query resolved (hotel data in tree), source
+            // retained, dirty draft preserved through adoption.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/raw"));
+                connect(st);
+            });
+            assert!(
+                pump_until(
+                    &mut rt,
+                    |st| st.net_done
+                        && st.ui.controller.finished()
+                        && !st.ui.controller.is_streaming(),
+                    std::time::Duration::from_secs(20)
+                ),
+                "raw EOF finished the controller"
+            );
+            assert!(
+                rt.state.ui.controller.source().contains("modalCloseBtn"),
+                "last source retained after finish"
+            );
+            assert_eq!(
+                rt.state.ui.controller.pending_fetch_count(),
+                0,
+                "deferred host query resolved at finish"
+            );
+            assert!(
+                has_label(&rt, |n| n == "Hotel Sakura Inn"),
+                "query data visible after finish"
+            );
+            assert_eq!(
+                rt.state.ui.edits[&name_key].text, "AlexZQ!",
+                "dirty draft survives adoption + finish"
+            );
+
+            // 4) SSE done finishes the same way (deltas + edit + done).
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/sse"));
+                connect(st);
+            });
+            assert!(
+                pump_until(
+                    &mut rt,
+                    |st| st.net_done
+                        && st.ui.controller.finished()
+                        && !st.ui.controller.is_streaming(),
+                    std::time::Duration::from_secs(20)
+                ),
+                "SSE done finished the controller"
+            );
+            assert!(
+                rt.state.net_error.is_none(),
+                "clean SSE: {:?}",
+                rt.state.net_error
+            );
+            assert_eq!(rt.state.ui.edits[&name_key].text, "AlexZQ!");
+            assert!(
+                rt.state.ui.controller.source().contains("modalCloseBtn"),
+                "SSE last source retained"
+            );
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// Groves adoption repro (unit level): a dirty draft must stay
+    /// canonical-equal after staged adoption — editor, controller
+    /// field value, and $binding all agree; pristine fields follow
+    /// the replacement document.
+    #[test]
+    fn adoption_transplants_canonical_typed_values() {
+        let mut s = State {
+            ui: OpenUiState::new(),
+            phase: Phase::Held,
+            sent: 0,
+            next_at: 0.0,
+            edit_at: 0.0,
+            last_event: String::new(),
+            ..Default::default()
+        };
+        push_up_to(&mut s, program::PROGRAM.len());
+        let inst =
+            s.ui.controller
+                .field_instances()
+                .into_iter()
+                .find(|i| i.name == "name")
+                .expect("name field");
+        let email_before =
+            s.ui.controller
+                .field_instances()
+                .into_iter()
+                .find(|i| i.name == "email")
+                .expect("email field");
+        let email_text_before = s.ui.controller.field_text_for(&email_before);
+        s.ui.edits
+            .get_mut(&inst.draft_key)
+            .expect("name draft")
+            .replace_text("USER_CANARY");
+        s.ui.on_field_typed(
+            inst.form.as_deref(),
+            &inst.component,
+            &inst.name,
+            &inst.draft_key,
+            inst.bind.as_deref(),
+        );
+        assert_eq!(s.ui.controller.field_text_for(&inst), "USER_CANARY");
+        // Staged adoption of the identical program text.
+        s.staged = Some(openui_rune::Controller::new());
+        feed_text(&mut s, program::PROGRAM);
+        assert!(s.staged.is_none(), "staged doc adopted");
+        finish_document(&mut s);
+        assert!(s.ui.controller.finished());
+        assert_eq!(
+            s.ui.edits[&inst.draft_key].text, "USER_CANARY",
+            "visible draft retained"
+        );
+        let adopted =
+            s.ui.controller
+                .field_instances()
+                .into_iter()
+                .find(|i| i.name == "name")
+                .expect("name field after adoption");
+        assert_eq!(
+            s.ui.controller.field_text_for(&adopted),
+            "USER_CANARY",
+            "canonical field value agrees with visible draft"
+        );
+        assert_eq!(
+            s.ui.controller.state_value("$name"),
+            openui_lang::Value::Str("USER_CANARY".into()),
+            "$binding agrees after adoption"
+        );
+        assert_eq!(
+            s.ui.controller.field_value(Some("prefs"), "name"),
+            openui_lang::Value::Str("USER_CANARY".into()),
+            "submission slot agrees"
+        );
+        let email_after =
+            s.ui.controller
+                .field_instances()
+                .into_iter()
+                .find(|i| i.name == "email")
+                .expect("email after adoption");
+        assert_eq!(
+            s.ui.controller.field_text_for(&email_after),
+            email_text_before,
+            "pristine field follows the replacement document"
+        );
+    }
+
+    /// Intentional finished null/rootless documents adopt cleanly
+    /// (prior UI cleared, no error); incomplete staged chunks do not.
+    #[test]
+    fn finished_intentional_null_adopts_and_clears() {
+        let mut s = State {
+            ui: OpenUiState::new(),
+            phase: Phase::Held,
+            sent: 0,
+            next_at: 0.0,
+            edit_at: 0.0,
+            last_event: String::new(),
+            ..Default::default()
+        };
+        push_up_to(&mut s, program::PROGRAM.len());
+        assert!(s.ui.controller.tree().is_some());
+        s.staged = Some(openui_rune::Controller::new());
+        feed_text(&mut s, "root = null\n");
+        finish_document(&mut s);
+        assert!(
+            s.ui.controller.tree().is_none(),
+            "intentional finished null must clear prior document"
+        );
+        assert!(s.ui.controller.finished());
+        assert!(s.net_error.is_none(), "no error: {:?}", s.net_error);
+        assert!(!s.net_incomplete);
+        assert!(!s.net_prior_retained);
+    }
+
+    /// Runtime-level: typing survives a final-only SSE adoption with
+    /// canonical agreement and a real submission; a final null then
+    /// clears the document without error.
+    #[test]
+    fn headless_network_final_adoption_and_null() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = State {
+                ui: OpenUiState::new(),
+                phase: Phase::Held,
+                sent: 0,
+                next_at: 0.0,
+                edit_at: 0.0,
+                last_event: String::new(),
+                ..Default::default()
+            };
+            push_up_to(&mut s, program::PROGRAM.len());
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.frame(0.0);
+            let name_key = draft_of(&rt, "name");
+            tap_scrolled(&mut rt, "Input@nameInput");
+            type_text(&mut rt, "Z");
+            let email_key = draft_of(&rt, "email");
+            tap_scrolled(&mut rt, "Input@emailInput");
+            type_text(&mut rt, "a@b.co");
+            tap_scrolled(&mut rt, "Input@nameInput");
+            assert_eq!(rt.state.ui.edits[&name_key].text, "AlexZ");
+            assert_eq!(rt.state.ui.edits[&email_key].text, "a@b.co");
+            // Named-final adoption over real transport.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/final"));
+                connect(st);
+            });
+            assert!(
+                pump_until(
+                    &mut rt,
+                    |st| st.net_done && st.ui.controller.finished(),
+                    std::time::Duration::from_secs(20)
+                ),
+                "final adoption finished"
+            );
+            assert!(rt.state.net_error.is_none(), "{:?}", rt.state.net_error);
+            assert_eq!(
+                rt.state.ui.controller.state_value("$name"),
+                openui_lang::Value::Str("AlexZ".into()),
+                "canonical $name survived final adoption"
+            );
+            assert_eq!(rt.state.ui.edits[&name_key].text, "AlexZ");
+            // Real submission agrees with the visible drafts.
+            tap_scrolled(&mut rt, "Button@saveBtn");
+            assert_eq!(rt.state.ui.submissions.len(), 1, "saved after adoption");
+            let fields = &rt.state.ui.submissions[0]["fields"];
+            assert_eq!(fields["name"], "AlexZ", "payload name: {fields}");
+            assert_eq!(fields["email"], "a@b.co", "payload email: {fields}");
+            // Focused typing afterwards still converges.
+            tap_scrolled(&mut rt, "Input@nameInput");
+            type_text(&mut rt, "!");
+            assert_eq!(
+                rt.state.ui.controller.state_value("$name"),
+                openui_lang::Value::Str("AlexZ!".into())
+            );
+            // Intentional final null clears the document, no error.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/final-null"));
+                connect(st);
+            });
+            assert!(
+                pump_until(
+                    &mut rt,
+                    |st| st.net_done && st.ui.controller.finished(),
+                    std::time::Duration::from_secs(20)
+                ),
+                "final null finished"
+            );
+            assert!(rt.state.net_error.is_none(), "{:?}", rt.state.net_error);
+            assert!(
+                rt.state.ui.controller.tree().is_none(),
+                "intentional null cleared stale UI"
+            );
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// Acceptance gate, parameterized: malformed finished sources
+    /// (parser dropped every statement) are rejected; clean parses
+    /// with no tree (null/rootless/empty/conditional-null) accept.
+    /// `!parse_incomplete` alone is NOT clean evidence — the pinned
+    /// tolerant parser recovers silently from `root = @@@`.
+    #[test]
+    fn adoption_acceptance_distinguishes_malformed_from_clean_empty() {
+        let cases: &[(&str, bool)] = &[
+            ("root = @@@\n", false),
+            ("$x = \"unterminated", false),
+            ("root = null\n", true),
+            ("$x = 1\n", true),
+            ("// just a comment\n", true),
+            ("", true),
+            ("$flag = false\nroot = $flag ? null : null\n", true),
+            // Valid unsupported component: clean parse, never a
+            // malformed rejection (nested it retains a diagnostic tree).
+            ("root = MissingComp()\n", true),
+            ("root = Stack([MissingComp()])\n", true),
+            ("root = TextContent(\"hi\", \"default\")\n", true),
+        ];
+        for (src, accept) in cases {
+            let mut c = openui_rune::Controller::new();
+            c.set_source(src, true);
+            assert_eq!(
+                adoption_acceptable(&c, true),
+                *accept,
+                "acceptance for {src:?} (clean_empty={} incomplete={} problems={})",
+                c.finished_clean_empty(),
+                c.parse_incomplete(),
+                c.problems().len()
+            );
+            assert!(
+                adoption_acceptable(&c, true) || !c.finished_clean_empty() || c.tree().is_some(),
+                "rejected sources are never clean-empty: {src:?}"
+            );
+        }
+        // Mid-stream (not finished): clean-empty evidence never applies.
+        let mut c = openui_rune::Controller::new();
+        c.set_source("root = null\n", false);
+        assert!(
+            !c.finished_clean_empty(),
+            "unfinished null is not clean-empty yet"
+        );
+    }
+
+    /// Malformed finished documents over real transport (named final
+    /// and raw EOF) must retain the prior typed UI exactly: tree,
+    /// editor draft, canonical $binding, and focus.
+    #[test]
+    fn headless_network_malformed_final_and_raw_retain_prior_ui() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = State {
+                ui: OpenUiState::new(),
+                phase: Phase::Held,
+                sent: 0,
+                next_at: 0.0,
+                edit_at: 0.0,
+                last_event: String::new(),
+                ..Default::default()
+            };
+            push_up_to(&mut s, program::PROGRAM.len());
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.frame(0.0);
+            let name_key = draft_of(&rt, "name");
+            tap_scrolled(&mut rt, "Input@nameInput");
+            type_text(&mut rt, "Z");
+            assert_eq!(rt.state.ui.edits[&name_key].text, "AlexZ");
+            let prior_source = rt.state.ui.controller.source().to_string();
+            for route in ["/final-malformed", "/raw-malformed"] {
+                rt.update(|st: &mut State, _: &mut Tx| {
+                    st.endpoint = TextEdit::new(format!("{base}{route}"));
+                    connect(st);
+                });
+                assert!(
+                    pump_until(
+                        &mut rt,
+                        |st| st.net_done && st.net_error.is_some(),
+                        std::time::Duration::from_secs(20)
+                    ),
+                    "{route} reached terminal rejection"
+                );
+                assert_eq!(
+                    rt.state.ui.controller.tree().map(|t| t.name.as_str()),
+                    Some("Stack"),
+                    "{route}: prior tree retained"
+                );
+                assert_eq!(
+                    rt.state.ui.controller.source(),
+                    prior_source,
+                    "{route}: prior source retained"
+                );
+                assert_eq!(
+                    rt.state.ui.edits[&name_key].text, "AlexZ",
+                    "{route}: typed draft retained"
+                );
+                assert_eq!(
+                    rt.state.ui.controller.state_value("$name"),
+                    openui_lang::Value::Str("AlexZ".into()),
+                    "{route}: canonical $name retained"
+                );
+                assert!(
+                    rt.state.net_prior_retained,
+                    "{route}: status tracks prior-retained"
+                );
+                assert!(
+                    focused(&rt).contains("Input@nameInput"),
+                    "{route}: focus retained: {}",
+                    focused(&rt)
+                );
+            }
+            // Still fully usable after both rejections.
+            type_text(&mut rt, "!");
+            assert_eq!(
+                rt.state.ui.controller.state_value("$name"),
+                openui_lang::Value::Str("AlexZ!".into()),
+                "typing converges after malformed rejections"
+            );
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+}

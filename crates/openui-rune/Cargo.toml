@@ -1,0 +1,20 @@
+[package]
+name = "openui-rune"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Reusable Rune-native renderer for streaming OpenUI Lang"
+
+[dependencies]
+rune = { workspace = true }
+rune-kit = { workspace = true }
+openui-lang = { workspace = true }
+serde_json = "1"
+# Bounded blocking HTTP on worker threads (rustls: no native-tls dependency).
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+# Raster decode for model-referenced images on worker threads.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+url = "2"
+
+[dev-dependencies]
+regex = "1"

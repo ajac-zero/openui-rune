@@ -1,0 +1,67 @@
+# Third-party sources and pins
+
+## Rune (UI framework) — pinned git dependency
+
+- Repo: https://github.com/anomalyco/rune, branch `dev`, rev
+  `51207a2c311247898ce196c3492020029b8d1096` (2026-12-12).
+- Used via workspace `[patch.crates-io]` entries (`wgpu-hal`, `naga`,
+  `winit`, `sctk-adwaita`, `parley_engine`) on the same git URL/rev, exactly
+  as Rune's README and `scripts/check_rune_pins.py` require. `Cargo.lock`
+  is committed.
+- License: MIT (see upstream repo).
+
+## OpenUI Lang runtime — wenod/openui-lang (MIT, pinned)
+
+- Repo: https://github.com/wenod/openui-lang, rev
+  `ae21983c2754a44d7ef02f576227cadeedf58559` (`0.1.1`), MIT.
+- It is a Rust port of Thesys' `@openuidev/lang-core` (MIT, Copyright
+  Thesys Inc.; upstream licence in its `LICENSE-openui`).
+- Independently verified in this repo (not borrowed claims): `cargo test`
+  on the pinned wenod checkout passes its full suite (conformance harness
+  over upstream `spec/fixtures/1.0`, hostile-input tests, runtime tests,
+  1.1 tests). The fixtures and harness are vendored under
+  `crates/openui-rune/tests/fixtures/` + `conformance.rs`/`interactions.rs`
+  (see file headers) and pass here: 59 program/validation cases
+  (streamed and whole) plus 12 interaction cases.
+- Known gaps per its README: no prompt generation from a library, no
+  `dataSources`/provenance (lang-core 1.2.0). The runtime is UI-free,
+  synchronous, and effect-based; model output is untrusted and bounded
+  (nesting/size/evaluation limits upstream, plus our source bound).
+
+## OpenUI upstream catalog — thesysdev/openui
+
+- Repo: https://github.com/thesysdev/openui, rev
+  `d347e541969ff2757e9f699977e5177bbfa3eb97`.
+- `crates/openui-rune/library.json` (82 components) was derived by reading
+  `spec/language.md` and every `schema.ts` behind the 82 registrations in
+  `packages/react-ui/src/genui-lib/openuiLibrary.tsx` at that rev.
+  Registration aliases resolve by their `defineComponent` names:
+  `BarChartCondensed → BarChart`, `LineChartCondensed → LineChart`,
+  `AreaChartCondensed → AreaChart`. Positional param order follows the
+  zod schema order; `reactive(...)` props become `$binding<…>` in
+  signatures. Element-valued props are typed `{}` (any) in the JSON
+  schema because the runtime binds positionally and the renderer
+  dispatches on the evaluated element tree.
+- Fixture licence: `crates/openui-rune/tests/fixtures/openui-1.0/LICENSE`
+  (MIT, Thesys).
+
+## Rune kit markdown feature
+
+- The workspace `rune-kit` dependency enables its `markdown` feature
+  (same pinned Rune rev), which pulls `pulldown-cmark` (MIT/Apache-2.0)
+  into `Cargo.lock` for the kit Markdown widget used by
+  `MarkDownRenderer`. Link activation is not wired to any host
+  navigation.
+
+## Demo fixture photo
+
+- `crates/travel-workbench/fixtures/test-photo.png` (610 bytes) is a
+  small PNG generated deterministically in this repository for the
+  localhost image fixture/tests. It is project content, not a
+  third-party photograph; no external attribution applies beyond this
+  note, which travels with the packaged app.
+
+## Rune forks
+
+The five `[patch.crates-io]` entries point at the same Rune git rev
+(their vendored forks live inside the Rune repo). No other patches.

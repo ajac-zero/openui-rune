@@ -1,0 +1,1234 @@
+//! Native Rune interaction tests through the headless Runtime: real
+//! pointer/key events against the rendered element tree, asserting
+//! runtime state, retained drafts, focus, and visible labels.
+
+use openui_rune::{HostState, OpenUiState};
+use rune::{Cx, El, Env, Key, KeyEvent, Runtime, col};
+use rune_kit::root;
+
+pub struct App {
+    ui: OpenUiState,
+}
+
+impl HostState for App {
+    fn openui(&mut self) -> &mut OpenUiState {
+        &mut self.ui
+    }
+    fn openui_ref(&self) -> &OpenUiState {
+        &self.ui
+    }
+}
+
+fn view(state: &App, _cx: &mut Cx<App>) -> El {
+    let (base, layer) = openui_rune::render::render_root_layered::<App>(state, true);
+    root(
+        col()
+            .key("app")
+            .w_full()
+            .h_full()
+            .padding(8.0)
+            .gap(8.0)
+            .child(base),
+        layer,
+    )
+}
+
+fn app_with(prog: &str) -> Runtime<App> {
+    let mut ui = OpenUiState::new();
+    ui.controller.set_source(prog, true);
+    ui.sync_edits();
+    let mut rt = Runtime::new(App { ui }, view, (800.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn find_key(node: &serde_json::Value, frag: &str) -> Option<String> {
+    if let Some(k) = node.get("key").and_then(|v| v.as_str())
+        && k.contains(frag)
+    {
+        return Some(k.to_string());
+    }
+    node.get("children")?
+        .as_array()?
+        .iter()
+        .find_map(|c| find_key(c, frag))
+}
+
+fn tap(rt: &mut Runtime<App>, frag: &str) {
+    let key =
+        find_key(&rt.accessibility_json(), frag).unwrap_or_else(|| panic!("key {frag} in tree"));
+    let (x, y) = rt.find(&key).unwrap_or_else(|| panic!("rect {frag}"));
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+}
+
+fn tap_key(rt: &mut Runtime<App>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("rect {key}"));
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+}
+
+fn type_text(rt: &mut Runtime<App>, text: &str) {
+    for ch in text.chars() {
+        rt.key(KeyEvent::from(Key::Text(ch.to_string())));
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn press(rt: &mut Runtime<App>, key: Key) {
+    rt.key(KeyEvent::from(key));
+    rt.frame(1.0 / 60.0);
+}
+
+fn has_label(rt: &Runtime<App>, pred: impl Fn(&str) -> bool) -> bool {
+    fn walk(node: &serde_json::Value, pred: &dyn Fn(&str) -> bool) -> bool {
+        if let Some(name) = node.get("name").and_then(|v| v.as_str())
+            && pred(name)
+        {
+            return true;
+        }
+        node.get("children")
+            .and_then(|c| c.as_array())
+            .is_some_and(|cs| cs.iter().any(|c| walk(c, pred)))
+    }
+    walk(&rt.accessibility_json(), &pred)
+}
+
+fn focused(rt: &Runtime<App>) -> String {
+    rt.presented_focus_key().unwrap_or("").to_string()
+}
+
+fn draft_of(rt: &Runtime<App>, pred: impl Fn(&openui_rune::FieldInstance) -> bool) -> String {
+    rt.state
+        .ui
+        .controller
+        .field_instances()
+        .into_iter()
+        .find(pred)
+        .unwrap_or_else(|| panic!("field instance matching pred"))
+        .draft_key
+}
+
+#[test]
+fn repeated_statement_instances_have_independent_editors() {
+    let prog = r#"
+$name = "Alex"
+root = Stack([ni, ni, tc])
+ni = Input("name", "Name", null, null, $name)
+tc = TextContent($name, "default")
+"#;
+    let mut rt = app_with(prog);
+    let k0 = draft_of(&rt, |i| i.scoped_key.contains("Input@ni#0"));
+    let k1 = draft_of(&rt, |i| i.scoped_key.contains("Input@ni#1"));
+    assert_ne!(k0, k1, "distinct draft identities");
+    let keys = rt.state.ui.controller.collect_field_keys();
+    assert!(
+        keys.contains(&k0) && keys.contains(&k1),
+        "collect_field_keys: {keys:?}"
+    );
+    tap(&mut rt, "Input@ni#0");
+    type_text(&mut rt, "Z");
+    assert!(
+        focused(&rt).contains("Input@ni#0"),
+        "focus on first instance: {}",
+        focused(&rt)
+    );
+    assert_eq!(rt.state.ui.edits[&k0].text, "AlexZ");
+    // Shared $binding: the second instance's value follows, but its
+    // editor/caret are its own and focus never moved.
+    assert_eq!(
+        rt.state.ui.edits[&k1].text, "AlexZ",
+        "shared binding value follows"
+    );
+    assert_eq!(
+        rt.state.ui.controller.state_value("$name"),
+        openui_lang::Value::Str("AlexZ".into())
+    );
+    // Two distinct textbox elements exist in the tree.
+    let all = rt.find_all_by_role("textbox", "Name");
+    assert_eq!(all.len(), 2, "two textbox instances: {all:?}");
+    let ks: Vec<&str> = all.iter().filter_map(|e| e.key.as_deref()).collect();
+    assert_ne!(ks[0], ks[1], "instance keys differ: {ks:?}");
+}
+
+#[test]
+fn reorder_preserves_focus_and_typing_continues() {
+    let prog = r#"
+$a = "A0"
+$b = "B0"
+root = Stack([ia, ib])
+ia = Input("a", "A", null, null, $a)
+ib = Input("b", "B", null, null, $b)
+"#;
+    let mut rt = app_with(prog);
+    let ka = draft_of(&rt, |i| i.scoped_key.contains("Input@ia"));
+    let kb = draft_of(&rt, |i| i.scoped_key.contains("Input@ib"));
+    tap(&mut rt, "Input@ia#0");
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits[&ka].text, "A0Z");
+    // Model edit reorders the root's children; identities follow the
+    // statements, not their positions.
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("root = Stack([ib, ia])\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        focused(&rt).contains("Input@ia#0"),
+        "focus retained on ia after reorder: {}",
+        focused(&rt)
+    );
+    // Type more with no re-click: it must land in ia at the caret.
+    type_text(&mut rt, "Q");
+    assert_eq!(rt.state.ui.edits[&ka].text, "A0ZQ");
+    assert_eq!(rt.state.ui.edits[&kb].text, "B0", "sibling untouched");
+}
+
+#[test]
+fn slider_keyboard_and_drag() {
+    let prog = r#"
+$vol = [50]
+root = Stack([sl])
+sl = Slider("vol", "discrete", 0, 100, 10, [50], "Volume", null, $vol)
+"#;
+    let mut rt = app_with(prog);
+    tap(&mut rt, "Slider@sl#0");
+    let slider_info = rt
+        .find_all_by_role("slider", "Volume")
+        .into_iter()
+        .next()
+        .expect("slider role element");
+    let slider_key = slider_info.key.clone().expect("slider key");
+    rt.update(|_, tx| tx.focus(&slider_key, true));
+    rt.frame(0.0);
+    assert!(
+        focused(&rt).contains("Slider@sl"),
+        "slider focused: {}",
+        focused(&rt)
+    );
+    press(&mut rt, Key::Right);
+    assert_eq!(
+        rt.state.ui.controller.state_value("$vol"),
+        openui_lang::Value::List(vec![openui_lang::Value::Num(60.0)]),
+        "ArrowRight steps the kit slider by the discrete step"
+    );
+    // Drag to near the right edge: quantized discrete value >= 90.
+    let rect = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(slider_key.as_str()))
+        .expect("slider element info")
+        .rect;
+    assert!(rect[2] > 40.0, "slider rect sane: {rect:?}");
+    let (x, y, w, h) = (rect[0], rect[1], rect[2], rect[3]);
+    let cy = y + h / 2.0;
+    rt.pointer_down(x + w - 9.0, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(x + w - 10.0, cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x + w - 10.0, cy);
+    rt.frame(1.0 / 60.0);
+    let v = rt.state.ui.controller.state_value("$vol");
+    let n = match &v {
+        openui_lang::Value::List(l) => match &l[0] {
+            openui_lang::Value::Num(n) => *n,
+            other => panic!("volume value {other:?}"),
+        },
+        other => panic!("volume {other:?}"),
+    };
+    assert!(
+        n >= 90.0,
+        "drag near right edge lands >= 90, got {n} ({v:?})"
+    );
+    assert_eq!(n % 10.0, 0.0, "discrete step quantization, got {n}");
+}
+
+#[test]
+fn modal_escape_backdrop_and_focus_trap() {
+    let prog = r#"
+$open = false
+root = Stack([ob, m])
+ob = Button("Open dialog", Action([@Set($open, true)]), "primary")
+m = Modal("Details", $open, [TextContent("Modal body text", "default")], "md")
+"#;
+    let mut rt = app_with(prog);
+    assert!(
+        !has_label(&rt, |n| n.starts_with("Modal body text")),
+        "closed initially"
+    );
+    tap(&mut rt, "Button@ob#0");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has_label(&rt, |n| n.starts_with("Modal body text")),
+        "modal content shown"
+    );
+    // The kit Dialog focuses its close button on open (key "close").
+    assert_eq!(focused(&rt), "close", "focus moved into the modal");
+    // Tab must stay trapped inside the modal (only the close button is
+    // focusable in this dialog body).
+    for _ in 0..3 {
+        press(&mut rt, Key::Tab);
+    }
+    assert_eq!(focused(&rt), "close", "tab trapped in modal");
+    press(&mut rt, Key::Escape);
+    assert!(
+        !has_label(&rt, |n| n.starts_with("Modal body text")),
+        "Escape closes the modal"
+    );
+    assert_eq!(
+        rt.state.ui.controller.state_value("$open"),
+        openui_lang::Value::Bool(false)
+    );
+    // Reopen and dismiss via backdrop click.
+    tap(&mut rt, "Button@ob#0");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has_label(&rt, |n| n.starts_with("Modal body text")),
+        "reopened"
+    );
+    rt.pointer_down(6.0, 6.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(6.0, 6.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !has_label(&rt, |n| n.starts_with("Modal body text")),
+        "backdrop click closes the modal"
+    );
+}
+
+#[test]
+fn carousel_pages_one_at_a_time() {
+    let prog = r#"
+root = Stack([car])
+car = Carousel([[p1], [p2]])
+p1 = TextContent("Page one", "default")
+p2 = TextContent("Page two", "default")
+"#;
+    let mut rt = app_with(prog);
+    assert!(has_label(&rt, |n| n == "Page one"));
+    assert!(
+        !has_label(&rt, |n| n == "Page two"),
+        "second page hidden initially"
+    );
+    tap(&mut rt, "/next");
+    assert!(has_label(&rt, |n| n == "Page two"), "next shows page two");
+    assert!(!has_label(&rt, |n| n == "Page one"), "page one gone");
+    tap(&mut rt, "/dot#0");
+    assert!(
+        has_label(&rt, |n| n == "Page one"),
+        "dot returns to page one"
+    );
+    let car_key = find_key(&rt.accessibility_json(), "Carousel@car#0").unwrap();
+    tap_key(&mut rt, &format!("{car_key}/prev"));
+    assert!(
+        has_label(&rt, |n| n == "Page one"),
+        "prev at first page stays"
+    );
+}
+
+#[test]
+fn reset_button_works_while_invalid_then_valid_save_submits() {
+    let prog = r#"
+$name = "Alex"
+root = Stack([Form("f", bb, [ni])])
+bb = Buttons([saveB, resetB])
+ni = FormControl("Name", Input("name", "Name", null, {required: true, minLength: 2}, $name))
+saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
+resetB = Button("Reset", Action([@Reset($name)]), "secondary")
+"#;
+    let mut rt = app_with(prog);
+    let name_key = draft_of(&rt, |i| i.name == "name");
+    // Type an invalid one-char value, then Reset: reset is auxiliary, so
+    // it must run despite the invalid form and resync editor + runtime.
+    tap(&mut rt, "Input#0");
+    for _ in 0..4 {
+        press(&mut rt, Key::Backspace);
+    }
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits[&name_key].text, "Z");
+    tap(&mut rt, "Button@resetB#0");
+    assert_eq!(
+        rt.state.ui.edits[&name_key].text, "Alex",
+        "editor resynced by Reset"
+    );
+    assert_eq!(
+        rt.state.ui.controller.state_value("$name"),
+        openui_lang::Value::Str("Alex".into()),
+        "runtime resynced by Reset"
+    );
+    assert!(
+        rt.state.ui.submissions.is_empty(),
+        "Reset records no submission"
+    );
+    assert!(
+        !rt.state.ui.field_errors.contains_key(&name_key),
+        "Reset shows no validation error"
+    );
+    // Now type a valid name and Save: one validated submission + event.
+    tap(&mut rt, "Input#0");
+    for _ in 0..4 {
+        press(&mut rt, Key::Backspace);
+    }
+    type_text(&mut rt, "Zoe");
+    tap(&mut rt, "Button@saveB#0");
+    assert_eq!(rt.state.ui.submissions.len(), 1, "valid save recorded once");
+    assert_eq!(rt.state.ui.submissions[0]["fields"]["name"], "Zoe");
+    let events = rt.state.ui.controller.drain_events();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            openui_rune::HostEvent::ToAssistant { message, .. } if message == "save"
+        )),
+        "host event emitted: {events:?}"
+    );
+}
+
+#[test]
+fn auxiliary_set_button_is_not_gated_or_a_submission() {
+    let prog = r#"
+$email = ""
+$flag = false
+root = Stack([Form("f", bb, [ei]), cc])
+bb = Buttons([auxB, saveB])
+ei = FormControl("Email", Input("email", "Email", "email", {required: true, email: true}, $email))
+auxB = Button("Aux toggle", Action([@Set($flag, true)]), "secondary")
+saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
+cc = Callout("info", "Aux ran", "toggled", $flag)
+"#;
+    let mut rt = app_with(prog);
+    tap(&mut rt, "Input#0");
+    type_text(&mut rt, "bad");
+    tap(&mut rt, "Button@auxB#0");
+    assert!(
+        has_label(&rt, |n| n == "Aux ran"),
+        "auxiliary @Set ran despite invalid form"
+    );
+    assert!(
+        rt.state.ui.submissions.is_empty(),
+        "auxiliary button records no submission"
+    );
+    assert!(
+        !has_label(&rt, |n| n.contains("valid email")),
+        "auxiliary button shows no validation error"
+    );
+    // The submitting button still gates on the invalid field.
+    tap(&mut rt, "Button@saveB#0");
+    assert!(rt.state.ui.submissions.is_empty(), "invalid submit blocked");
+    assert!(
+        has_label(&rt, |n| n.contains("valid email")),
+        "validation error shown on submit: errors={:?}",
+        rt.state.ui.field_errors
+    );
+}
+
+#[test]
+fn shared_binding_both_edited_stays_in_sync() {
+    // Regression: after BOTH instances of a shared $binding are edited,
+    // the first draft must converge on the latest user-originated
+    // binding value (dirty suppression is for model edits only), and
+    // later typing in the first must not roll back the second's input.
+    let prog = r#"
+$name = "Alex"
+root = Stack([ni, ni, tc])
+ni = Input("name", "Name", null, null, $name)
+tc = TextContent($name, "default")
+"#;
+    let mut rt = app_with(prog);
+    let k0 = draft_of(&rt, |i| i.scoped_key.contains("Input@ni#0"));
+    let k1 = draft_of(&rt, |i| i.scoped_key.contains("Input@ni#1"));
+    tap(&mut rt, "Input@ni#0");
+    type_text(&mut rt, "Z");
+    tap(&mut rt, "Input@ni#1");
+    type_text(&mut rt, "Q");
+    let openui_lang::Value::Str(value) = rt.state.ui.controller.state_value("$name") else {
+        panic!("$name is a string");
+    };
+    assert_eq!(value, "AlexZQ");
+    assert_eq!(
+        rt.state.ui.edits[&k0].text, value,
+        "first (dirty) instance converged on sibling's user write"
+    );
+    assert_eq!(rt.state.ui.edits[&k1].text, value);
+    assert_eq!(
+        rt.state.ui.edits[&k1].focus,
+        value.len(),
+        "second instance caret retained at its own end"
+    );
+    // Typing again in the first instance must not roll back Q.
+    tap(&mut rt, "Input@ni#0");
+    type_text(&mut rt, "!");
+    let openui_lang::Value::Str(value2) = rt.state.ui.controller.state_value("$name") else {
+        panic!("$name is a string");
+    };
+    assert!(
+        value2.contains("Q"),
+        "Q retained after first-instance typing: {value2:?}"
+    );
+    assert!(value2.contains('!'), "new char landed: {value2:?}");
+    assert_eq!(rt.state.ui.edits[&k0].text, value2);
+    assert_eq!(
+        rt.state.ui.edits[&k1].text, value2,
+        "second instance converged again (still dirty, user-originated)"
+    );
+}
+
+#[test]
+fn reorder_same_name_distinct_bindings_keeps_drafts() {
+    // Regression: two distinct statements sharing one field name but
+    // different $bindings must not exchange drafts when reordered.
+    // Draft identity is the scoped statement instance, never a global
+    // tree-order ordinal.
+    let prog = r#"
+$a = "A0"
+$b = "B0"
+root = Stack([ia, ib])
+ia = Input("sharedname", "A", null, null, $a)
+ib = Input("sharedname", "B", null, null, $b)
+"#;
+    let mut rt = app_with(prog);
+    let ka = draft_of(&rt, |i| i.scoped_key.contains("Input@ia"));
+    let kb = draft_of(&rt, |i| i.scoped_key.contains("Input@ib"));
+    assert_ne!(ka, kb);
+    tap(&mut rt, "Input@ia#0");
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits[&ka].text, "A0Z");
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("root = Stack([ib, ia])\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    let instances = rt.state.ui.controller.field_instances();
+    let a = instances
+        .iter()
+        .find(|i| i.scoped_key.contains("Input@ia"))
+        .unwrap();
+    let b = instances
+        .iter()
+        .find(|i| i.scoped_key.contains("Input@ib"))
+        .unwrap();
+    assert_eq!(rt.state.ui.edits[&a.draft_key].text, "A0Z");
+    assert_eq!(rt.state.ui.edits[&b.draft_key].text, "B0");
+    // Focus and caret retained on ia across the reorder; typing after
+    // the reorder (no re-click) continues in ia only.
+    assert!(
+        focused(&rt).contains("Input@ia#0"),
+        "focus retained on ia: {}",
+        focused(&rt)
+    );
+    type_text(&mut rt, "Q");
+    assert_eq!(rt.state.ui.edits[&ka].text, "A0ZQ");
+    assert_eq!(rt.state.ui.edits[&kb].text, "B0");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$a"),
+        openui_lang::Value::Str("A0ZQ".into())
+    );
+    assert_eq!(
+        rt.state.ui.controller.state_value("$b"),
+        openui_lang::Value::Str("B0".into())
+    );
+    // Remove and reinsert ia in the same scope: its draft (owned by the
+    // scoped identity) survives the round-trip.
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("root = Stack([ib])\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("root = Stack([ib, ia])\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.ui.edits[&ka].text, "A0ZQ",
+        "draft survives remove/reinsert at the same scoped identity"
+    );
+}
+
+#[test]
+fn same_name_distinct_forms_and_insert_before_keep_drafts() {
+    // Same field name in two different forms (different $bindings), plus
+    // a new distinct field inserted before both: existing draft owners
+    // and focus must not move.
+    let prog = r#"
+$a = "A0"
+$b = "B0"
+$c = "C0"
+root = Stack([f1, f2])
+f1 = Form("one", bb, [ca])
+f2 = Form("two", bb, [cb])
+bb = Buttons([b])
+b = Button("Save", Action([@ToAssistant("save")]), "primary")
+ca = FormControl("A", Input("name", "A", null, null, $a))
+cb = FormControl("B", Input("name", "B", null, null, $b))
+ic = Input("name", "C", null, null, $c)
+"#;
+    let mut rt = app_with(prog);
+    let ka = draft_of(&rt, |i| i.bind.as_deref() == Some("$a"));
+    let kb = draft_of(&rt, |i| i.bind.as_deref() == Some("$b"));
+    assert_ne!(ka, kb, "distinct forms own distinct drafts");
+    tap(&mut rt, "FormControl@ca");
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits[&ka].text, "A0Z");
+    assert_eq!(rt.state.ui.edits[&kb].text, "B0", "other form untouched");
+    // Insert a new distinct same-name field BEFORE both forms.
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("root = Stack([ic, f1, f2])\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.ui.edits[&ka].text, "A0Z",
+        "insert-before did not steal the draft"
+    );
+    assert_eq!(rt.state.ui.edits[&kb].text, "B0");
+    assert!(
+        focused(&rt).contains("FormControl@ca"),
+        "focus retained on f1 field: {}",
+        focused(&rt)
+    );
+    type_text(&mut rt, "Q");
+    assert_eq!(rt.state.ui.edits[&ka].text, "A0ZQ");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$a"),
+        openui_lang::Value::Str("A0ZQ".into())
+    );
+    assert_eq!(
+        rt.state.ui.controller.state_value("$b"),
+        openui_lang::Value::Str("B0".into()),
+        "distinct form binding unchanged"
+    );
+}
+
+/// Canonical-walk parity for fields nested inside synthesized
+/// containers: typing, binding sync, paging/tab switches and model
+/// edits must keep working through the one canonical key space.
+#[test]
+fn carousel_field_typing_survives_page_change_and_model_edit() {
+    let prog = r#"
+$x = "Ada"
+root = Stack([car])
+car = Carousel([[ia], [tc]])
+ia = Input("x", "X field", null, null, $x)
+tc = TextContent($x, "default")
+"#;
+    let mut rt = app_with(prog);
+    let kx = draft_of(&rt, |i| i.name == "x");
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits[&kx].text, "AdaZ", "typed on page one");
+    tap(&mut rt, "/next");
+    assert!(
+        has_label(&rt, |n| n == "AdaZ"),
+        "page two shows bound value"
+    );
+    // Model edit while the field's page is hidden must not clobber the
+    // dirty draft, and returning keeps editor + caret identity.
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("$x = \"Model\"\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    tap(&mut rt, "/prev");
+    assert_eq!(
+        rt.state.ui.edits[&kx].text, "AdaZ",
+        "draft survives paging + model edit"
+    );
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Q");
+    assert_eq!(rt.state.ui.edits[&kx].text, "AdaZQ");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$x"),
+        openui_lang::Value::Str("AdaZQ".into()),
+        "binding converged after user write"
+    );
+}
+
+#[test]
+fn tab_field_typing_survives_switch_and_back() {
+    let prog = r#"
+$x = "Ada"
+root = Stack([tabs])
+tabs = Tabs([t1, t2])
+t1 = TabItem("one", "One", [ia])
+t2 = TabItem("two", "Two", [tc])
+ia = Input("x", "X field", null, null, $x)
+tc = TextContent("second pane", "default")
+"#;
+    let mut rt = app_with(prog);
+    let kx = draft_of(&rt, |i| i.name == "x");
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits[&kx].text, "AdaZ");
+    tap(&mut rt, "/tab#1");
+    assert!(has_label(&rt, |n| n == "second pane"));
+    tap(&mut rt, "/tab#0");
+    assert_eq!(
+        rt.state.ui.edits[&kx].text, "AdaZ",
+        "draft survives tab switch away and back"
+    );
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Q");
+    assert_eq!(rt.state.ui.edits[&kx].text, "AdaZQ");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$x"),
+        openui_lang::Value::Str("AdaZQ".into())
+    );
+}
+
+#[test]
+fn modal_field_typing_survives_close_reopen_and_binding_syncs() {
+    let prog = r#"
+$open = false
+$x = "Ada"
+root = Stack([openB, mo])
+openB = Button("Open", Action([@Set($open, true)]))
+mo = Modal("Edit", $open, [ia, tc], "md")
+ia = Input("x", "X field", null, null, $x)
+tc = TextContent($x, "default")
+"#;
+    let mut rt = app_with(prog);
+    let kx = draft_of(&rt, |i| i.name == "x");
+    tap(&mut rt, "Button@openB");
+    rt.frame(1.0 / 60.0);
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits[&kx].text, "AdaZ", "typed inside modal");
+    assert!(
+        has_label(&rt, |n| n == "AdaZ"),
+        "sibling text follows binding"
+    );
+    press(&mut rt, Key::Escape);
+    rt.frame(1.0 / 60.0);
+    assert!(!has_label(&rt, |n| n == "AdaZ"), "Escape closed the modal");
+    tap(&mut rt, "Button@openB");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.ui.edits[&kx].text, "AdaZ",
+        "draft survives modal close/reopen"
+    );
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Q");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$x"),
+        openui_lang::Value::Str("AdaZQ".into()),
+        "typing after reopen writes the binding"
+    );
+}
+
+#[test]
+fn accordion_field_typing_survives_collapse_reopen() {
+    let prog = r#"
+$x = "Ada"
+root = Stack([acc])
+acc = Accordion([a1])
+a1 = AccordionItem("one", "One", [ia])
+ia = Input("x", "X field", null, null, $x)
+"#;
+    let mut rt = app_with(prog);
+    let kx = draft_of(&rt, |i| i.name == "x");
+    tap(&mut rt, "/toggle");
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Z");
+    assert_eq!(rt.state.ui.edits[&kx].text, "AdaZ");
+    tap(&mut rt, "/toggle");
+    tap(&mut rt, "/toggle");
+    assert_eq!(
+        rt.state.ui.edits[&kx].text, "AdaZ",
+        "draft survives collapse/reopen"
+    );
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Q");
+    assert_eq!(rt.state.ui.edits[&kx].text, "AdaZQ");
+}
+
+#[test]
+fn icons_render_native_glyphs_and_unknown_is_diagnostic() {
+    let prog = r#"
+root = Stack([icp, bad, it, tg, ib])
+icp = Icon("plane")
+bad = Icon("definitely-not-lucide")
+it = IconText(Icon("heart"), null, "sm", "Loved", null, true)
+tg = Tag("flight", Icon("Plane"), "sm", "info")
+ib = IconButton("window seat", Icon("Star"), Action([@Set($picked, true)]), "primary", "md", "circle")
+$picked = false
+"#;
+    let mut rt = app_with(prog);
+    let icons = rt.find_all_by_role("icon", "Icon plane");
+    assert_eq!(icons.len(), 1, "standalone Icon renders a glyph: {icons:?}");
+    assert!(
+        has_label(&rt, |n| n.contains("Unknown icon: definitely-not-lucide")),
+        "unknown icon is an honest diagnostic"
+    );
+    assert_eq!(
+        rt.find_all_by_role("icon", "heart").len(),
+        1,
+        "IconText glyph present"
+    );
+    assert_eq!(
+        rt.find_all_by_role("icon", "Plane").len(),
+        1,
+        "Tag glyph resolves PascalCase names"
+    );
+    // IconButton glyph presses through the normal action path.
+    tap(&mut rt, "IconButton@ib");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$picked"),
+        openui_lang::Value::Bool(true),
+        "IconButton action ran"
+    );
+}
+
+#[test]
+fn table_cell_element_field_uses_canonical_instance() {
+    let prog = r#"
+$x = "Ada"
+root = Stack([tb])
+tb = Table([c1])
+c1 = Col("Name", [ia, "plain"])
+ia = Input("x", "X field", null, null, $x)
+"#;
+    let mut rt = app_with(prog);
+    let kx = draft_of(&rt, |i| i.name == "x");
+    tap(&mut rt, "Input@ia");
+    type_text(&mut rt, "Z");
+    assert_eq!(
+        rt.state.ui.edits[&kx].text, "AdaZ",
+        "cell input draft is the canonical instance draft"
+    );
+    assert_eq!(
+        rt.state.ui.controller.state_value("$x"),
+        openui_lang::Value::Str("AdaZ".into())
+    );
+}
+
+/// Tiny loopback HTTP server for image tests: serves a generated PNG
+/// at /img.png, a redirect at /redir, an SVG at /vec.svg, 404 else.
+fn spawn_image_server() -> String {
+    use std::io::{Read, Write};
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(6, 4, image::Rgba([180, 40, 40, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode test png");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let png = png.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = stream.read(&mut buf) else { return };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .split('?')
+                    .next()
+                    .unwrap_or("/")
+                    .to_string();
+                match path.as_str() {
+                    "/img.png" => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            png.len()
+                        );
+                        let _ = stream.write_all(&png);
+                    }
+                    "/redir" => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 302 Found\r\nLocation: /img.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                    }
+                    "/vec.svg" => {
+                        let body = "<svg xmlns='http://www.w3.org/2000/svg'></svg>";
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                    }
+                    _ => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                    }
+                }
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+fn app_with_images(prog: &str) -> Runtime<App> {
+    let mut ui = OpenUiState::new();
+    ui.controller.policy_mut().allow_loopback_images = true;
+    ui.controller.set_source(prog, true);
+    ui.sync_edits();
+    let mut rt = Runtime::new(App { ui }, view, (800.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn pump_until_asset(
+    rt: &mut Runtime<App>,
+    url: &str,
+    pred: impl Fn(&openui_rune::assets::AssetView) -> bool,
+) {
+    for _ in 0..300 {
+        rt.update(|st: &mut App, _: &mut rune::Tx| {
+            let _ = st.ui.controller.pump_assets();
+        });
+        rt.frame(1.0 / 60.0);
+        if pred(&rt.state.ui.controller.asset_view(url)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("asset {url} never reached expected state");
+}
+
+#[test]
+fn images_load_real_pixels_blocked_and_failed_states() {
+    let base = spawn_image_server();
+    let prog = format!(
+        r#"
+root = Stack([im1, im2, gal, blocked, local])
+im1 = Image("red photo", "{base}/img.png")
+im2 = ImageText("{base}/redir", "tiny", "Redirected", "via 302", false)
+gal = ImageGallery(["{base}/img.png"])
+blocked = Image("remote", "https://example.com/x.png")
+local = Image("missing", "{base}/nope.png")
+"#
+    );
+    let mut rt = app_with_images(&prog);
+    // Loading first (policy allowed, fetch enqueued).
+    assert!(matches!(
+        rt.state
+            .ui
+            .controller
+            .asset_view(&format!("{base}/img.png")),
+        openui_rune::assets::AssetView::Loading | openui_rune::assets::AssetView::Ready(_)
+    ));
+    pump_until_asset(&mut rt, &format!("{base}/img.png"), |v| {
+        matches!(v, openui_rune::assets::AssetView::Ready(_))
+    });
+    pump_until_asset(&mut rt, &format!("{base}/redir"), |v| {
+        matches!(v, openui_rune::assets::AssetView::Ready(_))
+    });
+    pump_until_asset(&mut rt, &format!("{base}/nope.png"), |v| {
+        matches!(v, openui_rune::assets::AssetView::Failed(_))
+    });
+    // Blocked: https host not allowlisted — never fetched.
+    assert!(
+        matches!(
+            rt.state
+                .ui
+                .controller
+                .asset_view("https://example.com/x.png"),
+            openui_rune::assets::AssetView::Blocked(_)
+        ),
+        "remote https blocked by default policy"
+    );
+    assert!(
+        has_label(&rt, |n| n.contains("blocked by host policy")),
+        "blocked state visible"
+    );
+    assert!(
+        has_label(&rt, |n| n.contains("failed to load")),
+        "404 state visible"
+    );
+    assert_eq!(
+        rt.find_all_by_role("img", "red photo").len(),
+        1,
+        "real pixel image carries alt label"
+    );
+    assert_eq!(
+        rt.find_all_by_role("img", "tiny").len(),
+        1,
+        "redirected ImageText image renders pixels"
+    );
+    // SVG source: fetch succeeds, decode honestly fails.
+    let prog2 = format!(
+        r#"root = Stack([im])
+im = Image("vector", "{base}/vec.svg")
+"#
+    );
+    let mut rt2 = app_with_images(&prog2);
+    pump_until_asset(&mut rt2, &format!("{base}/vec.svg"), |v| {
+        matches!(v, openui_rune::assets::AssetView::Failed(_))
+    });
+}
+
+#[test]
+fn datepicker_single_and_range_select_write_runtime() {
+    let prog = r#"
+$v = "2026-04-15"
+$r = null
+$p = "2026-03-10"
+root = Stack([f1])
+f1 = Form("f", saveB, [dp1, dp2, dp3])
+saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
+dp1 = DatePicker("d", null, null, $v)
+dp2 = DatePicker("r", "range", null, $r)
+dp3 = DatePicker("p", null, null, $p)
+"#;
+    let mut rt = app_with(prog);
+    let kd = draft_of(&rt, |i| i.name == "d");
+    // Calendar seeded from the runtime value; picker state retained.
+    assert_eq!(
+        rt.state.ui.date_pickers[&kd]
+            .selected()
+            .map(|d| d.to_string()),
+        Some("2026-04-15".to_string())
+    );
+    // Click day 20 of the visible April grid.
+    tap(&mut rt, "-day-2026-04-20");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$v"),
+        openui_lang::Value::Str("2026-04-20".into()),
+        "single pick writes ISO string to the binding"
+    );
+    // Keyboard: focus the 20th cell, Right then Enter selects the 21st.
+    tap(&mut rt, "-day-2026-04-20");
+    press(&mut rt, Key::Right);
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state.ui.controller.state_value("$v"),
+        openui_lang::Value::Str("2026-04-21".into()),
+        "keyboard navigation selects the focused day"
+    );
+    // Range: two picks commit a normalized {start, end} map. Scope the
+    // frags to dp2's calendar (dp1 shows the same April grid first).
+    // dp2 has no value yet, so its calendar opens on the kit default
+    // anchor month (January 2026).
+    tap(&mut rt, "DatePicker@dp2#0-day-2026-01-22");
+    tap(&mut rt, "DatePicker@dp2#0-day-2026-01-24");
+    match rt.state.ui.controller.state_value("$r") {
+        openui_lang::Value::Map(m) => {
+            assert_eq!(
+                m.get("start"),
+                Some(&openui_lang::Value::Str("2026-01-22".into()))
+            );
+            assert_eq!(
+                m.get("end"),
+                Some(&openui_lang::Value::Str("2026-01-24".into()))
+            );
+        }
+        other => panic!("range value should be a map, got {other:?}"),
+    }
+    // A dirty picker's calendar is NOT moved by a model edit...
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("$v = \"2026-05-01\"\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    let picked = rt.state.ui.date_pickers[&kd]
+        .selected()
+        .map(|d| d.to_string());
+    assert_eq!(
+        picked,
+        Some("2026-04-21".to_string()),
+        "dirty picker keeps user selection"
+    );
+    // ...but a pristine picker's calendar follows the model edit.
+    let kp = draft_of(&rt, |i| i.name == "p");
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit("$p = \"2026-05-01\"\n");
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    let picked = rt.state.ui.date_pickers[&kp]
+        .selected()
+        .map(|d| d.to_string());
+    assert_eq!(
+        picked,
+        Some("2026-05-01".to_string()),
+        "pristine picker follows model edit"
+    );
+}
+
+#[test]
+fn editable_table_writes_back_and_submits() {
+    let prog = r#"
+root = Stack([f1])
+f1 = Form("f", saveB, [et1, et2])
+saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
+et1 = EditableTable("rows", [{header: "City", type: "string"}, {header: "Nights", type: "number"}], [{id: "r1", values: ["Kyoto", 3]}, {id: "r2", values: ["Oslo", 2]}])
+et2 = EditableTable("other", [{header: "City", type: "string"}], [{id: "x1", values: ["Rome"]}])
+"#;
+    let mut rt = app_with(prog);
+    // Pristine seeding: declared rows are in the runtime store.
+    let seeded = rt.state.ui.controller.field_value(Some("f"), "rows");
+    assert!(
+        format!("{seeded:?}").contains("Kyoto"),
+        "rows seeded into runtime: {seeded:?}"
+    );
+    // Edit r1/city (append X) and r1/nights (replace 3 with 7).
+    tap(&mut rt, "/r1/0");
+    type_text(&mut rt, "X");
+    tap(&mut rt, "/r1/1");
+    press(&mut rt, Key::Backspace);
+    type_text(&mut rt, "7");
+    rt.frame(1.0 / 60.0);
+    let v = rt.state.ui.controller.field_value(Some("f"), "rows");
+    let text = format!("{v:?}");
+    assert!(text.contains("KyotoX"), "city edit in runtime: {text}");
+    assert!(text.contains("Num(7.0)"), "numeric column parsed: {text}");
+    // Edit model-side rows: the dirty r1/city cell keeps its draft,
+    // pristine r2/city follows the runtime.
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit(
+            "et1 = EditableTable(\"rows\", [{header: \"City\", type: \"string\"}, {header: \"Nights\", type: \"number\"}], [{id: \"r1\", values: [\"Paris\", 9]}, {id: \"r2\", values: [\"Lima\", 4]}])\n",
+        );
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    let rows_key = draft_of(&rt, |i| i.component == "EditableTable" && i.name == "rows");
+    let dirty = rt.state.ui.edits[&format!("{rows_key}/r1/0")].text.clone();
+    assert_eq!(dirty, "KyotoX", "dirty cell survives model edit");
+    let pristine = rt.state.ui.edits[&format!("{rows_key}/r2/0")].text.clone();
+    assert_eq!(pristine, "Lima", "pristine cell follows model edit");
+    // The independent second table is untouched.
+    let other = rt.state.ui.controller.field_value(Some("f"), "other");
+    assert!(
+        format!("{other:?}").contains("Rome"),
+        "second table independent: {other:?}"
+    );
+    // Submission payload carries the edited rows.
+    tap(&mut rt, "Button@saveB");
+    assert_eq!(rt.state.ui.submissions.len(), 1, "saved once");
+    let payload = format!("{}", rt.state.ui.submissions[0]);
+    assert!(payload.contains("KyotoX"), "payload has edit: {payload}");
+    assert!(payload.contains("\"rows\""), "payload carries table field");
+}
+
+/// Two EditableTables sharing (form, name) are one canonical field:
+/// writing in either converges BOTH editors (dirty or not), model
+/// clears/reorders are honoured, and invalid numeric text blocks
+/// submission instead of submitting as a number.
+#[test]
+fn shared_editable_table_instances_converge() {
+    let prog = r#"
+root = Stack([f1])
+f1 = Form("f", saveB, [et1, et2])
+saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
+et1 = EditableTable("rows", [{header: "City", type: "string"}, {header: "Nights", type: "number"}], [{id: "r1", values: ["Kyoto", 3]}, {id: "r2", values: ["Oslo", 2]}])
+et2 = EditableTable("rows", [{header: "City", type: "string"}, {header: "Nights", type: "number"}], [{id: "r1", values: ["Kyoto", 3]}, {id: "r2", values: ["Oslo", 2]}])
+"#;
+    let mut rt = app_with(prog);
+    let scoped = |rt: &Runtime<App>, frag: &str| {
+        draft_of(rt, |i| {
+            i.component == "EditableTable" && i.scoped_key.contains(frag)
+        })
+    };
+    let k1 = scoped(&rt, "@et1");
+    let k2 = scoped(&rt, "@et2");
+    assert_ne!(k1, k2, "distinct instances, one canonical field");
+    let cell = |rt: &Runtime<App>, table: &str, rid1: &str, ci: usize| {
+        rt.state.ui.edits[&format!("{table}/{rid1}/{ci}")]
+            .text
+            .clone()
+    };
+    // Edit in et1: et2's same cell converges immediately.
+    tap_key(&mut rt, &format!("{k1}/r1/0"));
+    type_text(&mut rt, "X");
+    assert_eq!(cell(&rt, &k1, "r1", 0), "KyotoX");
+    assert_eq!(
+        cell(&rt, &k2, "r1", 0),
+        "KyotoX",
+        "sibling table draft converges on canonical value"
+    );
+    // Both dirty now: typing in et2 still converges et1 (no rollback).
+    tap_key(&mut rt, &format!("{k2}/r1/0"));
+    type_text(&mut rt, "Y");
+    assert_eq!(cell(&rt, &k2, "r1", 0), "KyotoXY");
+    assert_eq!(
+        cell(&rt, &k1, "r1", 0),
+        "KyotoXY",
+        "first writer does not roll back the second"
+    );
+    // Invalid numeric text in a number column blocks submission.
+    tap_key(&mut rt, &format!("{k1}/r1/1"));
+    press(&mut rt, Key::Backspace);
+    type_text(&mut rt, "abc");
+    tap(&mut rt, "Button@saveB");
+    assert!(
+        rt.state.ui.submissions.is_empty(),
+        "invalid numeric blocked the submission"
+    );
+    assert!(
+        has_label(&rt, |n| n.contains("must be a number")),
+        "numeric validation message shown"
+    );
+    // Fix it: submission agrees with rendered cells.
+    tap_key(&mut rt, &format!("{k1}/r1/1"));
+    for _ in 0..3 {
+        press(&mut rt, Key::Backspace);
+    }
+    type_text(&mut rt, "7");
+    tap(&mut rt, "Button@saveB");
+    assert_eq!(rt.state.ui.submissions.len(), 1, "valid numeric saves");
+    let payload = format!("{}", rt.state.ui.submissions[0]);
+    assert!(payload.contains("KyotoXY"), "payload city: {payload}");
+    assert!(payload.contains("7"), "payload nights: {payload}");
+    // Model edit reorders rows: drafts follow row ids, dirty city kept.
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit(
+            "et1 = EditableTable(\"rows\", [{header: \"City\", type: \"string\"}, {header: \"Nights\", type: \"number\"}], [{id: \"r2\", values: [\"Lima\", 4]}, {id: \"r1\", values: [\"Paris\", 9]}])\n",
+        );
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        cell(&rt, &k1, "r1", 0),
+        "KyotoXY",
+        "dirty row draft follows its id"
+    );
+    assert_eq!(
+        cell(&rt, &k1, "r2", 0),
+        "Lima",
+        "pristine row follows model reorder"
+    );
+    assert_eq!(
+        cell(&rt, &k2, "r2", 0),
+        "Lima",
+        "sibling instance converges too"
+    );
+    // Model clear to an explicit empty list: runtime holds [], cell
+    // drafts for removed rows are purged, nothing resurrects declared.
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit(
+            "et1 = EditableTable(\"rows\", [{header: \"City\", type: \"string\"}, {header: \"Nights\", type: \"number\"}], [])\net2 = EditableTable(\"rows\", [{header: \"City\", type: \"string\"}, {header: \"Nights\", type: \"number\"}], [])\n",
+        );
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    let v = rt.state.ui.controller.field_value(Some("f"), "rows");
+    assert_eq!(
+        v,
+        openui_lang::Value::List(vec![]),
+        "explicit empty list is authoritative (not unset/null)"
+    );
+    assert!(
+        !rt.state.ui.edits.contains_key(&format!("{k1}/r1/0")),
+        "removed row drafts purged"
+    );
+    assert!(
+        !has_label(&rt, |n| n == "KyotoXY"),
+        "cleared rows not rendered"
+    );
+}

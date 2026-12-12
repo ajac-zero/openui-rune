@@ -1,0 +1,2202 @@
+{
+ "id": "openui-rune",
+ "version": "1.0.0",
+ "root": "Stack",
+ "schema": {
+  "properties": {
+   "Card": {
+    "$ref": "#/$defs/Card"
+   },
+   "CardHeader": {
+    "$ref": "#/$defs/CardHeader"
+   },
+   "TextContent": {
+    "$ref": "#/$defs/TextContent"
+   },
+   "MarkDownRenderer": {
+    "$ref": "#/$defs/MarkDownRenderer"
+   },
+   "Callout": {
+    "$ref": "#/$defs/Callout"
+   },
+   "TextCallout": {
+    "$ref": "#/$defs/TextCallout"
+   },
+   "Image": {
+    "$ref": "#/$defs/Image"
+   },
+   "ImageBlock": {
+    "$ref": "#/$defs/ImageBlock"
+   },
+   "ImageGallery": {
+    "$ref": "#/$defs/ImageGallery"
+   },
+   "CodeBlock": {
+    "$ref": "#/$defs/CodeBlock"
+   },
+   "InlineHeader": {
+    "$ref": "#/$defs/InlineHeader"
+   },
+   "Table": {
+    "$ref": "#/$defs/Table"
+   },
+   "Col": {
+    "$ref": "#/$defs/Col"
+   },
+   "EditableTable": {
+    "$ref": "#/$defs/EditableTable"
+   },
+   "BarChart": {
+    "$ref": "#/$defs/BarChart"
+   },
+   "LineChart": {
+    "$ref": "#/$defs/LineChart"
+   },
+   "AreaChart": {
+    "$ref": "#/$defs/AreaChart"
+   },
+   "RadarChart": {
+    "$ref": "#/$defs/RadarChart"
+   },
+   "HorizontalBarChart": {
+    "$ref": "#/$defs/HorizontalBarChart"
+   },
+   "Series": {
+    "$ref": "#/$defs/Series"
+   },
+   "PieChart": {
+    "$ref": "#/$defs/PieChart"
+   },
+   "RadialChart": {
+    "$ref": "#/$defs/RadialChart"
+   },
+   "SingleStackedBarChart": {
+    "$ref": "#/$defs/SingleStackedBarChart"
+   },
+   "Slice": {
+    "$ref": "#/$defs/Slice"
+   },
+   "ScatterChart": {
+    "$ref": "#/$defs/ScatterChart"
+   },
+   "ScatterSeries": {
+    "$ref": "#/$defs/ScatterSeries"
+   },
+   "Point": {
+    "$ref": "#/$defs/Point"
+   },
+   "Form": {
+    "$ref": "#/$defs/Form"
+   },
+   "FormControl": {
+    "$ref": "#/$defs/FormControl"
+   },
+   "Label": {
+    "$ref": "#/$defs/Label"
+   },
+   "Input": {
+    "$ref": "#/$defs/Input"
+   },
+   "TextArea": {
+    "$ref": "#/$defs/TextArea"
+   },
+   "Select": {
+    "$ref": "#/$defs/Select"
+   },
+   "SelectItem": {
+    "$ref": "#/$defs/SelectItem"
+   },
+   "DatePicker": {
+    "$ref": "#/$defs/DatePicker"
+   },
+   "Slider": {
+    "$ref": "#/$defs/Slider"
+   },
+   "CheckBoxGroup": {
+    "$ref": "#/$defs/CheckBoxGroup"
+   },
+   "CheckBoxItem": {
+    "$ref": "#/$defs/CheckBoxItem"
+   },
+   "RadioGroup": {
+    "$ref": "#/$defs/RadioGroup"
+   },
+   "RadioItem": {
+    "$ref": "#/$defs/RadioItem"
+   },
+   "SwitchGroup": {
+    "$ref": "#/$defs/SwitchGroup"
+   },
+   "SwitchItem": {
+    "$ref": "#/$defs/SwitchItem"
+   },
+   "Chips": {
+    "$ref": "#/$defs/Chips"
+   },
+   "ChipItem": {
+    "$ref": "#/$defs/ChipItem"
+   },
+   "OptionCards": {
+    "$ref": "#/$defs/OptionCards"
+   },
+   "OptionCard": {
+    "$ref": "#/$defs/OptionCard"
+   },
+   "Button": {
+    "$ref": "#/$defs/Button"
+   },
+   "Buttons": {
+    "$ref": "#/$defs/Buttons"
+   },
+   "IconButton": {
+    "$ref": "#/$defs/IconButton"
+   },
+   "Stack": {
+    "$ref": "#/$defs/Stack"
+   },
+   "Tabs": {
+    "$ref": "#/$defs/Tabs"
+   },
+   "TabItem": {
+    "$ref": "#/$defs/TabItem"
+   },
+   "Accordion": {
+    "$ref": "#/$defs/Accordion"
+   },
+   "AccordionItem": {
+    "$ref": "#/$defs/AccordionItem"
+   },
+   "Steps": {
+    "$ref": "#/$defs/Steps"
+   },
+   "StepsItem": {
+    "$ref": "#/$defs/StepsItem"
+   },
+   "Carousel": {
+    "$ref": "#/$defs/Carousel"
+   },
+   "Separator": {
+    "$ref": "#/$defs/Separator"
+   },
+   "TagBlock": {
+    "$ref": "#/$defs/TagBlock"
+   },
+   "Tag": {
+    "$ref": "#/$defs/Tag"
+   },
+   "Icon": {
+    "$ref": "#/$defs/Icon"
+   },
+   "EntityList": {
+    "$ref": "#/$defs/EntityList"
+   },
+   "ListBlock": {
+    "$ref": "#/$defs/ListBlock"
+   },
+   "ListItem": {
+    "$ref": "#/$defs/ListItem"
+   },
+   "Text": {
+    "$ref": "#/$defs/Text"
+   },
+   "BoldText": {
+    "$ref": "#/$defs/BoldText"
+   },
+   "IconText": {
+    "$ref": "#/$defs/IconText"
+   },
+   "ImageText": {
+    "$ref": "#/$defs/ImageText"
+   },
+   "ImageTextLarge": {
+    "$ref": "#/$defs/ImageTextLarge"
+   },
+   "MetricIndicatorInline": {
+    "$ref": "#/$defs/MetricIndicatorInline"
+   },
+   "MetricIndicatorWithStrikethrough": {
+    "$ref": "#/$defs/MetricIndicatorWithStrikethrough"
+   },
+   "SnippetCardBlock": {
+    "$ref": "#/$defs/SnippetCardBlock"
+   },
+   "SnippetCardItem": {
+    "$ref": "#/$defs/SnippetCardItem"
+   },
+   "OverviewCardBlock": {
+    "$ref": "#/$defs/OverviewCardBlock"
+   },
+   "OverviewCardItem": {
+    "$ref": "#/$defs/OverviewCardItem"
+   },
+   "ContextCardBlock": {
+    "$ref": "#/$defs/ContextCardBlock"
+   },
+   "ContextCardItem": {
+    "$ref": "#/$defs/ContextCardItem"
+   },
+   "CompositeCardBlock": {
+    "$ref": "#/$defs/CompositeCardBlock"
+   },
+   "CompositeCardItem": {
+    "$ref": "#/$defs/CompositeCardItem"
+   },
+   "VisualCardBlock": {
+    "$ref": "#/$defs/VisualCardBlock"
+   },
+   "VisualCardItem": {
+    "$ref": "#/$defs/VisualCardItem"
+   },
+   "Modal": {
+    "$ref": "#/$defs/Modal"
+   }
+  },
+  "$defs": {
+   "Card": {
+    "type": "object",
+    "description": "Titled container",
+    "properties": {
+     "children": {
+      "type": "array"
+     },
+     "variant": {
+      "type": "string"
+     },
+     "direction": {
+      "type": "string"
+     },
+     "gap": {
+      "type": "string"
+     },
+     "align": {
+      "type": "string"
+     },
+     "justify": {
+      "type": "string"
+     },
+     "wrap": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "children"
+    ]
+   },
+   "CardHeader": {
+    "type": "object",
+    "description": "Card title and subtitle",
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "subtitle": {
+      "type": "string"
+     }
+    }
+   },
+   "TextContent": {
+    "type": "object",
+    "description": "Plain text",
+    "properties": {
+     "text": {
+      "type": "string"
+     },
+     "size": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ]
+   },
+   "MarkDownRenderer": {
+    "type": "object",
+    "description": "Markdown text",
+    "properties": {
+     "textMarkdown": {
+      "type": "string"
+     },
+     "variant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "textMarkdown"
+    ]
+   },
+   "Callout": {
+    "type": "object",
+    "description": "Semantic callout banner",
+    "properties": {
+     "variant": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "visible": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "variant",
+     "title",
+     "description"
+    ]
+   },
+   "TextCallout": {
+    "type": "object",
+    "description": "Text callout",
+    "properties": {
+     "variant": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     }
+    }
+   },
+   "Image": {
+    "type": "object",
+    "description": "Image",
+    "properties": {
+     "alt": {
+      "type": "string"
+     },
+     "src": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "alt"
+    ]
+   },
+   "ImageBlock": {
+    "type": "object",
+    "description": "Block image",
+    "properties": {
+     "src": {
+      "type": "string"
+     },
+     "alt": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "src"
+    ]
+   },
+   "ImageGallery": {
+    "type": "object",
+    "description": "Image gallery",
+    "properties": {
+     "images": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "images"
+    ]
+   },
+   "CodeBlock": {
+    "type": "object",
+    "description": "Code block",
+    "properties": {
+     "language": {
+      "type": "string"
+     },
+     "codeString": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "language",
+     "codeString"
+    ]
+   },
+   "InlineHeader": {
+    "type": "object",
+    "description": "Compact heading",
+    "properties": {
+     "heading": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "heading"
+    ]
+   },
+   "Table": {
+    "type": "object",
+    "description": "Column-oriented data table",
+    "properties": {
+     "columns": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "columns"
+    ]
+   },
+   "Col": {
+    "type": "object",
+    "description": "Table column definition",
+    "properties": {
+     "label": {
+      "type": "string"
+     },
+     "data": {
+      "type": "array"
+     },
+     "type": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "label"
+    ]
+   },
+   "EditableTable": {
+    "type": "object",
+    "description": "Inline-editable table",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "columns": {
+      "type": "array"
+     },
+     "data": {
+      "type": "array"
+     }
+    }
+   },
+   "BarChart": {
+    "type": "object",
+    "description": "Bar chart (BarChartCondensed)",
+    "properties": {
+     "labels": {
+      "type": "array"
+     },
+     "series": {
+      "type": "array"
+     },
+     "variant": {
+      "type": "string"
+     },
+     "xLabel": {
+      "type": "string"
+     },
+     "yLabel": {
+      "type": "string"
+     },
+     "height": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "labels",
+     "series"
+    ]
+   },
+   "LineChart": {
+    "type": "object",
+    "description": "Line chart (LineChartCondensed)",
+    "properties": {
+     "labels": {
+      "type": "array"
+     },
+     "series": {
+      "type": "array"
+     },
+     "variant": {
+      "type": "string"
+     },
+     "xLabel": {
+      "type": "string"
+     },
+     "yLabel": {
+      "type": "string"
+     },
+     "height": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "labels",
+     "series"
+    ]
+   },
+   "AreaChart": {
+    "type": "object",
+    "description": "Area chart (AreaChartCondensed)",
+    "properties": {
+     "labels": {
+      "type": "array"
+     },
+     "series": {
+      "type": "array"
+     },
+     "variant": {
+      "type": "string"
+     },
+     "xLabel": {
+      "type": "string"
+     },
+     "yLabel": {
+      "type": "string"
+     },
+     "height": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "labels",
+     "series"
+    ]
+   },
+   "RadarChart": {
+    "type": "object",
+    "description": "Radar chart",
+    "properties": {
+     "labels": {
+      "type": "array"
+     },
+     "series": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "labels",
+     "series"
+    ]
+   },
+   "HorizontalBarChart": {
+    "type": "object",
+    "description": "Horizontal bar chart",
+    "properties": {
+     "labels": {
+      "type": "array"
+     },
+     "series": {
+      "type": "array"
+     },
+     "variant": {
+      "type": "string"
+     },
+     "xLabel": {
+      "type": "string"
+     },
+     "yLabel": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "labels",
+     "series"
+    ]
+   },
+   "Series": {
+    "type": "object",
+    "description": "Chart series (virtual)",
+    "properties": {
+     "category": {
+      "type": "string"
+     },
+     "values": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "category",
+     "values"
+    ]
+   },
+   "PieChart": {
+    "type": "object",
+    "description": "Pie/donut chart",
+    "properties": {
+     "labels": {
+      "type": "array"
+     },
+     "values": {
+      "type": "array"
+     },
+     "variant": {
+      "type": "string"
+     },
+     "appearance": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "labels",
+     "values"
+    ]
+   },
+   "RadialChart": {
+    "type": "object",
+    "description": "Radial chart",
+    "properties": {
+     "labels": {
+      "type": "array"
+     },
+     "values": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "labels",
+     "values"
+    ]
+   },
+   "SingleStackedBarChart": {
+    "type": "object",
+    "description": "Single stacked bar",
+    "properties": {
+     "labels": {
+      "type": "array"
+     },
+     "values": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "labels",
+     "values"
+    ]
+   },
+   "Slice": {
+    "type": "object",
+    "description": "Chart slice (virtual)",
+    "properties": {
+     "category": {
+      "type": "string"
+     },
+     "value": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "category",
+     "value"
+    ]
+   },
+   "ScatterChart": {
+    "type": "object",
+    "description": "Scatter chart",
+    "properties": {
+     "datasets": {
+      "type": "array"
+     },
+     "xLabel": {
+      "type": "string"
+     },
+     "yLabel": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "datasets"
+    ]
+   },
+   "ScatterSeries": {
+    "type": "object",
+    "description": "Scatter series (virtual)",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "points": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "name",
+     "points"
+    ]
+   },
+   "Point": {
+    "type": "object",
+    "description": "Scatter point (virtual)",
+    "properties": {
+     "x": {
+      "type": "number"
+     },
+     "y": {
+      "type": "number"
+     },
+     "z": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "x",
+     "y"
+    ]
+   },
+   "Form": {
+    "type": "object",
+    "description": "Form container",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "buttons": {},
+     "fields": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "name",
+     "buttons"
+    ]
+   },
+   "FormControl": {
+    "type": "object",
+    "description": "Labelled form field",
+    "properties": {
+     "label": {
+      "type": "string"
+     },
+     "input": {},
+     "hint": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "label",
+     "input"
+    ]
+   },
+   "Label": {
+    "type": "object",
+    "description": "Field label",
+    "properties": {
+     "text": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ]
+   },
+   "Input": {
+    "type": "object",
+    "description": "Text input",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "placeholder": {
+      "type": "string"
+     },
+     "type": {
+      "type": "string"
+     },
+     "rules": {
+      "type": "object"
+     },
+     "value": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ]
+   },
+   "TextArea": {
+    "type": "object",
+    "description": "Text area",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "placeholder": {
+      "type": "string"
+     },
+     "rows": {
+      "type": "number"
+     },
+     "rules": {
+      "type": "object"
+     },
+     "value": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ]
+   },
+   "Select": {
+    "type": "object",
+    "description": "Select dropdown",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "items": {
+      "type": "array"
+     },
+     "placeholder": {
+      "type": "string"
+     },
+     "rules": {
+      "type": "object"
+     },
+     "value": {
+      "type": "string"
+     },
+     "size": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "items"
+    ]
+   },
+   "SelectItem": {
+    "type": "object",
+    "description": "Select option (virtual)",
+    "properties": {
+     "value": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "value",
+     "label"
+    ]
+   },
+   "DatePicker": {
+    "type": "object",
+    "description": "Date picker",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "mode": {
+      "type": "string"
+     },
+     "rules": {
+      "type": "object"
+     },
+     "value": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ]
+   },
+   "Slider": {
+    "type": "object",
+    "description": "Slider",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "variant": {
+      "type": "string"
+     },
+     "min": {
+      "type": "number"
+     },
+     "max": {
+      "type": "number"
+     },
+     "step": {
+      "type": "number"
+     },
+     "defaultValue": {
+      "type": "array"
+     },
+     "label": {
+      "type": "string"
+     },
+     "rules": {
+      "type": "object"
+     },
+     "value": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "name",
+     "variant",
+     "min",
+     "max"
+    ]
+   },
+   "CheckBoxGroup": {
+    "type": "object",
+    "description": "Checkbox group",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "items": {
+      "type": "array"
+     },
+     "rules": {
+      "type": "object"
+     },
+     "value": {
+      "type": "object"
+     }
+    },
+    "required": [
+     "name",
+     "items"
+    ]
+   },
+   "CheckBoxItem": {
+    "type": "object",
+    "description": "Checkbox item (virtual)",
+    "properties": {
+     "label": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "defaultChecked": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "label",
+     "description",
+     "name"
+    ]
+   },
+   "RadioGroup": {
+    "type": "object",
+    "description": "Radio group",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "items": {
+      "type": "array"
+     },
+     "defaultValue": {
+      "type": "string"
+     },
+     "rules": {
+      "type": "object"
+     },
+     "value": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "items"
+    ]
+   },
+   "RadioItem": {
+    "type": "object",
+    "description": "Radio item (virtual)",
+    "properties": {
+     "label": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "value": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "label",
+     "description",
+     "value"
+    ]
+   },
+   "SwitchGroup": {
+    "type": "object",
+    "description": "Switch group",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "items": {
+      "type": "array"
+     },
+     "variant": {
+      "type": "string"
+     },
+     "value": {
+      "type": "object"
+     }
+    },
+    "required": [
+     "name",
+     "items"
+    ]
+   },
+   "SwitchItem": {
+    "type": "object",
+    "description": "Switch item (virtual)",
+    "properties": {
+     "label": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "defaultChecked": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "name"
+    ]
+   },
+   "Chips": {
+    "type": "object",
+    "description": "Chip selection",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "type": {
+      "type": "string"
+     },
+     "items": {
+      "type": "array"
+     },
+     "rules": {
+      "type": "object"
+     },
+     "defaultValue": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ]
+   },
+   "ChipItem": {
+    "type": "object",
+    "description": "Chip (virtual)",
+    "properties": {
+     "value": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string"
+     },
+     "icon": {},
+     "disabled": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "value",
+     "label"
+    ]
+   },
+   "OptionCards": {
+    "type": "object",
+    "description": "Option cards",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "type": {
+      "type": "string"
+     },
+     "items": {
+      "type": "array"
+     },
+     "rules": {
+      "type": "object"
+     },
+     "defaultValue": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ]
+   },
+   "OptionCard": {
+    "type": "object",
+    "description": "Option card (virtual)",
+    "properties": {
+     "value": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "subtitle": {
+      "type": "string"
+     },
+     "topContent": {},
+     "disabled": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "value",
+     "title"
+    ]
+   },
+   "Button": {
+    "type": "object",
+    "description": "Button",
+    "properties": {
+     "label": {
+      "type": "string"
+     },
+     "action": {},
+     "variant": {
+      "type": "string"
+     },
+     "type": {
+      "type": "string"
+     },
+     "size": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "label"
+    ]
+   },
+   "Buttons": {
+    "type": "object",
+    "description": "Button row",
+    "properties": {
+     "buttons": {},
+     "direction": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "buttons"
+    ]
+   },
+   "IconButton": {
+    "type": "object",
+    "description": "Icon button",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "icon": {},
+     "action": {},
+     "variant": {
+      "type": "string"
+     },
+     "size": {
+      "type": "string"
+     },
+     "shape": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "icon"
+    ]
+   },
+   "Stack": {
+    "type": "object",
+    "description": "Flex layout",
+    "properties": {
+     "children": {
+      "type": "array"
+     },
+     "direction": {
+      "type": "string"
+     },
+     "gap": {
+      "type": "string"
+     },
+     "align": {
+      "type": "string"
+     },
+     "justify": {
+      "type": "string"
+     },
+     "wrap": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "children"
+    ]
+   },
+   "Tabs": {
+    "type": "object",
+    "description": "Tabs",
+    "properties": {
+     "items": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "items"
+    ]
+   },
+   "TabItem": {
+    "type": "object",
+    "description": "Tab (virtual)",
+    "properties": {
+     "value": {
+      "type": "string"
+     },
+     "trigger": {
+      "type": "string"
+     },
+     "content": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "value",
+     "trigger",
+     "content"
+    ]
+   },
+   "Accordion": {
+    "type": "object",
+    "description": "Accordion",
+    "properties": {
+     "items": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "items"
+    ]
+   },
+   "AccordionItem": {
+    "type": "object",
+    "description": "Accordion section (virtual)",
+    "properties": {
+     "value": {
+      "type": "string"
+     },
+     "trigger": {
+      "type": "string"
+     },
+     "content": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "value",
+     "trigger",
+     "content"
+    ]
+   },
+   "Steps": {
+    "type": "object",
+    "description": "Steps",
+    "properties": {
+     "items": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "items"
+    ]
+   },
+   "StepsItem": {
+    "type": "object",
+    "description": "Step (virtual)",
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "details": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "title",
+     "details"
+    ]
+   },
+   "Carousel": {
+    "type": "object",
+    "description": "Carousel",
+    "properties": {
+     "children": {
+      "type": "array"
+     },
+     "variant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "children"
+    ]
+   },
+   "Separator": {
+    "type": "object",
+    "description": "Separator",
+    "properties": {
+     "orientation": {
+      "type": "string"
+     },
+     "decorative": {
+      "type": "boolean"
+     }
+    }
+   },
+   "TagBlock": {
+    "type": "object",
+    "description": "Tag block",
+    "properties": {
+     "tags": {
+      "type": "array"
+     },
+     "size": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "tags"
+    ]
+   },
+   "Tag": {
+    "type": "object",
+    "description": "Tag",
+    "properties": {
+     "text": {
+      "type": "string"
+     },
+     "icon": {},
+     "size": {
+      "type": "string"
+     },
+     "variant": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ]
+   },
+   "Icon": {
+    "type": "object",
+    "description": "Icon",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "category": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ]
+   },
+   "EntityList": {
+    "type": "object",
+    "description": "Entity list",
+    "properties": {
+     "rows": {
+      "type": "array"
+     },
+     "size": {
+      "type": "string"
+     },
+     "header": {},
+     "footer": {}
+    }
+   },
+   "ListBlock": {
+    "type": "object",
+    "description": "List block",
+    "properties": {
+     "items": {
+      "type": "array"
+     },
+     "variant": {
+      "type": "string"
+     },
+     "size": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "items"
+    ]
+   },
+   "ListItem": {
+    "type": "object",
+    "description": "List item (virtual)",
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "subtitle": {
+      "type": "string"
+     },
+     "image": {
+      "type": "object"
+     },
+     "actionLabel": {
+      "type": "string"
+     },
+     "action": {}
+    },
+    "required": [
+     "title"
+    ]
+   },
+   "Text": {
+    "type": "object",
+    "description": "Text block",
+    "properties": {
+     "variant": {
+      "type": "string"
+     },
+     "value": {
+      "type": "string"
+     },
+     "subtext": {
+      "type": "string"
+     },
+     "subtextVariant": {
+      "type": "string"
+     },
+     "size": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "value"
+    ]
+   },
+   "BoldText": {
+    "type": "object",
+    "description": "Bold text block",
+    "properties": {
+     "variant": {
+      "type": "string"
+     },
+     "value": {
+      "type": "string"
+     },
+     "subtext": {
+      "type": "string"
+     },
+     "subtextVariant": {
+      "type": "string"
+     },
+     "size": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "value"
+    ]
+   },
+   "IconText": {
+    "type": "object",
+    "description": "Icon + text",
+    "properties": {
+     "icon": {},
+     "iconVariant": {
+      "type": "string"
+     },
+     "iconSize": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "subtitle": {
+      "type": "string"
+     },
+     "bold": {
+      "type": "boolean"
+     },
+     "layout": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "icon",
+     "title"
+    ]
+   },
+   "ImageText": {
+    "type": "object",
+    "description": "Image + text",
+    "properties": {
+     "src": {
+      "type": "string"
+     },
+     "alt": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "subtitle": {
+      "type": "string"
+     },
+     "bold": {
+      "type": "boolean"
+     },
+     "layout": {
+      "type": "string"
+     },
+     "imageSize": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "src",
+     "title"
+    ]
+   },
+   "ImageTextLarge": {
+    "type": "object",
+    "description": "Large image + text",
+    "properties": {
+     "src": {
+      "type": "string"
+     },
+     "alt": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "subtitle": {
+      "type": "string"
+     },
+     "bold": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "src",
+     "title"
+    ]
+   },
+   "MetricIndicatorInline": {
+    "type": "object",
+    "description": "Inline metric",
+    "properties": {
+     "value": {
+      "type": "string"
+     },
+     "subtext": {
+      "type": "string"
+     },
+     "trend": {
+      "type": "object"
+     }
+    },
+    "required": [
+     "value"
+    ]
+   },
+   "MetricIndicatorWithStrikethrough": {
+    "type": "object",
+    "description": "Metric with strikethrough",
+    "properties": {
+     "value": {
+      "type": "string"
+     },
+     "subtext": {
+      "type": "string"
+     },
+     "previousValue": {
+      "type": "string"
+     },
+     "trend": {
+      "type": "object"
+     }
+    },
+    "required": [
+     "value"
+    ]
+   },
+   "SnippetCardBlock": {
+    "type": "object",
+    "description": "Snippet cards",
+    "properties": {
+     "items": {
+      "type": "array"
+     },
+     "layout": {
+      "type": "string"
+     },
+     "responsive": {
+      "type": "boolean"
+     },
+     "action": {},
+     "gap": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "items"
+    ]
+   },
+   "SnippetCardItem": {
+    "type": "object",
+    "description": "Snippet card (virtual)",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "lhs": {},
+     "rhs": {}
+    },
+    "required": [
+     "lhs"
+    ]
+   },
+   "OverviewCardBlock": {
+    "type": "object",
+    "description": "Overview cards",
+    "properties": {
+     "items": {
+      "type": "array"
+     },
+     "layout": {
+      "type": "string"
+     },
+     "responsive": {
+      "type": "boolean"
+     },
+     "action": {},
+     "gap": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "items"
+    ]
+   },
+   "OverviewCardItem": {
+    "type": "object",
+    "description": "Overview card (virtual)",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "top": {},
+     "bottom": {}
+    },
+    "required": [
+     "top"
+    ]
+   },
+   "ContextCardBlock": {
+    "type": "object",
+    "description": "Context cards",
+    "properties": {
+     "items": {
+      "type": "array"
+     },
+     "layout": {
+      "type": "string"
+     },
+     "responsive": {
+      "type": "boolean"
+     },
+     "action": {},
+     "gap": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "items"
+    ]
+   },
+   "ContextCardItem": {
+    "type": "object",
+    "description": "Context card (virtual)",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "body": {},
+     "bgColor": {
+      "type": "string"
+     },
+     "bgImageSrc": {
+      "type": "string"
+     },
+     "bgImageAlt": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "title"
+    ]
+   },
+   "CompositeCardBlock": {
+    "type": "object",
+    "description": "Composite cards",
+    "properties": {
+     "items": {
+      "type": "array"
+     },
+     "layout": {
+      "type": "string"
+     },
+     "responsive": {
+      "type": "boolean"
+     },
+     "action": {},
+     "gap": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "items"
+    ]
+   },
+   "CompositeCardItem": {
+    "type": "object",
+    "description": "Composite card (virtual)",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "header": {},
+     "body": {},
+     "footer": {}
+    }
+   },
+   "VisualCardBlock": {
+    "type": "object",
+    "description": "Visual cards",
+    "properties": {
+     "items": {
+      "type": "array"
+     },
+     "layout": {
+      "type": "string"
+     },
+     "responsive": {
+      "type": "boolean"
+     },
+     "action": {},
+     "gap": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "items"
+    ]
+   },
+   "VisualCardItem": {
+    "type": "object",
+    "description": "Visual card (virtual)",
+    "properties": {
+     "body": {},
+     "id": {
+      "type": "string"
+     },
+     "bgImageSrc": {
+      "type": "string"
+     },
+     "tag": {},
+     "bgImageAlt": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "body"
+    ]
+   },
+   "Modal": {
+    "type": "object",
+    "description": "Modal dialog",
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "open": {
+      "type": "boolean"
+     },
+     "children": {
+      "type": "array"
+     },
+     "size": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "title",
+     "children"
+    ]
+   }
+  },
+  "functions": {},
+  "actions": {}
+ },
+ "components": {
+  "Card": {
+   "signature": "Card(children: array, variant?: string, direction?: string, gap?: string, align?: string, justify?: string, wrap?: boolean)",
+   "description": "Titled container"
+  },
+  "CardHeader": {
+   "signature": "CardHeader(title?: string, subtitle?: string)",
+   "description": "Card title and subtitle"
+  },
+  "TextContent": {
+   "signature": "TextContent(text: string, size?: string)",
+   "description": "Plain text"
+  },
+  "MarkDownRenderer": {
+   "signature": "MarkDownRenderer(textMarkdown: string, variant?: string)",
+   "description": "Markdown text"
+  },
+  "Callout": {
+   "signature": "Callout(variant: string, title: string, description: string, visible?: $binding<boolean>)",
+   "description": "Semantic callout banner"
+  },
+  "TextCallout": {
+   "signature": "TextCallout(variant?: string, title?: string, description?: string)",
+   "description": "Text callout"
+  },
+  "Image": {
+   "signature": "Image(alt: string, src?: string)",
+   "description": "Image"
+  },
+  "ImageBlock": {
+   "signature": "ImageBlock(src: string, alt?: string)",
+   "description": "Block image"
+  },
+  "ImageGallery": {
+   "signature": "ImageGallery(images: array)",
+   "description": "Image gallery"
+  },
+  "CodeBlock": {
+   "signature": "CodeBlock(language: string, codeString: string)",
+   "description": "Code block"
+  },
+  "InlineHeader": {
+   "signature": "InlineHeader(heading: string, description?: string)",
+   "description": "Compact heading"
+  },
+  "Table": {
+   "signature": "Table(columns: array)",
+   "description": "Column-oriented data table"
+  },
+  "Col": {
+   "signature": "Col(label: string, data?: array, type?: string)",
+   "description": "Table column definition"
+  },
+  "EditableTable": {
+   "signature": "EditableTable(name?: string, columns?: array, data?: array)",
+   "description": "Inline-editable table"
+  },
+  "BarChart": {
+   "signature": "BarChart(labels: array, series: array, variant?: string, xLabel?: string, yLabel?: string, height?: number)",
+   "description": "Bar chart (BarChartCondensed)"
+  },
+  "LineChart": {
+   "signature": "LineChart(labels: array, series: array, variant?: string, xLabel?: string, yLabel?: string, height?: number)",
+   "description": "Line chart (LineChartCondensed)"
+  },
+  "AreaChart": {
+   "signature": "AreaChart(labels: array, series: array, variant?: string, xLabel?: string, yLabel?: string, height?: number)",
+   "description": "Area chart (AreaChartCondensed)"
+  },
+  "RadarChart": {
+   "signature": "RadarChart(labels: array, series: array)",
+   "description": "Radar chart"
+  },
+  "HorizontalBarChart": {
+   "signature": "HorizontalBarChart(labels: array, series: array, variant?: string, xLabel?: string, yLabel?: string)",
+   "description": "Horizontal bar chart"
+  },
+  "Series": {
+   "signature": "Series(category: string, values: array)",
+   "description": "Chart series (virtual)"
+  },
+  "PieChart": {
+   "signature": "PieChart(labels: array, values: array, variant?: string, appearance?: string)",
+   "description": "Pie/donut chart"
+  },
+  "RadialChart": {
+   "signature": "RadialChart(labels: array, values: array)",
+   "description": "Radial chart"
+  },
+  "SingleStackedBarChart": {
+   "signature": "SingleStackedBarChart(labels: array, values: array)",
+   "description": "Single stacked bar"
+  },
+  "Slice": {
+   "signature": "Slice(category: string, value: number)",
+   "description": "Chart slice (virtual)"
+  },
+  "ScatterChart": {
+   "signature": "ScatterChart(datasets: array, xLabel?: string, yLabel?: string)",
+   "description": "Scatter chart"
+  },
+  "ScatterSeries": {
+   "signature": "ScatterSeries(name: string, points: array)",
+   "description": "Scatter series (virtual)"
+  },
+  "Point": {
+   "signature": "Point(x: number, y: number, z?: number)",
+   "description": "Scatter point (virtual)"
+  },
+  "Form": {
+   "signature": "Form(name: string, buttons: object, fields?: array)",
+   "description": "Form container"
+  },
+  "FormControl": {
+   "signature": "FormControl(label: string, input: object, hint?: string)",
+   "description": "Labelled form field"
+  },
+  "Label": {
+   "signature": "Label(text: string)",
+   "description": "Field label"
+  },
+  "Input": {
+   "signature": "Input(name: string, placeholder?: string, type?: string, rules?: object, value?: $binding<string>)",
+   "description": "Text input"
+  },
+  "TextArea": {
+   "signature": "TextArea(name: string, placeholder?: string, rows?: number, rules?: object, value?: $binding<string>)",
+   "description": "Text area"
+  },
+  "Select": {
+   "signature": "Select(name: string, items: array, placeholder?: string, rules?: object, value?: $binding<string>, size?: string)",
+   "description": "Select dropdown"
+  },
+  "SelectItem": {
+   "signature": "SelectItem(value: string, label: string)",
+   "description": "Select option (virtual)"
+  },
+  "DatePicker": {
+   "signature": "DatePicker(name: string, mode?: string, rules?: object, value?: $binding<string>)",
+   "description": "Date picker"
+  },
+  "Slider": {
+   "signature": "Slider(name: string, variant: string, min: number, max: number, step?: number, defaultValue?: array, label?: string, rules?: object, value?: $binding<array>)",
+   "description": "Slider"
+  },
+  "CheckBoxGroup": {
+   "signature": "CheckBoxGroup(name: string, items: array, rules?: object, value?: $binding<object>)",
+   "description": "Checkbox group"
+  },
+  "CheckBoxItem": {
+   "signature": "CheckBoxItem(label: string, description: string, name: string, defaultChecked?: boolean)",
+   "description": "Checkbox item (virtual)"
+  },
+  "RadioGroup": {
+   "signature": "RadioGroup(name: string, items: array, defaultValue?: string, rules?: object, value?: $binding<string>)",
+   "description": "Radio group"
+  },
+  "RadioItem": {
+   "signature": "RadioItem(label: string, description: string, value: string)",
+   "description": "Radio item (virtual)"
+  },
+  "SwitchGroup": {
+   "signature": "SwitchGroup(name: string, items: array, variant?: string, value?: $binding<object>)",
+   "description": "Switch group"
+  },
+  "SwitchItem": {
+   "signature": "SwitchItem(label?: string, description?: string, name: string, defaultChecked?: boolean)",
+   "description": "Switch item (virtual)"
+  },
+  "Chips": {
+   "signature": "Chips(name: string, type?: string, items?: array, rules?: object, defaultValue?: string)",
+   "description": "Chip selection"
+  },
+  "ChipItem": {
+   "signature": "ChipItem(value: string, label: string, icon?: object, disabled?: boolean)",
+   "description": "Chip (virtual)"
+  },
+  "OptionCards": {
+   "signature": "OptionCards(name: string, type?: string, items?: array, rules?: object, defaultValue?: string)",
+   "description": "Option cards"
+  },
+  "OptionCard": {
+   "signature": "OptionCard(value: string, title: string, subtitle?: string, topContent?: object, disabled?: boolean)",
+   "description": "Option card (virtual)"
+  },
+  "Button": {
+   "signature": "Button(label: string, action?: object, variant?: string, type?: string, size?: string)",
+   "description": "Button"
+  },
+  "Buttons": {
+   "signature": "Buttons(buttons: array, direction?: string)",
+   "description": "Button row"
+  },
+  "IconButton": {
+   "signature": "IconButton(name: string, icon: object, action?: object, variant?: string, size?: string, shape?: string)",
+   "description": "Icon button"
+  },
+  "Stack": {
+   "signature": "Stack(children: array, direction?: string, gap?: string, align?: string, justify?: string, wrap?: boolean)",
+   "description": "Flex layout"
+  },
+  "Tabs": {
+   "signature": "Tabs(items: array)",
+   "description": "Tabs"
+  },
+  "TabItem": {
+   "signature": "TabItem(value: string, trigger: string, content: array)",
+   "description": "Tab (virtual)"
+  },
+  "Accordion": {
+   "signature": "Accordion(items: array)",
+   "description": "Accordion"
+  },
+  "AccordionItem": {
+   "signature": "AccordionItem(value: string, trigger: string, content: array)",
+   "description": "Accordion section (virtual)"
+  },
+  "Steps": {
+   "signature": "Steps(items: array)",
+   "description": "Steps"
+  },
+  "StepsItem": {
+   "signature": "StepsItem(title: string, details: string)",
+   "description": "Step (virtual)"
+  },
+  "Carousel": {
+   "signature": "Carousel(children: array, variant?: string)",
+   "description": "Carousel"
+  },
+  "Separator": {
+   "signature": "Separator(orientation?: string, decorative?: boolean)",
+   "description": "Separator"
+  },
+  "TagBlock": {
+   "signature": "TagBlock(tags: array, size?: string)",
+   "description": "Tag block"
+  },
+  "Tag": {
+   "signature": "Tag(text: string, icon?: object, size?: string, variant?: string)",
+   "description": "Tag"
+  },
+  "Icon": {
+   "signature": "Icon(name: string, category?: string)",
+   "description": "Icon"
+  },
+  "EntityList": {
+   "signature": "EntityList(rows?: array, size?: string, header?: object, footer?: object)",
+   "description": "Entity list"
+  },
+  "ListBlock": {
+   "signature": "ListBlock(items: array, variant?: string, size?: string)",
+   "description": "List block"
+  },
+  "ListItem": {
+   "signature": "ListItem(title: string, subtitle?: string, image?: object, actionLabel?: string, action?: object)",
+   "description": "List item (virtual)"
+  },
+  "Text": {
+   "signature": "Text(variant?: string, value: string, subtext?: string, subtextVariant?: string, size?: string)",
+   "description": "Text block"
+  },
+  "BoldText": {
+   "signature": "BoldText(variant?: string, value: string, subtext?: string, subtextVariant?: string, size?: string)",
+   "description": "Bold text block"
+  },
+  "IconText": {
+   "signature": "IconText(icon: object, iconVariant?: string, iconSize?: string, title: string, subtitle?: string, bold?: boolean, layout?: string)",
+   "description": "Icon + text"
+  },
+  "ImageText": {
+   "signature": "ImageText(src: string, alt?: string, title: string, subtitle?: string, bold?: boolean, layout?: string, imageSize?: number)",
+   "description": "Image + text"
+  },
+  "ImageTextLarge": {
+   "signature": "ImageTextLarge(src: string, alt?: string, title: string, subtitle?: string, bold?: boolean)",
+   "description": "Large image + text"
+  },
+  "MetricIndicatorInline": {
+   "signature": "MetricIndicatorInline(value: string, subtext?: string, trend?: object)",
+   "description": "Inline metric"
+  },
+  "MetricIndicatorWithStrikethrough": {
+   "signature": "MetricIndicatorWithStrikethrough(value: string, subtext?: string, previousValue?: string, trend?: object)",
+   "description": "Metric with strikethrough"
+  },
+  "SnippetCardBlock": {
+   "signature": "SnippetCardBlock(items: array, layout?: string, responsive?: boolean, action?: object, gap?: string)",
+   "description": "Snippet cards"
+  },
+  "SnippetCardItem": {
+   "signature": "SnippetCardItem(id?: string, lhs: object, rhs?: object)",
+   "description": "Snippet card (virtual)"
+  },
+  "OverviewCardBlock": {
+   "signature": "OverviewCardBlock(items: array, layout?: string, responsive?: boolean, action?: object, gap?: string)",
+   "description": "Overview cards"
+  },
+  "OverviewCardItem": {
+   "signature": "OverviewCardItem(id?: string, top: object, bottom?: object)",
+   "description": "Overview card (virtual)"
+  },
+  "ContextCardBlock": {
+   "signature": "ContextCardBlock(items: array, layout?: string, responsive?: boolean, action?: object, gap?: string)",
+   "description": "Context cards"
+  },
+  "ContextCardItem": {
+   "signature": "ContextCardItem(id?: string, title: string, body?: string, bgColor?: string, bgImageSrc?: string, bgImageAlt?: string)",
+   "description": "Context card (virtual)"
+  },
+  "CompositeCardBlock": {
+   "signature": "CompositeCardBlock(items: array, layout?: string, responsive?: boolean, action?: object, gap?: string)",
+   "description": "Composite cards"
+  },
+  "CompositeCardItem": {
+   "signature": "CompositeCardItem(id?: string, header?: object, body?: array, footer?: object)",
+   "description": "Composite card (virtual)"
+  },
+  "VisualCardBlock": {
+   "signature": "VisualCardBlock(items: array, layout?: string, responsive?: boolean, action?: object, gap?: string)",
+   "description": "Visual cards"
+  },
+  "VisualCardItem": {
+   "signature": "VisualCardItem(body: object, id?: string, bgImageSrc?: string, tag?: object, bgImageAlt?: string)",
+   "description": "Visual card (virtual)"
+  },
+  "Modal": {
+   "signature": "Modal(title: string, open?: $binding<boolean>, children: array, size?: string)",
+   "description": "Modal dialog"
+  }
+ },
+ "functions": {},
+ "actions": {}
+}
