@@ -469,13 +469,13 @@ pub const INFO: &[ComponentInfo] = &[
         name: "MetricIndicatorInline",
         support: Native,
         props: &["value", "subtext", "trend"],
-        notes: "trend arrow + color",
+        notes: "trend arrow + color; direction read from the trend object the schema declares",
     },
     ComponentInfo {
         name: "MetricIndicatorWithStrikethrough",
         support: Native,
         props: &["value", "subtext", "previousValue", "trend"],
-        notes: "trend arrow + color",
+        notes: "trend arrow + color; direction read from the trend object the schema declares",
     },
     ComponentInfo {
         name: "ImageText",

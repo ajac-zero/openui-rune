@@ -7,6 +7,7 @@
 //! never a live model. Fetches are answered by a fixed host tool
 //! (`trip_data` in program.rs).
 
+mod ops_program;
 mod program;
 
 use openui_rune::transport::{
@@ -32,8 +33,47 @@ enum Mode {
     Network,
 }
 
+/// The two bundled demo programs. Both stream through the identical
+/// replay/network paths; only the OpenUI source (and its host tool)
+/// differs. Travel is the first-launch default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DemoScene {
+    #[default]
+    Travel,
+    Ops,
+}
+
+impl DemoScene {
+    fn program(self) -> &'static str {
+        match self {
+            DemoScene::Travel => program::PROGRAM,
+            DemoScene::Ops => ops_program::OPS_PROGRAM,
+        }
+    }
+    fn edit_patch(self) -> &'static str {
+        match self {
+            DemoScene::Travel => program::EDIT_PATCH,
+            DemoScene::Ops => ops_program::OPS_EDIT_PATCH,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            DemoScene::Travel => "Travel plan",
+            DemoScene::Ops => "Ops dashboard",
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            DemoScene::Travel => "scene-travel",
+            DemoScene::Ops => "scene-ops",
+        }
+    }
+}
+
 pub struct State {
     ui: OpenUiState,
+    /// Which bundled program the replay currently streams.
+    scene: DemoScene,
     phase: Phase,
     sent: usize,
     next_at: f64,
@@ -63,6 +103,7 @@ impl Default for State {
     fn default() -> Self {
         State {
             ui: OpenUiState::new(),
+            scene: DemoScene::Travel,
             phase: Phase::Idle,
             sent: 0,
             next_at: 0.0,
@@ -83,6 +124,16 @@ impl Default for State {
     }
 }
 
+impl State {
+    /// The OpenUI source this scene's replay streams.
+    fn source(&self) -> &'static str {
+        self.scene.program()
+    }
+    fn edit_patch(&self) -> &'static str {
+        self.scene.edit_patch()
+    }
+}
+
 impl HostState for State {
     fn openui(&mut self) -> &mut OpenUiState {
         &mut self.ui
@@ -92,16 +143,20 @@ impl HostState for State {
     }
 }
 
-fn next_boundary(from: usize) -> usize {
-    let mut end = (from + 36).min(program::PROGRAM.len());
-    while end < program::PROGRAM.len() && !program::PROGRAM.is_char_boundary(end) {
+fn next_boundary(source: &str, from: usize) -> usize {
+    let mut end = (from + 36).min(source.len());
+    while end < source.len() && !source.is_char_boundary(end) {
         end += 1;
     }
     end
 }
 
 fn resolve(state: &mut State) {
-    state.ui.controller.resolve_fetches(&mut program::trip_tool);
+    // Both bundled host tools are deterministic and keyless; the
+    // active scene's query resolves, the other tool declines.
+    state.ui.controller.resolve_fetches(&mut |tool, args| {
+        program::trip_tool(tool, args).or_else(|| ops_program::ops_tool(tool, args))
+    });
     state.ui.sync_edits();
     let events = state.ui.controller.drain_events();
     for e in events {
@@ -116,12 +171,13 @@ fn resolve(state: &mut State) {
 
 /// Push everything up to `target` bytes (as one chunk), for scenes/tests.
 fn push_up_to(state: &mut State, target: usize) {
-    let target = target.min(program::PROGRAM.len());
+    let source = state.source();
+    let target = target.min(source.len());
     if target <= state.sent {
         return;
     }
-    let last = target >= program::PROGRAM.len();
-    let chunk = &program::PROGRAM[state.sent..target];
+    let last = target >= source.len();
+    let chunk = &source[state.sent..target];
     state.ui.controller.push_chunk(chunk, last);
     state.sent = target;
     state.ui.sync_edits();
@@ -152,6 +208,14 @@ fn restart(state: &mut State) {
     state.phase = Phase::Streaming;
     state.next_at = 0.0;
     state.last_event = String::new();
+}
+
+/// Switch the bundled demo program (header toggle or `1`/`2` keys):
+/// the current document is discarded (drafts are per-scene) and the
+/// new program starts streaming immediately, keyless as always.
+fn switch_scene(state: &mut State, scene: DemoScene) {
+    state.scene = scene;
+    restart(state);
 }
 
 /// Host-selected stream endpoint format: explicit env override wins,
@@ -505,7 +569,7 @@ fn next_poll_in(state: &State, t: f64) -> Option<std::time::Duration> {
 /// replay mid-flight (the half-built native UI stays fully interactive),
 /// resume it, or step it one chunk at a time. Returns true if handled.
 fn toggle_pause(state: &mut State) -> bool {
-    if state.mode != Mode::Replay || state.sent >= program::PROGRAM.len() {
+    if state.mode != Mode::Replay || state.sent >= state.source().len() {
         return false;
     }
     match state.phase {
@@ -522,13 +586,13 @@ fn toggle_pause(state: &mut State) -> bool {
 fn step_once(state: &mut State) -> bool {
     if state.mode != Mode::Replay
         || state.phase != Phase::Held
-        || state.sent >= program::PROGRAM.len()
+        || state.sent >= state.source().len()
     {
         return false;
     }
-    let end = next_boundary(state.sent);
+    let end = next_boundary(state.source(), state.sent);
     push_up_to(state, end);
-    if state.sent >= program::PROGRAM.len() {
+    if state.sent >= state.source().len() {
         // Stepped onto the final chunk: hand over to the timed path so
         // the pending model edit is scheduled instead of stranding
         // the replay in Held at 100%.
@@ -571,9 +635,9 @@ fn poll_step(state: &mut State, t: f64) -> bool {
                 return assets_changed;
             }
             state.next_at = t + 0.05;
-            let end = next_boundary(state.sent);
+            let end = next_boundary(state.source(), state.sent);
             push_up_to(state, end);
-            if state.sent >= program::PROGRAM.len() {
+            if state.sent >= state.source().len() {
                 state.phase = Phase::EditPending(t + 2.5);
                 state.edit_at = t + 2.5;
             }
@@ -583,7 +647,7 @@ fn poll_step(state: &mut State, t: f64) -> bool {
             if t < at {
                 return assets_changed;
             }
-            state.ui.controller.apply_edit(program::EDIT_PATCH);
+            state.ui.controller.apply_edit(state.edit_patch());
             state.ui.sync_edits();
             state.phase = Phase::Done;
             true
@@ -626,7 +690,7 @@ fn status_line(state: &State) -> String {
         return "Network mode — press Connect to stream from the endpoint (Play replay stays keyless and offline)"
             .to_string();
     }
-    let total = program::PROGRAM.len();
+    let total = state.source().len();
     let pct = (state.sent * 100).checked_div(total).unwrap_or(0);
     match state.phase {
         Phase::Idle => "Press Play — deterministic replay, no model or network".to_string(),
@@ -717,8 +781,22 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .on_press(|s: &mut State, _tx: &mut Tx| restart(s))
         .build(&kit)
         .key("play-replay");
+    let scene_btn = |scene: DemoScene| {
+        Button::new(scene.label())
+            .variant(if state.scene == scene {
+                ButtonVariant::Submit
+            } else {
+                ButtonVariant::Outline
+            })
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                switch_scene(s, scene);
+            })
+            .build(&kit)
+            .key(scene.key())
+    };
     let pause_btn = (state.mode == Mode::Replay
-        && state.sent < program::PROGRAM.len()
+        && state.sent < state.source().len()
         && matches!(state.phase, Phase::Streaming | Phase::Held))
     .then(|| {
         let label = if state.phase == Phase::Held {
@@ -738,6 +816,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let header = col().key("demo-header").w_full().gap(4.0).px(18.0).pt(14.0)
         .child(row().w_full().gap(12.0).center_y()
             .child(text("Burn the Chat — OpenUI in Rune").font(type_::TITLE).color(t.text).grow(1.0))
+            .child(scene_btn(DemoScene::Travel))
+            .child(scene_btn(DemoScene::Ops))
             .children(pause_btn)
             .child(play))
         .child(text("AI answers with a native interface, not a wall of text. The OpenUI source streams in on the right; the real native UI renders on the left, progressively.")
@@ -861,7 +941,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 format!(
                     "{} / {} bytes received",
                     received.len(),
-                    program::PROGRAM.len().max(received.len())
+                    state.source().len().max(received.len())
                 )
             })
             .font(type_::MONO_CAPTION)
@@ -945,6 +1025,12 @@ fn init() -> State {
         if args[i] == "--url" && i + 1 < args.len() {
             st.endpoint = TextEdit::new(args[i + 1].clone());
             i += 2;
+        } else if args[i] == "--program" && i + 1 < args.len() {
+            st.scene = match args[i + 1].as_str() {
+                "ops" => DemoScene::Ops,
+                _ => DemoScene::Travel,
+            };
+            i += 2;
         } else {
             i += 1;
         }
@@ -978,6 +1064,26 @@ fn scene_complete(s: &mut State) {
 fn scene_edited(s: &mut State) {
     scene_complete(s);
     s.ui.controller.apply_edit(program::EDIT_PATCH);
+    s.ui.sync_edits();
+}
+
+/// Evidence scenes for the ops program (`--program ops` is the
+/// windowed equivalent; these exist for headless captures).
+fn scene_ops_streaming(s: &mut State) {
+    s.scene = DemoScene::Ops;
+    restart(s);
+    push_up_to(s, s.source().len() * 55 / 100);
+    s.phase = Phase::Held;
+}
+fn scene_ops_complete(s: &mut State) {
+    s.scene = DemoScene::Ops;
+    restart(s);
+    push_up_to(s, s.source().len());
+    s.phase = Phase::Done;
+}
+fn scene_ops_edited(s: &mut State) {
+    scene_ops_complete(s);
+    s.ui.controller.apply_edit(s.edit_patch());
     s.ui.sync_edits();
 }
 /// Evidence scene: connect to the fixture endpoint (set by --url /
@@ -1031,6 +1137,9 @@ fn main() {
             ("modal", scene_modal as fn(&mut State)),
             ("network", scene_network as fn(&mut State)),
             ("showcase", scene_showcase as fn(&mut State)),
+            ("ops-streaming", scene_ops_streaming as fn(&mut State)),
+            ("ops-complete", scene_ops_complete as fn(&mut State)),
+            ("ops-edited", scene_ops_edited as fn(&mut State)),
         ],
         poll: Some(poll),
         on_key: Some(on_key),
@@ -1202,6 +1311,91 @@ mod tests {
     /// replay must schedule its own wakes and reach 100% + the model
     /// edit.
     #[test]
+    fn ops_program_parses_and_renders_complete() {
+        let mut s = State {
+            scene: DemoScene::Ops,
+            phase: Phase::Held,
+            ..Default::default()
+        };
+        push_up_to(&mut s, ops_program::OPS_PROGRAM.len());
+        let tree = s.ui.controller.tree().expect("ops root");
+        assert_eq!(tree.name, "Stack");
+        assert!(!s.ui.controller.overflowed());
+        let problems: Vec<String> =
+            s.ui.controller
+                .problems()
+                .iter()
+                .filter(|p| !p.warning)
+                .map(|p| format!("{} {:?}", p.code, p.message))
+                .collect();
+        assert!(
+            problems.is_empty(),
+            "ops program evaluates clean: {problems:?}"
+        );
+        // The host tool answered: full fleet (4 services) present.
+        let rows = s.ui.controller.field_value(None, "services");
+        let text = format!("{rows:?}");
+        assert!(
+            text.contains("svc-billing"),
+            "ops_metrics resolved with all services: {text}"
+        );
+    }
+
+    /// The ops scene streams hands-off through the same wake-driven
+    /// path as travel: switch, then drive only by `next_wake` to
+    /// Done (including its incremental edit), ending at rest.
+    #[test]
+    fn ops_replay_completes_hands_off() {
+        let mut rt = replay_runtime();
+        rt.frame(0.0);
+        rt.update(|st: &mut State, _: &mut Tx| switch_scene(st, DemoScene::Ops));
+        assert_eq!(rt.state.scene, DemoScene::Ops);
+        assert_eq!(rt.state.sent, 0, "scene switch resets the stream");
+        let frames = run_hands_off(&mut rt, 5000);
+        assert!(frames > 10, "ops replay frames by itself: {frames}");
+        assert_eq!(rt.state.sent, ops_program::OPS_PROGRAM.len());
+        assert_eq!(rt.state.phase, Phase::Done, "ops edit applied too");
+        assert!(rt.state.ui.controller.finished());
+        assert!(
+            rt.next_wake().is_none(),
+            "ops replay rests with no wake: {:?}",
+            rt.next_wake()
+        );
+        // The edit landed (updated heading is in the tree).
+        assert!(
+            has_label(&rt, |n| n.contains("service health · updated")),
+            "ops edit heading rendered"
+        );
+    }
+
+    /// Header scene toggle: tapping "Ops dashboard" switches the
+    /// program and restarts streaming; tapping back restores travel.
+    #[test]
+    fn header_scene_toggle_switches_program() {
+        let mut rt = replay_runtime();
+        rt.frame(0.0);
+        assert_eq!(rt.state.scene, DemoScene::Travel);
+        tap(&mut rt, "scene-ops");
+        assert_eq!(rt.state.scene, DemoScene::Ops, "toggle to ops");
+        assert_eq!(rt.state.phase, Phase::Streaming);
+        // Restarted from zero: the tap's own frames may already have
+        // streamed the first chunk, but not the whole program.
+        assert!(
+            rt.state.sent < ops_program::OPS_PROGRAM.len(),
+            "ops stream restarted: {} bytes in",
+            rt.state.sent
+        );
+        tap(&mut rt, "scene-travel");
+        assert_eq!(rt.state.scene, DemoScene::Travel, "toggle back");
+        assert_eq!(rt.state.phase, Phase::Streaming);
+        assert!(
+            rt.state.sent < program::PROGRAM.len(),
+            "travel stream restarted: {} bytes in",
+            rt.state.sent
+        );
+    }
+
+    #[test]
     fn replay_completes_hands_off_without_any_input() {
         let mut rt = replay_runtime();
         rt.frame(0.0);
@@ -1291,6 +1485,60 @@ mod tests {
             assert!(rt.state.net_done, "stream reached its end marker");
             assert!(rt.state.ui.controller.finished());
             assert!(rt.next_wake().is_none(), "at rest after the stream ends");
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// The ops program streams over the same SSE path as travel:
+    /// `/ops/sse` deltas + edit + done complete hands-off and the
+    /// incremental edit lands.
+    #[test]
+    fn ops_sse_stream_completes_hands_off() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = init();
+            s.phase = Phase::Idle;
+            s.scene = DemoScene::Ops;
+            s.endpoint = TextEdit::new(format!("{base}/ops/sse"));
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.poll = Some(poll);
+            rt.frame(0.0);
+            rt.update(|st: &mut State, _: &mut Tx| connect(st));
+            let start = std::time::Instant::now();
+            while rt.state.transport.is_some() && start.elapsed().as_secs() < 20 {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                let wait = rt.next_wake().unwrap_or_default();
+                rt.frame(wait.as_secs_f64().max(0.001));
+            }
+            assert!(rt.state.transport.is_none(), "ops transport finished");
+            assert!(rt.state.net_done, "ops SSE reached done");
+            assert!(rt.state.net_error.is_none(), "clean ops SSE");
+            assert!(rt.state.ui.controller.finished());
+            assert!(
+                rt.state
+                    .ui
+                    .controller
+                    .source()
+                    .contains("Window guidance changed upstream"),
+                "ops edit event merged into the document"
+            );
+            assert!(
+                has_label(&rt, |n| n.contains("service health · updated")),
+                "ops edit heading rendered after SSE"
+            );
+            assert!(rt.next_wake().is_none(), "at rest after ops SSE");
         }));
         let _ = server.kill();
         let _ = server.wait();

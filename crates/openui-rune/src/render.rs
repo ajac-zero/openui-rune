@@ -847,7 +847,7 @@ fn render_named<S: HostState + 'static>(
             r.child(c)
         }
         "MetricIndicatorInline" | "MetricIndicatorWithStrikethrough" => {
-            let (glyph, glyph_color) = match s(el, "trend").as_str() {
+            let (glyph, glyph_color) = match trend_word(el).as_str() {
                 "up" | "positive" | "increase" | "upward" => ("▲ ", pal.accent(4)),
                 "down" | "negative" | "decrease" | "downward" => ("▼ ", pal.accent(2)),
                 _ => ("", pal.t.text),
@@ -906,6 +906,20 @@ fn render_named<S: HostState + 'static>(
             c
         }
         _ => render_rest::<S>(el, pal, ui, key, vp),
+    }
+}
+
+/// The pinned schema types `trend` as an object; read its direction
+/// word from the map (a plain string trend is also accepted for
+/// robustness, though the runtime's schema validation drops those).
+fn trend_word(el: &Element) -> String {
+    match el.props.get("trend") {
+        Some(Value::Str(t)) => t.clone(),
+        Some(Value::Map(m)) => ["direction", "trend", "type", "value", "sentiment"]
+            .iter()
+            .find_map(|k| m.get(*k).map(value_display))
+            .unwrap_or_default(),
+        _ => String::new(),
     }
 }
 
