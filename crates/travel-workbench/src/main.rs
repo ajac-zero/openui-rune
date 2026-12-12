@@ -104,21 +104,11 @@ impl DemoScene {
     /// prompt → answer → interaction → update arc reads at a glance.
     fn prompt_line(self) -> &'static str {
         match self {
-            DemoScene::Analyst => {
-                "Prompt: “Why did checkout latency spike?” — KPI cards, latency chart, incident trail, conclusion, then thresholds you control."
-            }
-            DemoScene::Contract => {
-                "Prompt: “Review this vendor contract.” — fictional clauses with severity tags, an editable redline table, and a validated sign-off. Synthetic demo content, not legal advice."
-            }
-            DemoScene::Refund => {
-                "Prompt: “Refund order #4821.” — a simulated operator action: nothing runs until you press Approve; watch loading → success, or flip the demo switch to fail and retry."
-            }
-            DemoScene::Gallery => {
-                "Developer showcase: the full component registry in one streamed page (secondary scene)."
-            }
-            DemoScene::Travel => {
-                "Prompt: “Plan five nights in Kyoto.” — the original travel workbench, retained as a secondary scene."
-            }
+            DemoScene::Analyst => "\u{201c}Why did checkout latency spike?\u{201d}",
+            DemoScene::Contract => "\u{201c}Review this vendor contract.\u{201d}",
+            DemoScene::Refund => "\u{201c}Refund order #4821.\u{201d}",
+            DemoScene::Gallery => "Component gallery \u{2014} developer showcase",
+            DemoScene::Travel => "\u{201c}Plan five nights in Kyoto.\u{201d}",
         }
     }
     /// Label of this scene's primary save/action button, for the
@@ -190,6 +180,9 @@ pub struct State {
     net_open: bool,
     /// Footer problem-detail list expanded (on-demand detail).
     show_problems: bool,
+    /// Compact help line expanded (details behind one toggle instead
+    /// of permanent tutorial text in the header).
+    show_help: bool,
     /// Pending mutation completion: (generation, fetch id, poll-clock
     /// seconds at which the host answers). Mutations are deferred so
     /// `loading` visibly renders; queries answer immediately.
@@ -220,6 +213,7 @@ impl Default for State {
             source_open: false,
             net_open: false,
             show_problems: false,
+            show_help: false,
             mutation_due: None,
         }
     }
@@ -1101,19 +1095,72 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     })
     .build(&kit)
     .key("toggle-network");
-    let mut header = col().key("demo-header").w_full().gap(5.0).px(18.0).pt(14.0)
-        .child(row().w_full().gap(10.0).center_y().flex_wrap()
-            .child(text("Burn the Chat — OpenUI in Rune").font(type_::TITLE).color(t.text).grow(1.0))
-            .children(DemoScene::all().into_iter().map(scene_btn).collect::<Vec<_>>())
-            .children(pause_btn)
-            .child(source_btn)
-            .child(net_btn)
-            .child(play))
-        .child(text(state.scene.prompt_line())
-            .font(type_::BODY).color(t.text).w_full().wrap().key("scene-prompt"))
-        .child(text("AI answers as a native interface, not a wall of text. Deterministic keyless replay — not live AI. Press Source (s) any time to inspect the exact OpenUI source.")
-            .font(type_::BODY).color(t.text_secondary).w_full().wrap())
-        .child(text(status_line(state)).font(type_::LABEL).color(tok::accent(0, dark)).w_full().key("stream-status"));
+    let help_btn = Button::new(if state.show_help { "Hide help" } else { "Help" })
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Regular)
+        .on_press(|s: &mut State, _tx: &mut Tx| {
+            s.show_help = !s.show_help;
+        })
+        .build(&kit)
+        .key("toggle-help");
+    let mut header = col()
+        .key("demo-header")
+        .w_full()
+        .gap(5.0)
+        .px(18.0)
+        .pt(14.0)
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .flex_wrap()
+                .child(
+                    text("Burn the Chat — OpenUI in Rune")
+                        .font(type_::TITLE)
+                        .color(t.text)
+                        .grow(1.0),
+                )
+                .children(
+                    DemoScene::all()
+                        .into_iter()
+                        .map(scene_btn)
+                        .collect::<Vec<_>>(),
+                )
+                .children(pause_btn)
+                .child(source_btn)
+                .child(net_btn)
+                .child(help_btn)
+                .child(play),
+        )
+        .child(
+            text(state.scene.prompt_line())
+                .font(type_::BODY)
+                .color(t.text)
+                .w_full()
+                .wrap()
+                .key("scene-prompt"),
+        )
+        .child(
+            text("Deterministic replay \u{b7} synthetic data \u{b7} not live AI")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .w_full()
+                .key("replay-badge"),
+        )
+        .child(
+            text(status_line(state))
+                .font(type_::LABEL)
+                .color(tok::accent(0, dark))
+                .w_full()
+                .key("stream-status"),
+        );
+    if state.show_help {
+        header = header.child(
+            text("Keys: 1\u{2013}5 scenes \u{b7} s source \u{b7} r replay \u{b7} Space/\u{2192} stream control. Open Source (s) to inspect the exact OpenUI source. Contract scene: fictional clauses, not legal advice. Refund scene: simulated, local only.")
+                .font(type_::LABEL).color(t.text_secondary).w_full().wrap().key("help-line"),
+        );
+    }
     if state.net_open || state.transport.is_some() {
         header = header.child(net_row(state, &kit, dark));
     }
@@ -1133,6 +1180,20 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     } else {
         openui_rune::render::render_root_layered::<State>(state, dark)
     };
+    // Reading-width cap when the source pane is collapsed: on wide
+    // windows the generated cards center in a bounded column instead
+    // of stretching full-bleed (long lines, huge dead space). The
+    // cap never exceeds the pane, and with the source open the pane
+    // is narrow enough to use full width as before.
+    let (win_w0, _win_h0) = cx.window_size();
+    let capped_inner = if !state.source_open && win_w0 > 1080.0 {
+        row()
+            .w_full()
+            .justify_center()
+            .child(col().w(1020.0).padding(14.0).gap(14.0).child(generated))
+    } else {
+        col().w_full().padding(14.0).gap(14.0).child(generated)
+    };
     let main_pane = col()
         .key("generated-pane")
         .grow(1.0)
@@ -1141,7 +1202,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(col().w_full().padding(14.0).gap(14.0).child(generated));
+        .child(capped_inner);
 
     // Right: arriving source. The lines live in a bottom-sticking
     // scroll viewport below the pane headers: the viewport clips on
@@ -3798,7 +3859,10 @@ mod tests {
                     )
                     .unwrap_or_else(|| panic!("latency metric node"));
                     let mb = node_bounds(metric).expect("metric bounds");
-                    for frag in ["0.4% baseline", "payment attempts, 14:15 window"] {
+                    for frag in [
+                        "0.4% at 14:05",
+                        "payment attempts, peak at 14:15 \u{2014} before the deploy",
+                    ] {
                         let n = find_by_name(&tree, &|x: &str| x == frag)
                             .unwrap_or_else(|| panic!("metric fragment {frag} rendered"));
                         let fb = node_bounds(n).expect("fragment bounds");

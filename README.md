@@ -20,12 +20,15 @@ Anomaly. Third-party pins and licences: [THIRD_PARTY.md](THIRD_PARTY.md).
 - The generated native UI fills the window: the Analyst scene's KPI
   cards, latency-versus-budget chart, incident/deploy tables, an
   actionable conclusion, and editable alert thresholds at the bottom.
-  The header carries the scene prompt (“Why did checkout latency
-  spike?”), and the status line says exactly what is happening.
+  The header carries the short scene prompt (“Why did checkout
+  latency spike?”), one compact replay badge, and the status line
+  says exactly what is happening; details live behind the Help
+  toggle instead of permanent tutorial text.
 - The OpenUI source pane is **collapsed by default** — the generated
-  UI is the product. Press **Source** (or `s`) any time to open the
-  exact source received so far, byte count included, as technical
-  proof; press it again to hide it.
+  UI is the product, centered in a bounded reading column on wide
+  windows. Press **Source** (or `s`) any time to open the exact
+  source received so far, byte count included, as technical proof;
+  press it again to hide it.
 - One **Play / Replay** button, an unmistakable streaming status line
   (`● Streaming… 42% — try typing in the form now`), and after the
   stream a host-tool query answer followed by an incremental
@@ -58,10 +61,14 @@ never dressed up as a live model.
 
 ### Analyst — “Why did checkout latency spike?” (key `1`)
 
-KPI cards (peak p95, error rate, the 14:32 deploy tag), a latency
-chart plotted against the 250 ms budget (plus an errors-by-service
-tab), incident and deploy tables, and a conclusion callout: roll
-back checkout-web v2.14 and cap payment retries. The thresholds card
+A hedged diagnosis up top (latency peaked at 231 ms at 14:35, one
+window after the 14:32 deploy — timing consistent with a deploy
+effect, not proof; the 14:15 error-rate peak predates the deploy and
+is a separate thread), KPI cards (peak p95 and error rate both carry
+negative sentiment, so worsening values never signal green), a
+latency chart plotted against the flat 250 ms budget line (plus an
+errors-by-service tab), incident and deploy tables, and a conclusion
+callout separating the two evidence threads. The thresholds card
 at the bottom is a validated form (latency slider, email, severity)
 — edit it, then watch the follow-up incremental edit refine the
 conclusion (“Refined conclusion: … synchronous fraud check …”)

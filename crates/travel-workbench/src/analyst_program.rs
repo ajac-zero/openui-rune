@@ -17,10 +17,10 @@ metrics = Query("checkout_metrics", {}, {minutes: ["14:05", "14:15", "14:25"], l
 root = Stack([headCard, kpiCard, chartCard, incidentCard, conclusionCard, thresholdsCard], "column", "m")
 headCard = Card([CardHeader("Why did checkout latency spike?", "Checkout · last 60 minutes · deterministic replay — not a live query"), headTags, headLine])
 headTags = TagBlock(["checkout", "60 min window", "p95 budget 250 ms"], "sm")
-headLine = TextContent("Short answer below, evidence first: latency, errors and deploys lined up. Your threshold settings at the bottom are yours — the follow-up edit will not overwrite them.", "default")
+headLine = TextContent("Diagnosis: p95 latency peaked at 231 ms at 14:35 (still under the 250 ms budget), one window after the 14:32 checkout-web v2.14 deploy — timing consistent with a deploy-related latency regression, not proof of causation. The error-rate peak (0.9% at 14:15) came before that deploy, so it is a separate thread. Confidence: medium — check the v2.14 changes and the 14:15 retry window before acting.", "default")
 kpiCard = Card([CardHeader("Key indicators", "From the checkout_metrics query"), peakMetric, errMetric, deployTag])
-peakMetric = MetricIndicatorInline("231 ms peak p95", "14:35 — budget is 250 ms, peak stayed just under", {direction: "up"})
-errMetric = MetricIndicatorWithStrikethrough("0.9% error rate", "payment attempts, 14:15 window", "0.4% baseline", {direction: "up"})
+peakMetric = MetricIndicatorInline("231 ms peak p95", "14:35 peak, budget 250 ms", {direction: "up", sentiment: "negative"})
+errMetric = MetricIndicatorWithStrikethrough("0.9% error rate", "payment attempts, peak at 14:15 — before the deploy", "0.4% at 14:05", {direction: "up", sentiment: "negative"})
 deployTag = Tag("checkout-web v2.14 deployed 14:32", Icon("rocket"), "sm", "warning")
 chartCard = Card([CardHeader("Latency against budget", "p95 by five-minute window; the flat purple line is the 250 ms budget"), trafficTabs])
 trafficTabs = Tabs([tabLatency, tabErrors])
@@ -42,7 +42,7 @@ depVersionCol = Col("Deploy", metrics.deploys.version)
 depServiceCol = Col("Service", metrics.deploys.service)
 depAtCol = Col("At (UTC)", metrics.deploys.at)
 conclusionCard = Card([CardHeader("Conclusion", "What to do next"), conclusionNote])
-conclusionNote = Callout("warning", "Likely cause: the 14:32 deploy, amplified by payment retries", "Latency rose within one window of checkout-web v2.14 landing, and failed payment attempts peaked in the same window. Roll back v2.14 (or shed the new synchronous fraud check behind a flag), then watch p95 for two windows before declaring recovery.")
+conclusionNote = Callout("warning", "Two threads, different timings", "Latency: peak 231 ms at 14:35, one window after v2.14 (14:32), recovering by 14:55 — timing fits a deploy effect, so inspect v2.14 first (consider rollback or flag-shedding its synchronous fraud check). Errors: the rate peaked earlier, 0.9% at 14:15, before the deploy — investigate payment retries in that window separately; do not attribute it to v2.14. Neither thread is proven causal from aggregates alone.")
 thresholdsCard = Card([CardHeader("Your alert thresholds", "Editable — a model follow-up edit will not erase what you set here"), thresholdsForm, savedCallout])
 thresholdsForm = Form("thresholds", saveButtons, [thresholdControl, emailControl, sevControl])
 thresholdControl = FormControl("Page when p95 exceeds (ms)", thresholdSlider, "Arrow keys step the value; your setting sticks across the model edit")
@@ -64,8 +64,8 @@ savedCallout = Callout("success", "Thresholds saved", "Thanks — the host recei
 /// plus retry-storm mechanism is now confirmed), but no form statement
 /// is resent, so user threshold edits survive untouched.
 pub const ANALYST_EDIT_PATCH: &str = r##"
-conclusionNote = Callout("warning", "Refined conclusion: v2.14's synchronous fraud check, amplified by payment retries", "Confirmed after the edit: v2.14 moved the fraud check onto the checkout request path, and the payments client retried timeouts aggressively — each retry re-ran the check. Roll back v2.14, cap retries at one with backoff, and re-check p95 for two windows. Your threshold settings below were not resent by this edit.")
-editNote = Callout("info", "Follow-up edit applied", "This refinement arrived as an incremental edit — statements you did not change were not resent, and your threshold edits are untouched.")
+conclusionNote = Callout("warning", "Refined conclusion: latency fits the deploy timing; errors do not", "Refined after review of the windows: v2.14 still best explains the latency shape (rise within one window of 14:32), but the 14:15 error peak predates it, so retries are a separate investigation — pull retry logs for 14:10-14:20 and diff v2.14's fraud-check path. Watch p95 for two windows after any rollback. Caution: aggregate timing only, not proof. Your threshold settings below were not resent by this edit.")
+editNote = Callout("info", "Follow-up edit applied", "This refinement arrived as an incremental edit. Your threshold settings were not resent and are untouched.")
 root = Stack([headCard, kpiCard, chartCard, incidentCard, conclusionCard, editNote, thresholdsCard], "column", "m")
 "##;
 
@@ -84,7 +84,7 @@ pub fn analyst_tool(tool: &str, _args: &openui_lang::Value) -> Option<openui_lan
         "services": ["checkout-web", "payments-api"],
         "errors": [41, 12],
         "incidents": {
-            "title": ["Checkout p95 above budget", "Payment retry storm"],
+            "title": ["Checkout p95 elevated near budget", "Payment retry storm"],
             "service": ["checkout-web", "payments-api"],
             "errors": [1240, 386],
             "opened": ["2026-12-12", "2026-12-12"]
