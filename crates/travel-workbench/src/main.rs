@@ -68,6 +68,13 @@ impl DemoScene {
             DemoScene::Ops => "scene-ops",
         }
     }
+    /// Label of this scene's primary save button, for the footer hint.
+    fn save_label(self) -> &'static str {
+        match self {
+            DemoScene::Travel => "Save preferences",
+            DemoScene::Ops => "Save alerts",
+        }
+    }
 }
 
 pub struct State {
@@ -872,21 +879,21 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         })
         .child(col().w_full().padding(14.0).gap(14.0).child(generated));
 
-    // Right: arriving source. The tail is rendered as whole visual
-    // lines packed to the pane bottom (justify_end), so the first
-    // visible line is never straddled by a scroll offset.
+    // Right: arriving source. The lines live in a bottom-sticking
+    // scroll viewport below the pane headers: the viewport clips on
+    // both axes, so content taller than the pane (font-dependent
+    // re-wrapping, short windows) can never spill back over the
+    // "bytes received" header the way a justify_end column did.
     let received = ui.controller.source();
-    let (win_w, win_h) = cx.window_size();
+    let (win_w, _win_h) = cx.window_size();
     // Narrow windows stack the source pane under the generated UI
     // (full width, fixed height) instead of squeezing it beside it;
     // wide windows keep the side-by-side layout. The generated pane
     // stays the flexible one in both orientations.
     let narrow = win_w > 0.0 && win_w < 900.0;
-    let line_budget = if narrow {
-        12
-    } else {
-        (((win_h - 210.0) / 18.0) as usize).clamp(10, 40)
-    };
+    // Rendered tail bound (node count), not a height estimate: the
+    // scroll viewport decides what fits at any window/font size.
+    const SOURCE_TAIL_LINES: usize = 160;
     let mut visual_lines: Vec<String> = Vec::new();
     for line in received.lines() {
         if line.is_empty() {
@@ -927,17 +934,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         }
         visual_lines.push(cur);
     }
-    let tail_start = visual_lines.len().saturating_sub(line_budget);
-    let mut source_view = col()
-        .key("source-lines")
-        .w_full()
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .justify_end()
-        .gap(0.0);
+    let tail_start = visual_lines.len().saturating_sub(SOURCE_TAIL_LINES);
+    let mut source_content = col().key("source-content").w_full().gap(0.0);
     for (i, line) in visual_lines.iter().enumerate().skip(tail_start) {
-        source_view = source_view.child(
+        source_content = source_content.child(
             text(if line.is_empty() {
                 " ".to_string()
             } else {
@@ -950,6 +950,14 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .key(format!("source-line#{i}")),
         );
     }
+    let source_view = col()
+        .key("source-lines")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: true })
+        .child(source_content);
     let mut source_pane = col().key("source-pane");
     source_pane = if narrow {
         source_pane.w_full().h(230.0).shrink()
@@ -985,8 +993,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .child(source_view);
 
     // Footer: host-observed effects (proves buttons/forms really ran).
-    let mut footer_text =
-        String::from("Host: no actions yet — press “Save preferences” in the generated form.");
+    let mut footer_text = format!(
+        "Host: no actions yet — press “{}” in the generated form.",
+        state.scene.save_label()
+    );
     if let Some(last) = ui.submissions.last() {
         footer_text = format!("Last validated submission: {last}");
     }
@@ -3070,6 +3080,276 @@ mod tests {
         let _ = server.wait();
         if let Err(e) = result {
             std::panic::resume_unwind(e);
+        }
+    }
+
+    fn complete_runtime(scene: DemoScene, size: (f32, f32)) -> Runtime<State> {
+        let mut s = init();
+        s.scene = scene;
+        let total = s.source().len();
+        push_up_to(&mut s, total);
+        s.phase = Phase::Done;
+        let mut rt = Runtime::new(
+            s,
+            view,
+            size,
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+        rt
+    }
+
+    fn node_bounds(node: &serde_json::Value) -> Option<[f64; 4]> {
+        node.get("bounds")?.as_array().and_then(|a| {
+            let v: Vec<f64> = a.iter().filter_map(|x| x.as_f64()).collect();
+            if v.len() == 4 {
+                Some([v[0], v[1], v[2], v[3]])
+            } else {
+                None
+            }
+        })
+    }
+
+    fn find_by_key<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node.get("key").and_then(|v| v.as_str()) == Some(key) {
+            return Some(node);
+        }
+        node.get("children")?
+            .as_array()?
+            .iter()
+            .find_map(|c| find_by_key(c, key))
+    }
+
+    fn bounds_by_key(root: &serde_json::Value, key: &str) -> [f64; 4] {
+        let node = find_by_key(root, key).unwrap_or_else(|| panic!("a11y node with key {key}"));
+        node_bounds(node).unwrap_or_else(|| panic!("bounds for {key}"))
+    }
+
+    fn find_by_name<'a>(
+        node: &'a serde_json::Value,
+        pred: &dyn Fn(&str) -> bool,
+    ) -> Option<&'a serde_json::Value> {
+        if let Some(name) = node.get("name").and_then(|v| v.as_str())
+            && pred(name)
+        {
+            return Some(node);
+        }
+        node.get("children")?
+            .as_array()?
+            .iter()
+            .find_map(|c| find_by_name(c, pred))
+    }
+
+    /// Regression (PR #3 real-window check): the first source line
+    /// painted over the "N / N bytes received" header in both scenes.
+    /// The old justify_end column overflowed upward whenever the
+    /// rendered lines were taller than the pane. The lines now live
+    /// in a bottom-sticking scroll viewport below the headers, which
+    /// clips on both axes; assert the layout separation, the
+    /// viewport-inside-pane containment, and that the tail really
+    /// renders flush at the viewport bottom at wide, narrow and
+    /// short window sizes.
+    #[test]
+    fn source_pane_viewport_sits_below_header_and_sticks_to_bottom() {
+        for scene in [DemoScene::Travel, DemoScene::Ops] {
+            for size in [
+                (1240.0, 820.0),
+                (700.0, 820.0),
+                (1240.0, 600.0),
+                (700.0, 600.0),
+            ] {
+                let rt = complete_runtime(scene, size);
+                let tree = rt.accessibility_json();
+                let pane = bounds_by_key(&tree, "source-pane");
+                let viewport = bounds_by_key(&tree, "source-lines");
+                let bytes_node = find_by_name(&tree, &|n: &str| n.contains("bytes received"))
+                    .unwrap_or_else(|| panic!("bytes line {scene:?}@{size:?}"));
+                let bytes = node_bounds(bytes_node).expect("bytes bounds");
+                assert!(
+                    bytes[1] + bytes[3] <= viewport[1] + 1.0,
+                    "{scene:?}@{size:?}: bytes line (bottom {}) must end above the \
+                     source viewport (top {}); pane={pane:?}",
+                    bytes[1] + bytes[3],
+                    viewport[1]
+                );
+                assert!(
+                    viewport[1] >= pane[1] - 1.0
+                        && viewport[1] + viewport[3] <= pane[1] + pane[3] + 1.0
+                        && viewport[0] >= pane[0] - 1.0
+                        && viewport[0] + viewport[2] <= pane[0] + pane[2] + 1.0,
+                    "{scene:?}@{size:?}: viewport {viewport:?} inside pane {pane:?}"
+                );
+                // Every source line stays within the pane horizontally,
+                // and the last line renders flush at the viewport
+                // bottom (stick_bottom), inside the pane.
+                let mut lines: Vec<(usize, [f64; 4])> = Vec::new();
+                fn collect(node: &serde_json::Value, out: &mut Vec<(usize, [f64; 4])>) {
+                    if let Some(key) = node.get("key").and_then(|v| v.as_str())
+                        && let Some(idx) = key
+                            .strip_prefix("source-line#")
+                            .and_then(|s| s.parse::<usize>().ok())
+                        && let Some(b) = node_bounds(node)
+                    {
+                        out.push((idx, b));
+                    }
+                    if let Some(cs) = node.get("children").and_then(|c| c.as_array()) {
+                        for c in cs {
+                            collect(c, out);
+                        }
+                    }
+                }
+                collect(&tree, &mut lines);
+                assert!(
+                    lines.len() >= 100,
+                    "{scene:?}@{size:?}: source tail rendered ({} lines)",
+                    lines.len()
+                );
+                for (idx, b) in &lines {
+                    assert!(
+                        b[0] >= pane[0] - 1.0 && b[0] + b[2] <= pane[0] + pane[2] + 1.0,
+                        "{scene:?}@{size:?}: source-line#{idx} {b:?} escapes pane {pane:?} horizontally"
+                    );
+                }
+                let last_idx = lines.iter().map(|(i, _)| *i).max().expect("last line");
+                let last = lines
+                    .iter()
+                    .find(|(i, _)| *i == last_idx)
+                    .map(|(_, b)| *b)
+                    .expect("last bounds");
+                let vp_bottom = viewport[1] + viewport[3];
+                assert!(
+                    last[1] >= viewport[1] - 1.0
+                        && last[1] + last[3] <= vp_bottom + 1.0
+                        && last[1] + last[3] >= vp_bottom - 20.0,
+                    "{scene:?}@{size:?}: last source line {last:?} flush inside \
+                     viewport bottom {vp_bottom} (top {})",
+                    viewport[1]
+                );
+                // Scrolling is actually engaged: content is taller
+                // than the viewport, so the clip (not layout luck) is
+                // what keeps lines off the header.
+                let content = bounds_by_key(&tree, "source-content");
+                assert!(
+                    content[3] > viewport[3] + 100.0,
+                    "{scene:?}@{size:?}: scroll content {} taller than viewport {}",
+                    content[3],
+                    viewport[3]
+                );
+            }
+        }
+    }
+
+    /// Regression (PR #3 real-window check): the ops "Key indicators"
+    /// card painted stray clipped fragments ("30-", "210") at its
+    /// right edge, and the DatePicker Clear button and switch labels
+    /// escaped the generated pane at narrow widths. Every generated
+    /// node's box must stay inside the pane horizontally (vertical
+    /// overflow is the pane's scroll viewport's job) at the default
+    /// window size and below the 900px stacking breakpoint, in both
+    /// scenes.
+    #[test]
+    fn generated_content_fits_pane_horizontally_wide_and_narrow() {
+        fn scan(
+            node: &serde_json::Value,
+            pane: Option<[f64; 4]>,
+            label: &str,
+            out: &mut Vec<String>,
+        ) {
+            let key = node.get("key").and_then(|v| v.as_str()).unwrap_or("");
+            let name = node.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let b = node_bounds(node);
+            let next_pane = if key == "generated-pane" { b } else { pane };
+            if let (Some(p), Some(b)) = (next_pane, b) {
+                // The pane node itself trivially fits; check descendants.
+                if key != "generated-pane" && (b[0] < p[0] - 1.0 || b[0] + b[2] > p[0] + p[2] + 1.0)
+                {
+                    out.push(format!(
+                        "{label}: key={key} name={name:?} bounds={b:?} pane={p:?}"
+                    ));
+                }
+            }
+            if let Some(cs) = node.get("children").and_then(|c| c.as_array()) {
+                for c in cs {
+                    scan(c, next_pane, label, out);
+                }
+            }
+        }
+        for scene in [DemoScene::Travel, DemoScene::Ops] {
+            for size in [(1240.0, 820.0), (700.0, 820.0)] {
+                let rt = complete_runtime(scene, size);
+                let tree = rt.accessibility_json();
+                let mut escapes = Vec::new();
+                scan(&tree, None, &format!("{scene:?}@{size:?}"), &mut escapes);
+                assert!(
+                    escapes.is_empty(),
+                    "{scene:?}@{size:?}: {} nodes escape the generated pane horizontally:\n{}",
+                    escapes.len(),
+                    escapes.join("\n")
+                );
+                if scene == DemoScene::Ops {
+                    // The exact reported fragments now sit inside
+                    // their metric row/card.
+                    let metric = find_by_key(
+                        &tree,
+                        "root/Card@metricsCard#0/MetricIndicatorWithStrikethrough@latencyMetric#0",
+                    )
+                    .unwrap_or_else(|| panic!("latency metric node"));
+                    let mb = node_bounds(metric).expect("metric bounds");
+                    for frag in ["210ms", "p95 latency across services"] {
+                        let n = find_by_name(&tree, &|x: &str| x == frag)
+                            .unwrap_or_else(|| panic!("metric fragment {frag} rendered"));
+                        let fb = node_bounds(n).expect("fragment bounds");
+                        assert!(
+                            fb[0] + fb[2] <= mb[0] + mb[2] + 1.0,
+                            "{frag} {fb:?} inside metric row {mb:?}"
+                        );
+                    }
+                    assert!(
+                        has_label(&rt, |n| n.contains("99.95%")),
+                        "availability metric value rendered"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Regression (PR #3 real-window check): the ops footer still
+    /// said press "Save preferences" (travel wording). The idle
+    /// footer hint must name the active scene's save button.
+    #[test]
+    fn footer_hint_names_active_scene_save_button() {
+        for (scene, want, other) in [
+            (DemoScene::Travel, "Save preferences", "Save alerts"),
+            (DemoScene::Ops, "Save alerts", "Save preferences"),
+        ] {
+            let rt = complete_runtime(scene, (1240.0, 820.0));
+            let tree = rt.accessibility_json();
+            let footer = find_by_key(&tree, "demo-footer")
+                .unwrap_or_else(|| panic!("demo-footer {scene:?}"));
+            fn names(node: &serde_json::Value, out: &mut String) {
+                if let Some(n) = node.get("name").and_then(|v| v.as_str()) {
+                    out.push_str(n);
+                    out.push(' ');
+                }
+                if let Some(cs) = node.get("children").and_then(|c| c.as_array()) {
+                    for c in cs {
+                        names(c, out);
+                    }
+                }
+            }
+            let mut text = String::new();
+            names(footer, &mut text);
+            assert!(
+                text.contains(&format!("press \u{201c}{want}\u{201d}")),
+                "{scene:?}: footer hint names {want:?}: {text:?}"
+            );
+            assert!(
+                !text.contains(other),
+                "{scene:?}: footer must not name {other:?}: {text:?}"
+            );
         }
     }
 }

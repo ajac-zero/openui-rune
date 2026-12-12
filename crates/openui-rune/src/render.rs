@@ -298,6 +298,18 @@ fn txt(_pal: &Palette, content: impl Into<String>, style: rune::TextStyle, color
         .wrap()
 }
 
+/// Text for use as a flex-row child: content-sized, never `w_full`
+/// (a full-width box per row child pushes siblings past the row's
+/// right edge and paints clipped fragments at the card edge).
+fn inline_txt(
+    _pal: &Palette,
+    content: impl Into<String>,
+    style: rune::TextStyle,
+    color: Color,
+) -> El {
+    text(content.into()).font(style).color(color).wrap()
+}
+
 fn heading(pal: &Palette, content: impl Into<String>) -> El {
     txt(pal, content, type_::TITLE, pal.t.text)
 }
@@ -857,7 +869,7 @@ fn render_named<S: HostState + 'static>(
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(txt(
+                .child(inline_txt(
                     pal,
                     format!("{glyph}{}", s(el, "value")),
                     rune::TextStyle::new(16.0, 650.0),
@@ -868,10 +880,20 @@ fn render_named<S: HostState + 'static>(
                     },
                 ));
             if el.name == "MetricIndicatorWithStrikethrough" && !s(el, "previousValue").is_empty() {
-                r = r.child(muted(pal, s(el, "previousValue")));
+                r = r.child(inline_txt(
+                    pal,
+                    s(el, "previousValue"),
+                    type_::BODY,
+                    pal.t.text_secondary,
+                ));
             }
             if !s(el, "subtext").is_empty() {
-                r = r.child(muted(pal, s(el, "subtext")));
+                r = r.child(
+                    inline_txt(pal, s(el, "subtext"), type_::BODY, pal.t.text_secondary)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                );
             }
             r
         }
@@ -1677,14 +1699,19 @@ fn render_date_picker<S: HostState + 'static>(
                     bind3.as_deref(),
                 );
             })
-            .child(txt(pal, "Clear", type_::LABEL, pal.t.text));
+            .child(inline_txt(pal, "Clear", type_::LABEL, pal.t.text));
         body = body.child(
             row()
                 .key(format!("{key}/value-row"))
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(txt(pal, selected_text, type_::LABEL, pal.t.text))
+                .child(
+                    inline_txt(pal, selected_text, type_::LABEL, pal.t.text)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                )
                 .child(clear),
         );
     }
@@ -2131,9 +2158,12 @@ fn render_switch_group<S: HostState + 'static>(
                     .fill(pal.t.knob)
                     .absolute(knob_x, knob_y),
             );
-        r = r
-            .child(sw)
-            .child(txt(pal, s(item, "label"), type_::BODY, pal.t.text));
+        r = r.child(sw).child(
+            inline_txt(pal, s(item, "label"), type_::BODY, pal.t.text)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        );
         c = c.child(r);
         if !s(item, "description").is_empty() {
             c = c.child(muted(pal, s(item, "description")));
@@ -3174,14 +3204,18 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Vec<[f32; 2]> {
 }
 
 fn legend_row(pal: &Palette, key: &str, names: &[String]) -> El {
-    let mut r = row().key(format!("{key}/legend")).w_full().gap(10.0);
+    let mut r = row()
+        .key(format!("{key}/legend"))
+        .w_full()
+        .gap(10.0)
+        .flex_wrap();
     for (i, n) in names.iter().enumerate() {
         let dot = rune_el()
             .key(format!("{key}/dot#{i}"))
             .size(8.0, 8.0)
             .radius(4.0)
             .fill(pal.accent(i));
-        r = r.child(row().gap(4.0).center_y().child(dot).child(txt(
+        r = r.child(row().gap(4.0).center_y().child(dot).child(inline_txt(
             pal,
             n.clone(),
             type_::LABEL,
