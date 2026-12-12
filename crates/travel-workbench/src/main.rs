@@ -165,15 +165,33 @@ fn resolve(state: &mut State) {
         program::trip_tool(tool, args).or_else(|| ops_program::ops_tool(tool, args))
     });
     state.ui.sync_edits();
+    drain_host_events(state);
+}
+
+/// Surface queued host events (button actions, `@OpenUrl`, clicked
+/// Markdown links) in the footer line. Runs every poll, not only at
+/// stream end, so a link click after the replay completes is shown
+/// immediately. The demo never opens URLs itself: an allowlisted
+/// click is reported, not navigated to. Returns true when a new
+/// event line was set.
+fn drain_host_events(state: &mut State) -> bool {
     let events = state.ui.controller.drain_events();
+    if events.is_empty() {
+        return false;
+    }
     for e in events {
         state.last_event = match e {
             openui_rune::HostEvent::ToAssistant { message, .. } => format!("Host event: {message}"),
-            openui_rune::HostEvent::OpenUrlAllowed { url } => format!("Host event: open {url}"),
-            openui_rune::HostEvent::OpenUrlBlocked { url } => format!("Blocked open_url: {url}"),
+            openui_rune::HostEvent::OpenUrlAllowed { url } => {
+                format!("Host event: link allowed by host policy (not auto-opened): {url}")
+            }
+            openui_rune::HostEvent::OpenUrlBlocked { url } => {
+                format!("Blocked open_url / link (host not allowlisted, not opened): {url}")
+            }
             openui_rune::HostEvent::Custom { name, .. } => format!("Host event: {name}"),
         };
     }
+    true
 }
 
 /// Push everything up to `target` bytes (as one chunk), for scenes/tests.
@@ -640,7 +658,7 @@ fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
 }
 
 fn poll(state: &mut State, t: f64, tx: &mut Tx) -> bool {
-    let changed = poll_step(state, t);
+    let changed = poll_step(state, t) || drain_host_events(state);
     if let Some(d) = next_poll_in(state, t) {
         tx.wake_after(d);
     }
@@ -811,7 +829,14 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .build(&kit)
         .key("play-replay");
     let scene_btn = |scene: DemoScene| {
-        Button::new(scene.label())
+        // Active state must read at a glance, not by color alone:
+        // the live scene also carries a checkmark.
+        let label = if state.scene == scene {
+            format!("\u{2713} {}", scene.label())
+        } else {
+            scene.label().to_string()
+        };
+        Button::new(label)
             .variant(if state.scene == scene {
                 ButtonVariant::Submit
             } else {
@@ -843,7 +868,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .key("pause-replay")
     });
     let header = col().key("demo-header").w_full().gap(4.0).px(18.0).pt(14.0)
-        .child(row().w_full().gap(12.0).center_y()
+        .child(row().w_full().gap(12.0).center_y().flex_wrap()
             .child(text("Burn the Chat — OpenUI in Rune").font(type_::TITLE).color(t.text).grow(1.0))
             .child(scene_btn(DemoScene::Travel))
             .child(scene_btn(DemoScene::Ops))
@@ -1597,6 +1622,20 @@ mod tests {
         assert!(
             (220.0..240.0).contains(&src[3]),
             "narrow: source pane fixed ~230px tall: {src:?}"
+        );
+        // Header controls stay inside the 700px window (they wrap
+        // rather than overflowing off the right edge), and the
+        // active scene button is marked, not only colored.
+        for frag in ["scene-travel", "scene-ops", "play-replay"] {
+            let b = bounds_of(&narrow_rt, frag);
+            assert!(
+                b[0] >= 0.0 && b[0] + b[2] <= 700.5,
+                "narrow: {frag} inside window: {b:?}"
+            );
+        }
+        assert!(
+            has_label(&narrow_rt, |n| n == "\u{2713} Travel plan"),
+            "active scene button marked with a checkmark"
         );
     }
 
@@ -2357,8 +2396,8 @@ mod tests {
 
     /// Spawn the loopback fixture server (`--port 0`) and return its
     /// base URL and child handle. The binary sits next to the test
-    /// binary's debug dir; build it first (`cargo build --bin
-    /// fixture_server`) when running this one test in isolation.
+    /// binary's debug dir; it is built incrementally on demand so a
+    /// stale sibling from an earlier build is never reused.
     fn spawn_fixture() -> (String, std::process::Child) {
         use std::io::{BufRead, BufReader};
         use std::process::{Command, Stdio};
@@ -2383,16 +2422,18 @@ mod tests {
             }
             None
         }
-        let mut server = find_fixture();
-        if server.is_none() {
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-            let status = Command::new(&cargo)
-                .args(["build", "-p", "travel-workbench", "--bin", "fixture_server"])
-                .status()
-                .expect("build fixture_server on demand");
-            assert!(status.success(), "fixture_server build failed");
-            server = find_fixture();
-        }
+        // Always run the (incremental) build first: a sibling
+        // binary left in target/ by an earlier build may be stale
+        // relative to the fixture sources, and reusing it makes
+        // network tests hunt ghosts. When nothing changed this is
+        // a cargo no-op; when sources moved it rebuilds in place.
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let status = Command::new(&cargo)
+            .args(["build", "-p", "travel-workbench", "--bin", "fixture_server"])
+            .status()
+            .expect("build fixture_server on demand");
+        assert!(status.success(), "fixture_server build failed");
+        let server = find_fixture();
         let server = server.unwrap_or_else(|| {
             panic!(
                 "fixture_server binary not found and build did not place it;                  run `cargo build -p travel-workbench --bin fixture_server` first"

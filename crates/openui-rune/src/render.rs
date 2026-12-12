@@ -427,15 +427,22 @@ fn submit(ui: &mut crate::OpenUiState, form: Option<&str>, label: &str, plan: Op
                     };
                     for (ci, cell) in vals.iter().enumerate() {
                         let ty = inst.table_col_types.get(ci).map_or("", |t| t.as_str());
+                        let opts: &[String] =
+                            inst.table_col_options.get(ci).map_or(&[], |v| v.as_slice());
                         let bad = match (ty, cell) {
                             ("number", Value::Str(text)) => text.parse::<f64>().is_err(),
                             ("date", Value::Str(text)) => !crate::is_valid_iso_date(text),
                             ("date", _) => true,
+                            _ if ty.eq_ignore_ascii_case("select") && !opts.is_empty() => {
+                                !opts.iter().any(|o| o == &value_display(cell))
+                            }
                             _ => false,
                         };
                         if bad {
                             let what = if ty == "date" {
                                 "must be a date (YYYY-MM-DD)"
+                            } else if ty.eq_ignore_ascii_case("select") {
+                                "must be one of the declared options"
                             } else {
                                 "must be a number"
                             };
@@ -679,8 +686,13 @@ fn render_named<S: HostState + 'static>(
         "MarkDownRenderer" => {
             // `variant` selects the body text size (compact/small and
             // large tokens); anything else uses the kit default body
-            // style. Links stay inert: no navigation handler is ever
-            // installed for model-authored markdown.
+            // style. Links are clickable (Tab stops, Enter/Space or
+            // pointer): a click is recorded through the same host
+            // allowlist path as `@OpenUrl`
+            // (`Controller::note_link_clicked`) and never opens
+            // anything by itself. The kit's default link context
+            // menu (which would open http(s) destinations in the
+            // system browser) is explicitly disabled.
             let mut style = rune_kit::MarkdownStyle::from_kit(&pal.kit);
             let variant = s(el, "variant");
             if variant.contains("compact") || matches!(variant.as_str(), "sm" | "small") {
@@ -690,6 +702,10 @@ fn render_named<S: HostState + 'static>(
             }
             rune_kit::Markdown::new(s(el, "textMarkdown"))
                 .key(key.to_string())
+                .on_link::<S>(move |st: &mut S, url: &str| {
+                    st.openui().controller.note_link_clicked(url);
+                })
+                .link_menu(false)
                 .render(&style)
         }
         "Label" => txt(pal, s(el, "text"), type_::LABEL, pal.t.text).key(key.to_string()),
@@ -1142,7 +1158,7 @@ fn render_list_item<S: HostState + 'static>(
     pal: &Palette,
     ui: &crate::OpenUiState,
     key: &str,
-    _vp: &mut Viewport,
+    vp: &mut Viewport,
 ) -> El {
     let (img_src, img_alt) = match el.props.get("image") {
         Some(Value::Map(m)) => (
@@ -1163,21 +1179,47 @@ fn render_list_item<S: HostState + 'static>(
     if !s(el, "subtitle").is_empty() {
         text_col = text_col.child(muted(pal, s(el, "subtitle")));
     }
+    // An action with no `actionLabel` still runs: the whole item
+    // becomes the press target (with a visible chevron affordance)
+    // instead of rendering no button at all. With a label, the
+    // labelled button below keeps its existing shape.
+    let plan = plan_of(el);
+    let unlabeled_action = s(el, "actionLabel").is_empty() && plan.is_some();
     let mut c = col().key(key.to_string()).w_full().gap(4.0);
-    if img_src.is_empty() {
-        c = c.child(text_col);
-    } else {
+    let mut inner_row = row()
+        .key(format!("{key}/row"))
+        .w_full()
+        .gap(10.0)
+        .center_y();
+    if !img_src.is_empty() {
         let thumb =
             image_place(pal, ui, &img_src, &img_alt, &format!("{key}/img"), true).size(56.0, 56.0);
-        c = c.child(
-            row()
-                .key(format!("{key}/row"))
-                .w_full()
-                .gap(10.0)
-                .center_y()
-                .child(thumb)
-                .child(text_col),
+        inner_row = inner_row.child(thumb);
+    }
+    inner_row = inner_row.child(text_col);
+    if unlabeled_action {
+        inner_row = inner_row.child(
+            txt(pal, "\u{203a}", type_::TITLE, pal.t.text_secondary).key(format!("{key}/chevron")),
         );
+    }
+    if unlabeled_action {
+        let plan = plan.clone();
+        let form = vp.form.clone();
+        let title = s(el, "title");
+        c = c.child(
+            rune_el()
+                .key(format!("{key}/press"))
+                .role("button")
+                .label(title)
+                .focusable(true)
+                .w_full()
+                .on_press(move |st: &mut S| {
+                    submit(st.openui(), form.as_deref(), "", plan.as_ref());
+                })
+                .child(inner_row),
+        );
+    } else {
+        c = c.child(inner_row);
     }
     if !s(el, "actionLabel").is_empty() {
         let lbl = s(el, "actionLabel");
@@ -2843,6 +2885,55 @@ fn render_table<S: HostState + 'static>(
     c
 }
 
+/// Declared options of one EditableTable column as `(value,
+/// label)` pairs. The pinned schema declares no options shape for
+/// columns, so reading is liberal and documented: an `options` (or
+/// `items`, mirroring `Select`) list on the column map/element whose
+/// entries are scalars (value = label = display), maps with
+/// `value`/`label`, or elements carrying `value`/`label` props
+/// (SelectItem-shaped). Anything else yields no options, and a
+/// `select` column without options edits as plain text.
+fn column_options(c: &Value) -> Vec<(String, String)> {
+    let raw = match c {
+        Value::Map(m) => m.get("options").or_else(|| m.get("items")),
+        Value::Element(e) => e.props.get("options").or_else(|| e.props.get("items")),
+        _ => None,
+    };
+    let Some(Value::List(items)) = raw else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for it in items {
+        match it {
+            Value::Map(m) => {
+                let v = m.get("value").map(value_display).unwrap_or_default();
+                let l = m
+                    .get("label")
+                    .map(value_display)
+                    .unwrap_or_else(|| v.clone());
+                if !v.is_empty() || !l.is_empty() {
+                    out.push((v, l));
+                }
+            }
+            Value::Element(e) => {
+                let v = s(e, "value");
+                let l = s(e, "label");
+                let l = if l.is_empty() { v.clone() } else { l };
+                if !v.is_empty() || !l.is_empty() {
+                    out.push((v, l));
+                }
+            }
+            other => {
+                let v = value_display(other);
+                if !v.is_empty() {
+                    out.push((v.clone(), v));
+                }
+            }
+        }
+    }
+    out
+}
+
 fn render_editable_table<S: HostState + 'static>(
     pal: &Palette,
     ui: &crate::OpenUiState,
@@ -2859,6 +2950,7 @@ fn render_editable_table<S: HostState + 'static>(
     // Column definitions: maps or elements with header/label + type.
     let mut headers: Vec<String> = Vec::new();
     let mut col_types: Vec<String> = Vec::new();
+    let mut col_options: Vec<Vec<(String, String)>> = Vec::new();
     if let Some(Value::List(cols)) = el.props.get("columns") {
         for c in cols {
             let (h, t) = match c {
@@ -2878,6 +2970,7 @@ fn render_editable_table<S: HostState + 'static>(
             };
             headers.push(h);
             col_types.push(t);
+            col_options.push(column_options(c));
         }
     }
     let rows: Vec<(String, Vec<Value>)> = match inst_for(vp, key) {
@@ -2923,6 +3016,7 @@ fn render_editable_table<S: HostState + 'static>(
             let form_c = form.clone();
             let rid_c = rid.clone();
             let seed2 = seed.clone();
+            let col_type2 = col_type.clone();
             let inp = text_input(edit, type_::BODY)
                 .key(cellkey.clone())
                 .label(format!("{rid} column {ci}"))
@@ -2957,11 +3051,97 @@ fn render_editable_table<S: HostState + 'static>(
                         &rid_c,
                         ci,
                         &text,
-                        &col_type,
+                        &col_type2,
                     );
                 });
             let _ = ri;
-            r = r.child(inp);
+            let options = col_options.get(ci).cloned().unwrap_or_default();
+            if col_type.eq_ignore_ascii_case("select") && !options.is_empty() {
+                // Native select cell editor (mirrors `Select`): a
+                // trigger showing the current label toggles the
+                // option list; choosing one writes the value back
+                // through the same typed table write path as text
+                // edits, so bound runtime state and submissions
+                // carry it.
+                let cur = edit.text.clone();
+                let cur_label = options
+                    .iter()
+                    .find(|(v, _)| *v == cur)
+                    .map(|(_, l)| l.clone())
+                    .unwrap_or_else(|| cur.clone());
+                let mut shell = col()
+                    .key(format!("{cellkey}/shell"))
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(2.0);
+                let tk2 = cellkey.clone();
+                let trigger = rune_el()
+                    .key(format!("{cellkey}/trigger"))
+                    .role("button")
+                    .label(format!("{rid} column {ci} select"))
+                    .focusable(true)
+                    .w_full()
+                    .h(30.0)
+                    .px(8.0)
+                    .center_y()
+                    .radius(6.0)
+                    .fill(pal.t.control_off)
+                    .on_press(move |st: &mut S| {
+                        let u = st.openui();
+                        if !u.open_selects.remove(&tk2) {
+                            u.open_selects.insert(tk2.clone());
+                        }
+                    })
+                    .child(txt(pal, format!("{cur_label}  v"), type_::BODY, pal.t.text));
+                shell = shell.child(trigger);
+                if ui.open_selects.contains(&cellkey) {
+                    for (oi, (v, l)) in options.iter().enumerate() {
+                        let vv = v.clone();
+                        let fk3 = cellkey.clone();
+                        let tk3 = draft_key.clone();
+                        let nm3 = name.clone();
+                        let fm3 = form.clone();
+                        let rid3 = rid.clone();
+                        let ct3 = col_type.clone();
+                        let opt = rune_el()
+                            .key(format!("{cellkey}/option#{oi}"))
+                            .role("button")
+                            .label(l.clone())
+                            .focusable(true)
+                            .w_full()
+                            .px(8.0)
+                            .py(5.0)
+                            .radius(6.0)
+                            .fill(if *v == cur {
+                                pal.accent(0).alpha(0.25)
+                            } else {
+                                Color::TRANSPARENT
+                            })
+                            .on_press(move |st: &mut S| {
+                                st.openui()
+                                    .edits
+                                    .insert(fk3.clone(), TextEdit::new(vv.clone()));
+                                st.openui().on_table_cell_edited_typed(
+                                    fm3.as_deref(),
+                                    &nm3,
+                                    &tk3,
+                                    &fk3,
+                                    &rid3,
+                                    ci,
+                                    &vv,
+                                    &ct3,
+                                );
+                                st.openui().open_selects.remove(&fk3);
+                            })
+                            .child(txt(pal, l.clone(), type_::BODY, pal.t.text));
+                        shell = shell.child(opt);
+                    }
+                }
+                r = r.child(shell);
+            } else {
+                r = r.child(inp);
+            }
         }
         c = c.child(r);
     }
@@ -3248,6 +3428,34 @@ fn labels_row(pal: &Palette, key: &str, labels: &[String]) -> El {
     r
 }
 
+/// Pie appearance tokens (the pinned schema types `appearance` as a
+/// free string with no enum, so reading is liberal and documented):
+/// `donut`/`ring` (in either `variant` or `appearance`) renders the
+/// center hole; `border`/`outline`/`stroke`/`segment` draws
+/// background-colored separators between slices; `shadow`/
+/// `elevated` draws an offset translucent shadow pie beneath.
+/// `circular`/`flat` and every other value render the default
+/// slices.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PieAppearance {
+    donut: bool,
+    separators: bool,
+    shadow: bool,
+}
+
+fn pie_appearance(variant: &str, appearance: &str) -> PieAppearance {
+    let v = variant.to_lowercase();
+    let a = appearance.to_lowercase();
+    PieAppearance {
+        donut: v.contains("donut") || a.contains("donut") || a.contains("ring"),
+        separators: a.contains("border")
+            || a.contains("outline")
+            || a.contains("stroke")
+            || a.contains("segment"),
+        shadow: a.contains("shadow") || a.contains("elevat"),
+    }
+}
+
 fn tick_fmt(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 {
         format!("{}", v as i64)
@@ -3292,6 +3500,60 @@ fn smooth_polyline(pts: &[[f32; 2]]) -> Vec<[f32; 2]> {
     out
 }
 
+/// Radar plot: the square canvas centered in a padded box, with
+/// one axis label placed just outside each vertex (first label at
+/// the top, matching the polygon geometry). Label boxes are
+/// anchored outward from their vertex (right-side labels start at
+/// the vertex, left-side labels end at it, top/bottom labels are
+/// centered on it) and clamped inside the plot box.
+fn radar_vertex_plot(pal: &Palette, key: &str, canvas_el: El, labels: &[String], side: f32) -> El {
+    let pad = 30.0;
+    let total = side + pad * 2.0;
+    let n = labels.len().max(3);
+    let (cx, cy, r) = (pad + side / 2.0, pad + side / 2.0, side / 2.0 - 6.0);
+    let mut plot = rune_el()
+        .key(format!("{key}/radar-plot"))
+        .size(total, total)
+        .child(canvas_el.absolute(pad, pad));
+    let (bw, bh) = (76.0f32, 16.0f32);
+    for (i, l) in labels.iter().enumerate() {
+        let t = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * i as f32 / n as f32;
+        let (cos, sin) = (t.cos(), t.sin());
+        let vx = cx + (r + 8.0) * cos;
+        let vy = cy + (r + 8.0) * sin;
+        let x = if cos > 0.35 {
+            vx
+        } else if cos < -0.35 {
+            vx - bw
+        } else {
+            vx - bw / 2.0
+        };
+        let y = if sin > 0.35 {
+            vy
+        } else if sin < -0.35 {
+            vy - bh
+        } else {
+            vy - bh / 2.0
+        };
+        plot = plot.child(
+            text(l.clone())
+                .key(format!("{key}/vertex#{i}"))
+                .font(type_::MONO_CAPTION)
+                .color(pal.t.text_secondary)
+                .w(bw)
+                .absolute(
+                    x.clamp(0.0, (total - bw).max(0.0)),
+                    y.clamp(0.0, (total - bh).max(0.0)),
+                ),
+        );
+    }
+    row()
+        .key(format!("{key}/radar-wrap"))
+        .w_full()
+        .justify_center()
+        .child(plot)
+}
+
 fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
     let w = 520.0f32;
     let h = num(el, "height") as f32;
@@ -3302,6 +3564,10 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
     let mut legend_names: Vec<String> = Vec::new();
     let mut axis_max_y = 1.0f64;
     let mut axis_max_x = 1.0f64;
+    // Logical view-box size; RadarChart draws in a square space so
+    // its vertices/labels stay circular at any canvas width.
+    let mut vb_w = w;
+    let mut vb_h = h;
     match el.name.as_str() {
         "BarChart" | "LineChart" | "AreaChart" => {
             let maxv = series
@@ -3466,24 +3732,52 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
             }
             let total: f64 = vals.iter().sum();
             if el.name == "PieChart" {
-                let donut = s(el, "variant") == "donut";
+                let appearance = pie_appearance(&s(el, "variant"), &s(el, "appearance"));
+                let donut = appearance.donut;
                 let (mut a, cx, cy, r) = (
                     -std::f32::consts::FRAC_PI_2,
                     w / 2.0,
                     h / 2.0,
                     (h / 2.0 - 4.0).min(w / 2.0),
                 );
-                for (i, v) in vals.iter().enumerate() {
+                // Slice polygons + boundary angles first, so the
+                // shadow/separator appearance passes can reuse them.
+                let steps = 24usize;
+                let mut polys: Vec<Vec<[f32; 2]>> = Vec::new();
+                let mut bounds: Vec<f32> = Vec::new();
+                for v in vals.iter() {
                     let sweep = (std::f32::consts::TAU * (v / total.max(1.0)) as f32)
                         .min(std::f32::consts::TAU);
-                    let steps = 24usize;
                     let mut poly = vec![[cx, cy]];
                     for k in 0..=steps {
                         let t = a + sweep * k as f32 / steps as f32;
                         poly.push([cx + r * t.cos(), cy + r * t.sin()]);
                     }
-                    shape = shape.fill(poly, pal.accent(i));
+                    polys.push(poly);
+                    bounds.push(a);
                     a += sweep;
+                }
+                if appearance.shadow && total > 0.0 {
+                    for poly in &polys {
+                        let shifted: Vec<[f32; 2]> =
+                            poly.iter().map(|[x, y]| [x + 4.0, y + 5.0]).collect();
+                        shape = shape.fill(shifted, pal.t.text_secondary.alpha(0.3));
+                    }
+                }
+                for (i, poly) in polys.iter().enumerate() {
+                    shape = shape.fill(poly.clone(), pal.accent(i));
+                }
+                if appearance.separators && total > 0.0 {
+                    for t in &bounds {
+                        let inner_r = if donut { r * 0.55 } else { 0.0 };
+                        shape = shape.line(
+                            [cx + inner_r * t.cos(), cy + inner_r * t.sin()],
+                            [cx + r * t.cos(), cy + r * t.sin()],
+                            2.0,
+                            rune::LineCap::Butt,
+                            pal.t.bg,
+                        );
+                    }
                 }
                 if donut && total > 0.0 {
                     let inner: Vec<[f32; 2]> = (0..=24)
@@ -3536,7 +3830,12 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
                 .fold(0.0f64, f64::max)
                 .max(1.0);
             let n = labels.len().max(3);
-            let (cx, cy, r) = (w / 2.0, h / 2.0, h / 2.0 - 6.0);
+            // Square logical space (side = chart height): the
+            // canvas element is sized side×side and vertex labels
+            // are positioned absolutely around it.
+            vb_w = h;
+            vb_h = h;
+            let (cx, cy, r) = (h / 2.0, h / 2.0, h / 2.0 - 6.0);
             for ring in 1..=3 {
                 let pts: Vec<[f32; 2]> = (0..n)
                     .map(|i| {
@@ -3636,14 +3935,18 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
         }
         _ => {}
     }
-    shape = shape.view_box(w, h);
+    shape = shape.view_box(vb_w, vb_h);
     let mut c = col()
         .key(key.to_string())
         .role("img")
         .label(format!("{} chart", el.name))
         .w_full()
         .gap(6.0);
-    let canvas_el = canvas(shape).key(format!("{key}/canvas")).w_full().h(h);
+    let canvas_el = if el.name == "RadarChart" {
+        canvas(shape).key(format!("{key}/canvas")).size(h, h)
+    } else {
+        canvas(shape).key(format!("{key}/canvas")).w_full().h(h)
+    };
     // Numeric axes: y ticks (max/mid/0) beside cartesian canvases, x
     // ticks under horizontal/scatter canvases, category labels beside
     // horizontal bars. Units come from xLabel/yLabel in the caption.
@@ -3814,10 +4117,14 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
             );
         }
         _ => {
-            c = c.child(canvas_el);
-            if el.name == "RadarChart" && !labels.is_empty() {
-                // Axis names in vertex order (starting at the top).
-                c = c.child(labels_row(pal, key, &labels));
+            if el.name == "RadarChart" {
+                // Axis labels positioned at their vertices (the
+                // canvas `Shape` API has no text op, so labels are
+                // absolutely-positioned text elements around the
+                // square canvas, centered as a group).
+                c = c.child(radar_vertex_plot(pal, key, canvas_el, &labels, h));
+            } else {
+                c = c.child(canvas_el);
             }
         }
     }
@@ -3899,6 +4206,67 @@ mod tests {
         assert!(card_wrap_enabled(&mk(None)));
         assert!(card_wrap_enabled(&mk(Some(Value::Bool(true)))));
         assert!(!card_wrap_enabled(&mk(Some(Value::Bool(false)))));
+    }
+
+    #[test]
+    fn pie_appearance_tokens_map() {
+        let plain = pie_appearance("", "");
+        assert_eq!(
+            plain,
+            PieAppearance {
+                donut: false,
+                separators: false,
+                shadow: false
+            }
+        );
+        assert!(pie_appearance("donut", "").donut);
+        assert!(pie_appearance("", "ring").donut);
+        assert!(pie_appearance("", "Donut").donut);
+        assert!(pie_appearance("", "border").separators);
+        assert!(pie_appearance("", "segmented").separators);
+        assert!(pie_appearance("", "shadow").shadow);
+        assert!(pie_appearance("", "elevated").shadow);
+        // Unknown tokens keep the default slices.
+        assert_eq!(
+            pie_appearance("flat", "circular"),
+            PieAppearance {
+                donut: false,
+                separators: false,
+                shadow: false
+            }
+        );
+    }
+
+    #[test]
+    fn column_options_read_scalars_maps_and_elements() {
+        let scalar = Value::Map({
+            let mut m = openui_lang::Map::new();
+            m.insert(
+                "options".into(),
+                Value::List(vec![Value::Str("a".into()), Value::Str("b".into())]),
+            );
+            m
+        });
+        assert_eq!(
+            column_options(&scalar),
+            vec![
+                ("a".to_string(), "a".to_string()),
+                ("b".to_string(), "b".to_string())
+            ]
+        );
+        let mapped = Value::Map({
+            let mut opt = openui_lang::Map::new();
+            opt.insert("value".into(), Value::Str("plus".into()));
+            opt.insert("label".into(), Value::Str("Plus".into()));
+            let mut m = openui_lang::Map::new();
+            m.insert("items".into(), Value::List(vec![Value::Map(opt)]));
+            m
+        });
+        assert_eq!(
+            column_options(&mapped),
+            vec![("plus".to_string(), "Plus".to_string())]
+        );
+        assert!(column_options(&Value::Null).is_empty());
     }
 
     #[test]

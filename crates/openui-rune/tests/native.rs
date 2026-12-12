@@ -1471,3 +1471,195 @@ rc = RadialChart(["CPU", "RAM"], [70, 40])
     assert_eq!(sm_w, 30.0, "sm track width");
     assert_eq!(lg_w, 46.0, "lg track width");
 }
+
+fn a11y_bounds(rt: &Runtime<App>, frag: &str) -> Vec<f64> {
+    fn walk(node: &serde_json::Value, frag: &str) -> Option<Vec<f64>> {
+        if let Some(k) = node.get("key").and_then(|v| v.as_str())
+            && k.contains(frag)
+        {
+            return node
+                .get("bounds")
+                .and_then(|b| b.as_array())
+                .map(|a| a.iter().filter_map(|v| v.as_f64()).collect());
+        }
+        node.get("children")?
+            .as_array()?
+            .iter()
+            .find_map(|c| walk(c, frag))
+    }
+    walk(&rt.accessibility_json(), frag).unwrap_or_else(|| panic!("bounds for {frag} in tree"))
+}
+
+/// A clicked Markdown link goes through the same host allowlist
+/// path as `@OpenUrl`: allowlisted hosts record
+/// `OpenUrlAllowed`, others `OpenUrlBlocked`, and nothing is ever
+/// opened by the renderer itself.
+#[test]
+fn markdown_link_click_uses_host_allowlist() {
+    let prog = r#"
+root = Stack([md])
+md = MarkDownRenderer("See [the guide](https://burnthechat.com/guide) now", null)
+"#;
+    let mut rt = app_with(prog);
+    let links = rt.find_all_by_role("link", "the guide");
+    assert_eq!(links.len(), 1, "one clickable link: {links:?}");
+    let link_key = links[0].key.clone().expect("link key");
+    tap_key(&mut rt, &link_key);
+    let events = rt.state.ui.controller.drain_events();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            openui_rune::HostEvent::OpenUrlAllowed { url } if url == "https://burnthechat.com/guide"
+        )),
+        "allowlisted click recorded: {events:?}"
+    );
+    // A non-allowlisted host is blocked, never opened.
+    let prog = r#"
+root = Stack([md])
+md = MarkDownRenderer("See [evil](https://example.com/steal) now", null)
+"#;
+    let mut rt = app_with(prog);
+    let links = rt.find_all_by_role("link", "evil");
+    assert_eq!(links.len(), 1, "one clickable link: {links:?}");
+    let link_key = links[0].key.clone().expect("link key");
+    tap_key(&mut rt, &link_key);
+    let events = rt.state.ui.controller.drain_events();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            openui_rune::HostEvent::OpenUrlBlocked { url } if url == "https://example.com/steal"
+        )),
+        "blocked click recorded: {events:?}"
+    );
+}
+
+/// A `select` EditableTable column renders a native dropdown cell
+/// editor: opening the trigger lists the declared options, and
+/// choosing one writes the value back into bound runtime state and
+/// the submission payload.
+#[test]
+fn editable_table_select_editor_writes_back_and_submits() {
+    let prog = r#"
+root = Stack([f1])
+f1 = Form("f", saveB, [et1])
+saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
+et1 = EditableTable("rows", [{header: "City", type: "string"}, {header: "Tier", type: "select", options: [{value: "basic", label: "Basic"}, {value: "plus", label: "Plus"}]}], [{id: "r1", values: ["Kyoto", "basic"]}])
+"#;
+    let mut rt = app_with(prog);
+    let rows_key = draft_of(&rt, |i| i.component == "EditableTable" && i.name == "rows");
+    let trigger = format!("{rows_key}/r1/1/trigger");
+    // Closed: the trigger shows the current label, no options yet.
+    assert!(rt.find(&trigger).is_some(), "select trigger rendered");
+    assert!(!has_label(&rt, |n| n == "Plus"), "options closed initially");
+    tap_key(&mut rt, &trigger);
+    assert!(has_label(&rt, |n| n == "Plus"), "options open after tap");
+    tap_key(&mut rt, &format!("{rows_key}/r1/1/option#1"));
+    let v = rt.state.ui.controller.field_value(Some("f"), "rows");
+    let text = format!("{v:?}");
+    assert!(text.contains("plus"), "chosen value in runtime: {text}");
+    let cell = rt.state.ui.edits[&format!("{rows_key}/r1/1")].text.clone();
+    assert_eq!(cell, "plus", "cell draft follows the choice");
+    tap(&mut rt, "Button@saveB");
+    assert_eq!(rt.state.ui.submissions.len(), 1, "saved once");
+    let payload = format!("{}", rt.state.ui.submissions[0]);
+    assert!(
+        payload.contains("plus"),
+        "payload carries choice: {payload}"
+    );
+}
+
+/// A ListItem action without an `actionLabel` still runs: the whole
+/// item is the press target (with a chevron affordance), while a
+/// label-less item without an action stays inert text.
+#[test]
+fn list_item_unlabeled_action_is_pressable() {
+    let prog = r#"
+root = Stack([f1])
+f1 = Form("f", saveB, [lb])
+saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
+lb = ListBlock([li1, li2])
+li1 = ListItem("Open details", "tap me", null, null, Action([@ToAssistant("opened")]))
+li2 = ListItem("Plain item")
+"#;
+    let mut rt = app_with(prog);
+    assert!(
+        has_label(&rt, |n| n.contains("Open details")),
+        "title rendered"
+    );
+    assert!(
+        has_label(&rt, |n| n == "\u{203a}"),
+        "chevron affordance rendered"
+    );
+    tap(&mut rt, "/press");
+    assert_eq!(
+        rt.state.ui.submissions.len(),
+        1,
+        "unlabeled action submitted"
+    );
+    let events = rt.state.ui.controller.drain_events();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            openui_rune::HostEvent::ToAssistant { message, .. } if message == "opened"
+        )),
+        "action reached the host: {events:?}"
+    );
+}
+
+/// RadarChart axis labels sit at their vertices: each label is
+/// clamped inside the plot box, and the first label (top vertex)
+/// is centered above the plot center on the same axis.
+#[test]
+fn radar_labels_sit_at_vertices() {
+    let prog = r#"
+root = Stack([rc])
+rc = RadarChart(["Speed", "Cost", "Quality", "Risk"], [sr])
+sr = Series("Plan", [3, 4, 5, 2])
+"#;
+    let rt = app_with(prog);
+    for label in ["Speed", "Cost", "Quality", "Risk"] {
+        assert!(has_label(&rt, |n| n == label), "vertex label {label}");
+    }
+    let plot = a11y_bounds(&rt, "/radar-plot");
+    let (px, py, pw, ph) = (plot[0], plot[1], plot[2], plot[3]);
+    for i in 0..4 {
+        let b = a11y_bounds(&rt, &format!("/vertex#{i}"));
+        assert!(
+            b[0] >= px - 0.5
+                && b[1] >= py - 0.5
+                && b[0] + b[2] <= px + pw + 0.5
+                && b[1] + b[3] <= py + ph + 0.5,
+            "vertex#{i} clamped inside plot: {b:?} vs plot {plot:?}"
+        );
+    }
+    let top = a11y_bounds(&rt, "/vertex#0");
+    let top_cx = top[0] + top[2] / 2.0;
+    let plot_cx = px + pw / 2.0;
+    assert!(
+        (top_cx - plot_cx).abs() < 45.0,
+        "first label on the top axis: cx={top_cx} plot_cx={plot_cx}"
+    );
+    assert!(top[1] < py + ph / 2.0, "first label above center: {top:?}");
+}
+
+/// PieChart with appearance tokens still renders its canvas and
+/// legend labels headlessly (the token mapping itself is unit
+/// tested in `render.rs`).
+#[test]
+fn pie_chart_appearance_variants_render() {
+    for appearance in ["donut border", "shadow", "flat"] {
+        let prog = format!(
+            "root = Stack([pc])\npc = PieChart([\"A\", \"B\"], [3, 1], null, \"{appearance}\")\n"
+        );
+        let rt = app_with(&prog);
+        assert!(
+            has_label(&rt, |n| n.contains("A") && n.contains("3")),
+            "legend for {appearance}"
+        );
+        let canvas = a11y_bounds(&rt, "/canvas");
+        assert!(
+            canvas[2] > 100.0 && canvas[3] > 100.0,
+            "canvas sized: {canvas:?}"
+        );
+    }
+}

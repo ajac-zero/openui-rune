@@ -33,6 +33,30 @@ endpoint field plus **Connect / Stop** switches the same window to real
 HTTP streaming (see below); the status line always says which mode is
 live — deterministic replay is never dressed up as a live model.
 
+## Run it in 30 seconds (macOS)
+
+With Rust 1.100.0 available (see Prerequisites; the repo pin selects
+it automatically inside this directory):
+
+```sh
+cargo run -p travel-workbench --bin travel-workbench
+```
+
+That opens a window on the travel-plan replay, hands-off and
+keyless: no API keys, no network, nothing to configure. Or build
+the app bundle the way the playtest does:
+`scripts/package-macos.sh` writes `dist/TravelWorkbench.app`
+(ad-hoc signed, not notarized — first launch is right-click → Open).
+
+## Scenes and keyboard
+
+- **Travel plan / Ops dashboard** header buttons (the live scene
+  carries a ✓) or keys **1** / **2** switch scene and restart its
+  replay; **r** restarts the current scene.
+- **Space** pauses/resumes the replay and **→** steps one chunk
+  while it streams — except when a text field has focus, where
+  Space types a space and `1`/`2`/`r` type too.
+
 ## Prerequisites
 
 - Rust **1.100.0, pinned** in `rust-toolchain.toml` at the repo root.
@@ -143,7 +167,7 @@ rebinding guarantee is claimed for allowlisted hosts.
 ## Test
 
 ```sh
-cargo test            # conformance (59 program + 12 interaction, vendored upstream fixtures),
+cargo test            # conformance (59 vendored upstream fixture cases; the test counts and asserts them),
                       # streaming splits, controller edit/validation, headless Rune interaction
 cargo fmt --check
 cargo clippy --workspace --all-targets
@@ -166,7 +190,10 @@ Table cells, Lucide glyph rendering with unknown-icon diagnostics,
 loopback image loading (pixels/redirect/blocked/404/SVG-decoded),
 DatePicker single+range selection with dirty/pristine model-edit
 policy, EditableTable runtime write-back into submissions (including
-ISO-date column validation), typed Table formatting, card-block press
+ISO-date column validation and select-column dropdown writeback),
+Markdown-link clicks through the host URL allowlist (never
+auto-opened), ListItem actions without a label, RadarChart vertex
+labels and PieChart appearance tokens, typed Table formatting, card-block press
 actions, and a windowed-path network test (typing during `/raw`
 transport on the real Runtime, cancel fencing, `/fail` keeps prior UI).
 Demo-level tests add both scenes' hands-off replays, the ops program
@@ -207,8 +234,9 @@ model chunks ─► openui-lang Stream ─► Runtime (state/forms/queries/actio
 
 Security: model output is untrusted. The runtime is effect-based (no
 eval/shell/network by itself); fetches only run through the host's tool
-function, `@OpenUrl` is emitted only for allowlisted https hosts
-(default: burnthechat.com), image URLs fetch only under the host image
+function, `@OpenUrl` and clicked Markdown links are emitted only for
+allowlisted https hosts (default: burnthechat.com) and are never
+opened by this crate, image URLs fetch only under the host image
 policy above, and source/chunk/event/image counts are bounded in
 `Controller`.
 
@@ -231,18 +259,12 @@ classification change; a registry test fails when the block is stale.
 <!-- coverage:generated:start -->
 | Class | Count | Components |
 |---|---|---|
-| Native | 58 | Card, CardHeader, TextContent, Callout, TextCallout, Image, ImageBlock, ImageGallery, CodeBlock, InlineHeader, Table, BarChart, LineChart, AreaChart, HorizontalBarChart, RadialChart, SingleStackedBarChart, ScatterChart, Form, FormControl, Label, Input, TextArea, Select, DatePicker, Slider, CheckBoxGroup, RadioGroup, SwitchGroup, Chips, OptionCards, Button, Buttons, IconButton, Stack, Tabs, Accordion, Steps, Carousel, Separator, TagBlock, Tag, Icon, EntityList, ListBlock, Text, BoldText, IconText, ImageText, ImageTextLarge, MetricIndicatorInline, MetricIndicatorWithStrikethrough, SnippetCardBlock, OverviewCardBlock, ContextCardBlock, CompositeCardBlock, VisualCardBlock, Modal |
-| Partial | 5 | MarkDownRenderer, EditableTable, RadarChart, PieChart, ListItem |
+| Native | 63 | Card, CardHeader, TextContent, MarkDownRenderer, Callout, TextCallout, Image, ImageBlock, ImageGallery, CodeBlock, InlineHeader, Table, EditableTable, BarChart, LineChart, AreaChart, RadarChart, HorizontalBarChart, PieChart, RadialChart, SingleStackedBarChart, ScatterChart, Form, FormControl, Label, Input, TextArea, Select, DatePicker, Slider, CheckBoxGroup, RadioGroup, SwitchGroup, Chips, OptionCards, Button, Buttons, IconButton, Stack, Tabs, Accordion, Steps, Carousel, Separator, TagBlock, Tag, Icon, EntityList, ListBlock, ListItem, Text, BoldText, IconText, ImageText, ImageTextLarge, MetricIndicatorInline, MetricIndicatorWithStrikethrough, SnippetCardBlock, OverviewCardBlock, ContextCardBlock, CompositeCardBlock, VisualCardBlock, Modal |
+| Partial | 0 | — none |
 | Diagnostic | 0 | — none |
 | Via parent | 19 | Col, Series, Slice, ScatterSeries, Point, SelectItem, CheckBoxItem, RadioItem, SwitchItem, ChipItem, OptionCard, TabItem, AccordionItem, StepsItem, SnippetCardItem, OverviewCardItem, ContextCardItem, CompositeCardItem, VisualCardItem |
 
 Partial gaps (verbatim from `registry.rs` notes):
-
-- MarkDownRenderer: parsed and rendered by the Rune kit Markdown widget; variant compact/small/large sets the body text size (other variants use the kit default); links inert (host navigation is never triggered by model output)
-- EditableTable: cell edits write the full rows value back into runtime form state (submissions carry them); same-(form,name) instances converge on canonical runtime rows; row-id-keyed drafts survive model edits per dirty-cell policy; type=number columns parse and validate numeric input and type=date columns validate ISO YYYY-MM-DD (invalid cells show a field error and block submission); select column editors are not implemented — column options are not part of the pinned schema, so select columns edit as plain text
-- RadarChart: rings + series polygons; axis labels listed in vertex order under the chart instead of positioned at vertices
-- PieChart: variant=donut renders a center hole; appearance prop ignored (the pinned schema gives no enum evidence for its values)
-- ListItem: image thumbnail loaded and decoded (raster or SVG) under the same host policy as Image; blocked/failed thumbs show an honest panel; an action without an actionLabel renders no button (there is no label to show)
 <!-- coverage:generated:end -->
 
 Synthesized containers (Carousel pages, Tabs panes, Modal layer, Table
@@ -283,9 +305,9 @@ and distinct bindings never exchange drafts. Validation gates only submitting
 actions (plans containing `@ToAssistant`, or a bare in-form button);
 auxiliary `@Set`/`@Reset` actions always run and record no submission.
 
-Language/runtime conformance is the pinned runtime's (59 program + 12
-interaction fixture cases, vendored and green here) and is separate from
-the component classes above.
+Language/runtime conformance is the pinned runtime's (59 vendored
+fixture cases, counted and asserted in `tests/conformance.rs` and
+green here) and is separate from the component classes above.
 
 ## macOS playtest packaging (prepared, not yet run on a Mac)
 
@@ -316,12 +338,13 @@ macOS windowed/GPU acceptance remains pending real Mac execution.
 - No live model endpoint is bundled (any host-configured OpenAI-style
   SSE endpoint that speaks the documented envelope can be used via
   `--url`); prompt generation and `dataSources` are upstream runtime gaps.
-- The five remaining Partial components are listed verbatim in the
-  generated matrix above: Markdown links are inert; EditableTable has
-  no select-column editor (no options in the pinned schema); RadarChart
-  axis labels sit under the chart instead of at the vertices; PieChart's
-  `appearance` prop is ignored; a ListItem action without a label
-  renders no button. SVG `<text>` does not render (see above).
+- No component is classified Partial in the generated matrix above.
+  Two honest caveats sit behind that: EditableTable `select` options
+  and PieChart `appearance` values are not defined by the pinned
+  schema (no options shape / no enum), so both are read liberally
+  from documented shapes and tokens — see their registry notes; and
+  Markdown links never auto-open (a click is recorded for the host
+  through the URL allowlist). SVG `<text>` does not render (see above).
 - Linux software-Vulkan (SwiftShader) captures only; macOS/Windows/GPU
   windows not verified from this environment.
 
