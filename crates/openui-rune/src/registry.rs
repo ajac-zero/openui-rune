@@ -71,9 +71,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "MarkDownRenderer",
-        support: Partial,
+        support: Native,
         props: &["textMarkdown", "variant"],
-        notes: "parsed and rendered by the Rune kit Markdown widget; variant compact/small/large sets the body text size (other variants use the kit default); links inert (host navigation is never triggered by model output)",
+        notes: "parsed and rendered by the Rune kit Markdown widget; variant compact/small/large sets the body text size (other variants use the kit default); links are clickable and recorded through the host URL allowlist (OpenUrlAllowed/OpenUrlBlocked) — never auto-opened, and the kit browser context menu is disabled",
     },
     ComponentInfo {
         name: "Callout",
@@ -131,9 +131,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "EditableTable",
-        support: Partial,
+        support: Native,
         props: &["name", "columns", "data"],
-        notes: "cell edits write the full rows value back into runtime form state (submissions carry them); same-(form,name) instances converge on canonical runtime rows; row-id-keyed drafts survive model edits per dirty-cell policy; type=number columns parse and validate numeric input and type=date columns validate ISO YYYY-MM-DD (invalid cells show a field error and block submission); select column editors are not implemented — column options are not part of the pinned schema, so select columns edit as plain text",
+        notes: "cell edits write the full rows value back into runtime form state (submissions carry them); same-(form,name) instances converge on canonical runtime rows; row-id-keyed drafts survive model edits per dirty-cell policy; type=number columns parse and validate numeric input and type=date columns validate ISO YYYY-MM-DD (invalid cells show a field error and block submission); type=select columns with declared options (an options/items list of scalars or value/label maps or elements — the pinned schema declares no options shape) render a native dropdown cell editor whose choice writes back the same way, and a value outside the declared options records a field error; select columns without declared options edit as plain text",
     },
     ComponentInfo {
         name: "BarChart",
@@ -155,9 +155,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "RadarChart",
-        support: Partial,
+        support: Native,
         props: &["labels", "series"],
-        notes: "rings + series polygons; axis labels listed in vertex order under the chart instead of positioned at vertices",
+        notes: "rings + series polygons in a square plot; axis labels positioned at their vertices (first label at the top), clamped inside the plot box",
     },
     ComponentInfo {
         name: "HorizontalBarChart",
@@ -173,9 +173,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "PieChart",
-        support: Partial,
-        props: &["labels", "values", "variant"],
-        notes: "variant=donut renders a center hole; appearance prop ignored (the pinned schema gives no enum evidence for its values)",
+        support: Native,
+        props: &["labels", "values", "variant", "appearance"],
+        notes: "variant=donut or appearance containing donut/ring renders a center hole; appearance containing border/outline/stroke/segment draws slice separators; appearance containing shadow/elevated draws an offset shadow pie; any other appearance value renders the default slices (the pinned schema types appearance as a free string with no enum)",
     },
     ComponentInfo {
         name: "RadialChart",
@@ -435,9 +435,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "ListItem",
-        support: Partial,
+        support: Native,
         props: &["title", "subtitle", "image", "actionLabel", "action"],
-        notes: "image thumbnail loaded and decoded (raster or SVG) under the same host policy as Image; blocked/failed thumbs show an honest panel; an action without an actionLabel renders no button (there is no label to show)",
+        notes: "image thumbnail loaded and decoded (raster or SVG) under the same host policy as Image; blocked/failed thumbs show an honest panel; an action without an actionLabel makes the whole item the press target with a chevron affordance",
     },
     ComponentInfo {
         name: "Text",

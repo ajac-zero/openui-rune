@@ -40,9 +40,12 @@ pub enum HostEvent {
         form_state: serde_json::Value,
         form_name: Option<String>,
     },
-    /// `@OpenUrl` whose host passed the allowlist in [`Policy`].
+    /// `@OpenUrl` (or a clicked Markdown link) whose host passed the
+    /// allowlist in [`Policy`]. Recorded for the host; this crate
+    /// never opens it.
     OpenUrlAllowed { url: String },
-    /// `@OpenUrl` refused by the allowlist (recorded, never opened).
+    /// `@OpenUrl` / Markdown link refused by the allowlist
+    /// (recorded, never opened).
     OpenUrlBlocked { url: String },
     /// A library custom action reached the host.
     Custom {
@@ -318,6 +321,27 @@ impl Controller {
 
     pub fn drain_events(&mut self) -> Vec<HostEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// Record a user click on a Markdown link through the same host
+    /// allowlist path as `@OpenUrl`: the click becomes an
+    /// [`HostEvent::OpenUrlAllowed`] / [`HostEvent::OpenUrlBlocked`]
+    /// the host may surface, but nothing is ever opened here —
+    /// model-authored links never auto-open. Bounded like every
+    /// other host event.
+    pub fn note_link_clicked(&mut self, url: &str) {
+        let event = if self.policy.url_allowed(url) {
+            HostEvent::OpenUrlAllowed {
+                url: url.to_string(),
+            }
+        } else {
+            HostEvent::OpenUrlBlocked {
+                url: url.to_string(),
+            }
+        };
+        if self.events.len() < MAX_EVENTS {
+            self.events.push(event);
+        }
     }
 
     pub fn pending_fetch_count(&self) -> usize {
@@ -938,9 +962,10 @@ impl OpenUiState {
     /// columns parse to `Value::Num`, `date` columns must be a valid
     /// ISO `YYYY-MM-DD` date (invalid text stays a string cell and
     /// records a field error, so submission is blocked downstream by
-    /// the same gate that catches invalid numbers). Other column
-    /// types (including `select`, whose options are not part of the
-    /// pinned schema) are plain text cells.
+    /// the same gate that catches invalid numbers). `select`
+    /// columns write plain string cells through the native dropdown
+    /// editor; a value outside the column's declared options also
+    /// records a field error. Other column types are plain text.
     #[allow(clippy::too_many_arguments)]
     pub fn on_table_cell_edited_typed(
         &mut self,
@@ -988,18 +1013,26 @@ impl OpenUiState {
         for (row_id, vals) in &rows {
             for (cell_ci, cell) in vals.iter().enumerate() {
                 let ty = inst.table_col_types.get(cell_ci).map_or("", |t| t.as_str());
+                let opts: &[String] = inst
+                    .table_col_options
+                    .get(cell_ci)
+                    .map_or(&[], |v| v.as_slice());
                 let invalid = match (ty, cell) {
                     ("number", Value::Str(t)) => t.parse::<f64>().is_err(),
                     ("date", Value::Str(t)) => !is_valid_iso_date(t),
                     ("date", _) => true,
+                    _ if ty.eq_ignore_ascii_case("select") && !opts.is_empty() => {
+                        !opts.iter().any(|o| o == &value_display(cell))
+                    }
                     _ => false,
                 };
                 if invalid {
-                    error = Some(match ty {
-                        "date" => {
-                            format!("row {row_id} column {cell_ci} must be a date (YYYY-MM-DD)")
-                        }
-                        _ => format!("row {row_id} column {cell_ci} must be a number"),
+                    error = Some(if ty == "date" {
+                        format!("row {row_id} column {cell_ci} must be a date (YYYY-MM-DD)")
+                    } else if ty.eq_ignore_ascii_case("select") {
+                        format!("row {row_id} column {cell_ci} must be one of the declared options")
+                    } else {
+                        format!("row {row_id} column {cell_ci} must be a number")
                     });
                     break;
                 }
@@ -1118,6 +1151,9 @@ pub struct FieldInstance {
     /// EditableTable only: per-column editor type strings from the
     /// `columns` declarations (`"number"`, `"string"`, …).
     pub table_col_types: Vec<String>,
+    /// EditableTable only: per-column declared option values for
+    /// `select` columns (empty when the column declares none).
+    pub table_col_options: Vec<Vec<String>>,
 }
 
 impl Controller {
@@ -1207,6 +1243,36 @@ fn segment(el: &Element, index: usize, occ: usize) -> String {
     }
 }
 
+/// Option values declared on one EditableTable column (`options`
+/// or `items`; scalar entries are their own value, map/element
+/// entries carry `value`). Mirrors the renderer's
+/// `column_options`; the schema declares no options shape, so
+/// reading is liberal.
+fn table_column_option_values(c: &Value) -> Vec<String> {
+    let raw = match c {
+        Value::Map(m) => m.get("options").or_else(|| m.get("items")),
+        Value::Element(e) => e.props.get("options").or_else(|| e.props.get("items")),
+        _ => None,
+    };
+    let Some(Value::List(items)) = raw else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|it| match it {
+            Value::Map(m) => m.get("value").map(value_display),
+            Value::Element(e) => {
+                let v = value_display(e.props.get("value").unwrap_or(&Value::Null));
+                if v.is_empty() { None } else { Some(v) }
+            }
+            other => {
+                let v = value_display(other);
+                if v.is_empty() { None } else { Some(v) }
+            }
+        })
+        .collect()
+}
+
 fn walk_fields(el: &Element, scoped: &str, form: Option<&str>, out: &mut Vec<FieldInstance>) {
     let my_form = if el.name == "Form" {
         match el.props.get("name") {
@@ -1250,6 +1316,12 @@ fn walk_fields(el: &Element, scoped: &str, form: Option<&str>, out: &mut Vec<Fie
                         _ => String::new(),
                     })
                     .collect(),
+                _ => Vec::new(),
+            },
+            table_col_options: match el.props.get("columns") {
+                Some(Value::List(cols)) => {
+                    cols.iter().map(table_column_option_values).collect()
+                }
                 _ => Vec::new(),
             },
         });
