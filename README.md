@@ -317,5 +317,6 @@ then checks values and focus survive stream end, the model edit and a
 full re-send of the same form. The fixture server also has
 `/sse-garbled` (junk events, truncated envelopes, 13-byte TCP splits);
 malformed `{"type"…` envelopes are ignored rather than appended to the
-source. No screenshots were regenerated for the pause button (no GPU in
-the authoring sandbox); `evidence/*.png` predate it.
+source. `evidence/streaming-paused.png` (Linux SwiftShader capture of
+the held mid-stream scene) shows the Resume button and paused status
+line; the other `evidence/*.png` files predate the pause button.
