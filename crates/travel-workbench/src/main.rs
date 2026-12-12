@@ -514,6 +514,13 @@ fn step_once(state: &mut State) -> bool {
     }
     let end = next_boundary(state.sent);
     push_up_to(state, end);
+    if state.sent >= program::PROGRAM.len() {
+        // Stepped onto the final chunk: hand over to the timed path so
+        // the pending model edit is scheduled instead of stranding
+        // the replay in Held at 100%.
+        state.phase = Phase::Streaming;
+        state.next_at = 0.0;
+    }
     true
 }
 
@@ -1399,7 +1406,12 @@ mod tests {
                 let start = std::time::Instant::now();
                 while rt.state.transport.is_some() && start.elapsed().as_secs() < 30 {
                     std::thread::sleep(std::time::Duration::from_millis(15));
-                    let wait = rt.next_wake().unwrap_or_default();
+                    // Frames must come from the app's own wakes, never
+                    // from test-injected input: while the transport is
+                    // live a wake is always pending.
+                    let wait = rt
+                        .next_wake()
+                        .expect("live transport keeps a wake pending (hands-off)");
                     rt.frame(wait.as_secs_f64().max(0.001));
                 }
                 assert!(rt.state.transport.is_none(), "transport ended");
@@ -1488,6 +1500,76 @@ mod tests {
         run_hands_off(&mut rt, 5000);
         assert_eq!(rt.state.phase, Phase::Done);
         assert_eq!(rt.state.sent, program::PROGRAM.len());
+    }
+
+    /// The Space pause shortcut must not eat a typed space: AppSpec
+    /// `on_key` only sees keys the focused control did not handle, so
+    /// with the name field focused Space types and → does not step
+    /// the stream out from under the caret; after blur, Space pauses
+    /// again and stepping onto the final chunk hands over to the
+    /// timed edit instead of stranding in Held at 100%.
+    #[test]
+    fn space_types_in_focused_field_and_only_pauses_when_unfocused() {
+        let mut s = init();
+        s.phase = Phase::Held;
+        push_up_to(&mut s, program::PROGRAM.len() * 93 / 100);
+        let mut rt = Runtime::new(
+            s,
+            view,
+            (1240.0, 820.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.poll = Some(poll);
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        let name_key = draft_of(&rt, "name");
+        tap_scrolled(&mut rt, "Input@nameInput");
+        assert!(focused(&rt).contains("Input@nameInput"));
+        let sent_before = rt.state.sent;
+        type_text(&mut rt, "A B");
+        assert!(
+            rt.state.ui.edits[&name_key].text.ends_with("A B"),
+            "space typed into the focused field: {:?}",
+            rt.state.ui.edits[&name_key].text
+        );
+        assert_eq!(rt.state.phase, Phase::Held, "typing did not pause/resume");
+        assert_eq!(
+            rt.state.sent, sent_before,
+            "typing did not advance the stream"
+        );
+        // Blur: shortcuts reach the app again.
+        rt.update(|_: &mut State, tx: &mut Tx| tx.blur());
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, rune::Key::Text(" ".into()));
+        assert_eq!(
+            rt.state.phase,
+            Phase::Streaming,
+            "Space resumes when unfocused"
+        );
+        press(&mut rt, rune::Key::Text(" ".into()));
+        assert_eq!(rt.state.phase, Phase::Held, "Space pauses again");
+        // Step (unfocused) onto the final chunk.
+        for _ in 0..200 {
+            if rt.state.sent >= program::PROGRAM.len() {
+                break;
+            }
+            press(&mut rt, rune::Key::Right);
+        }
+        assert_eq!(rt.state.sent, program::PROGRAM.len());
+        assert!(
+            matches!(rt.state.phase, Phase::Streaming | Phase::EditPending(_)),
+            "final step hands over to the timed edit path, got {:?}",
+            rt.state.phase
+        );
+        run_hands_off(&mut rt, 5000);
+        assert_eq!(
+            rt.state.phase,
+            Phase::Done,
+            "model edit applied after stepping to the end"
+        );
     }
 
     #[test]
