@@ -602,6 +602,13 @@ fn step_once(state: &mut State) -> bool {
     true
 }
 
+/// Keyboard-first stream control, all mid-stream safe: `Space`
+/// pause/resume, `→` step one chunk, `1`/`2` switch scene (travel /
+/// ops, restarting that program's keyless replay), `r` restart the
+/// current replay. App-level keys only arrive here when no focused
+/// control consumed them (a focused text field eats printable keys
+/// first — see `space_types_in_focused_field_and_only_pauses_when_unfocused`),
+/// so scene keys can never corrupt typed drafts.
 fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
     if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
         return false;
@@ -609,6 +616,22 @@ fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
     match &ev.key {
         rune::Key::Text(t) if t == " " => toggle_pause(state),
         rune::Key::Right => step_once(state),
+        rune::Key::Text(t) if t == "1" => {
+            switch_scene(state, DemoScene::Travel);
+            true
+        }
+        rune::Key::Text(t) if t == "2" => {
+            switch_scene(state, DemoScene::Ops);
+            true
+        }
+        rune::Key::Text(t) if t == "r" || t == "R" => {
+            if state.mode == Mode::Replay {
+                restart(state);
+                true
+            } else {
+                false
+            }
+        }
         _ => false,
     }
 }
@@ -693,10 +716,13 @@ fn status_line(state: &State) -> String {
     let total = state.source().len();
     let pct = (state.sent * 100).checked_div(total).unwrap_or(0);
     match state.phase {
-        Phase::Idle => "Press Play — deterministic replay, no model or network".to_string(),
+        Phase::Idle => {
+            "Press Play — deterministic replay, no model or network · keys: 1 travel, 2 ops, r replay"
+                .to_string()
+        }
         Phase::Held if state.sent < total => {
             format!(
-                "⏸ Replay paused at {pct}% ({}) — Space resumes, → steps one chunk · the form below stays fully usable",
+                "⏸ Replay paused at {pct}% ({}) — Space resumes, → steps, 1/2 switch scene · the form below stays fully usable",
                 state.sent
             )
         }
@@ -854,8 +880,17 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     // lines packed to the pane bottom (justify_end), so the first
     // visible line is never straddled by a scroll offset.
     let received = ui.controller.source();
-    let (_win_w, win_h) = cx.window_size();
-    let line_budget = (((win_h - 210.0) / 18.0) as usize).clamp(10, 40);
+    let (win_w, win_h) = cx.window_size();
+    // Narrow windows stack the source pane under the generated UI
+    // (full width, fixed height) instead of squeezing it beside it;
+    // wide windows keep the side-by-side layout. The generated pane
+    // stays the flexible one in both orientations.
+    let narrow = win_w > 0.0 && win_w < 900.0;
+    let line_budget = if narrow {
+        12
+    } else {
+        (((win_h - 210.0) / 18.0) as usize).clamp(10, 40)
+    };
     let mut visual_lines: Vec<String> = Vec::new();
     for line in received.lines() {
         if line.is_empty() {
@@ -919,10 +954,13 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .key(format!("source-line#{i}")),
         );
     }
-    let source_pane = col()
-        .key("source-pane")
-        .w(400.0)
-        .shrink()
+    let mut source_pane = col().key("source-pane");
+    source_pane = if narrow {
+        source_pane.w_full().h(230.0).shrink()
+    } else {
+        source_pane.w(400.0).shrink()
+    };
+    let source_pane = source_pane
         .min_h(0.0)
         .gap(8.0)
         .padding(14.0)
@@ -991,7 +1029,18 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .fill(t.bg)
             .gap(10.0)
             .child(header)
-            .child(
+            .child(if narrow {
+                col()
+                    .key("demo-body")
+                    .w_full()
+                    .grow(1.0)
+                    .shrink()
+                    .min_h(0.0)
+                    .px(18.0)
+                    .gap(14.0)
+                    .child(main_pane)
+                    .child(source_pane)
+            } else {
                 row()
                     .key("demo-body")
                     .w_full()
@@ -1001,8 +1050,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     .px(18.0)
                     .gap(14.0)
                     .child(main_pane)
-                    .child(source_pane),
-            )
+                    .child(source_pane)
+            })
             .child(footer)
             .child(el().size(1.0, 1.0)),
         layer,
@@ -1392,6 +1441,156 @@ mod tests {
             rt.state.sent < program::PROGRAM.len(),
             "travel stream restarted: {} bytes in",
             rt.state.sent
+        );
+    }
+
+    /// Native mid-stream interaction: `2` switches the scene while
+    /// the travel replay is still arriving (the stream continues
+    /// hands-off to the ops edit), `r` restarts, and none of these
+    /// keys are eaten from a focused text field — they type there.
+    #[test]
+    fn scene_shortcuts_switch_midstream_and_never_eat_typed_keys() {
+        let mut rt = replay_runtime();
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        for _ in 0..5 {
+            let wait = rt.next_wake().expect("travel stream waking");
+            rt.frame(wait.as_secs_f64());
+        }
+        assert!(
+            rt.state.sent > 0 && rt.state.scene == DemoScene::Travel,
+            "travel streaming mid-flight ({} bytes)",
+            rt.state.sent
+        );
+        press(&mut rt, rune::Key::Text("2".into()));
+        assert_eq!(rt.state.scene, DemoScene::Ops, "`2` switched scene");
+        assert_eq!(rt.state.phase, Phase::Streaming);
+        let frames = run_hands_off(&mut rt, 5000);
+        assert!(frames > 10, "ops replay frames by itself: {frames}");
+        assert_eq!(rt.state.sent, ops_program::OPS_PROGRAM.len());
+        assert_eq!(rt.state.phase, Phase::Done, "ops edit applied");
+        assert!(
+            has_label(&rt, |n| n.contains("service health · updated")),
+            "ops edit rendered after shortcut switch"
+        );
+        // `r` restarts the current scene's replay from zero.
+        press(&mut rt, rune::Key::Text("r".into()));
+        assert_eq!(rt.state.scene, DemoScene::Ops);
+        assert_eq!(rt.state.phase, Phase::Streaming);
+        assert!(
+            rt.state.sent < ops_program::OPS_PROGRAM.len(),
+            "restarted near zero: {} bytes",
+            rt.state.sent
+        );
+
+        // Focused-field guard: typing `2` into the name field must
+        // type, not switch. After blur the same key switches.
+        let mut s = init();
+        s.phase = Phase::Held;
+        push_up_to(&mut s, program::PROGRAM.len() * 93 / 100);
+        let mut rt = Runtime::new(
+            s,
+            view,
+            (1240.0, 820.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.poll = Some(poll);
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        let name_key = draft_of(&rt, "name");
+        tap_scrolled(&mut rt, "Input@nameInput");
+        assert!(focused(&rt).contains("Input@nameInput"));
+        type_text(&mut rt, "2");
+        assert!(
+            rt.state.ui.edits[&name_key].text.ends_with('2'),
+            "typed 2 landed in the focused field: {:?}",
+            rt.state.ui.edits[&name_key].text
+        );
+        assert_eq!(
+            rt.state.scene,
+            DemoScene::Travel,
+            "typed key did not switch scene"
+        );
+        rt.update(|_: &mut State, tx: &mut Tx| tx.blur());
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, rune::Key::Text("2".into()));
+        assert_eq!(
+            rt.state.scene,
+            DemoScene::Ops,
+            "unfocused `2` switches scene"
+        );
+    }
+
+    /// Window-size-responsive layout: at 1240px the source pane sits
+    /// right of the generated UI at a fixed 400px; at 700px it
+    /// stacks below, full width at a fixed height.
+    #[test]
+    fn narrow_window_stacks_source_below_generated() {
+        fn bounds_of(rt: &Runtime<State>, frag: &str) -> Vec<f64> {
+            fn walk(node: &serde_json::Value, frag: &str) -> Option<Vec<f64>> {
+                if let Some(k) = node.get("key").and_then(|v| v.as_str())
+                    && k.contains(frag)
+                {
+                    return node
+                        .get("bounds")
+                        .and_then(|b| b.as_array())
+                        .map(|a| a.iter().filter_map(|v| v.as_f64()).collect());
+                }
+                node.get("children")?
+                    .as_array()?
+                    .iter()
+                    .find_map(|c| walk(c, frag))
+            }
+            walk(&rt.accessibility_json(), frag).unwrap_or_else(|| panic!("bounds for {frag}"))
+        }
+        fn complete_at(size: (f32, f32)) -> Runtime<State> {
+            let mut s = init();
+            let total = s.source().len();
+            push_up_to(&mut s, total);
+            s.phase = Phase::Done;
+            let mut rt = Runtime::new(
+                s,
+                view,
+                size,
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.frame(0.0);
+            rt
+        }
+
+        let wide = complete_at((1240.0, 820.0));
+        let (gen_b, src) = (
+            bounds_of(&wide, "generated-pane"),
+            bounds_of(&wide, "source-pane"),
+        );
+        assert!(
+            src[0] > gen_b[0],
+            "wide: source right of generated (gen={gen_b:?} src={src:?})"
+        );
+        assert!(
+            (390.0..410.0).contains(&src[2]),
+            "wide: source pane ~400px wide: {src:?}"
+        );
+
+        let narrow_rt = complete_at((700.0, 820.0));
+        let (gen_b, src) = (
+            bounds_of(&narrow_rt, "generated-pane"),
+            bounds_of(&narrow_rt, "source-pane"),
+        );
+        assert!(
+            src[1] > gen_b[1],
+            "narrow: source below generated (gen={gen_b:?} src={src:?})"
+        );
+        assert!(src[2] > 600.0, "narrow: source pane full width: {src:?}");
+        assert!(
+            (220.0..240.0).contains(&src[3]),
+            "narrow: source pane fixed ~230px tall: {src:?}"
         );
     }
 
