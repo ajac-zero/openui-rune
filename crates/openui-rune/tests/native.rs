@@ -1232,3 +1232,232 @@ et2 = EditableTable("rows", [{header: "City", type: "string"}, {header: "Nights"
         "cleared rows not rendered"
     );
 }
+
+/// Table `Col.type` formatting is real rendered behavior: grouped
+/// numbers, `$` currency, fraction percent, trimmed ISO dates, and
+/// untouched pass-through for non-numeric text.
+#[test]
+fn table_typed_columns_format_and_align() {
+    let prog = r#"
+root = Stack([t1])
+t1 = Table([c1, c2, c3, c4, c5])
+c1 = Col("Hotel", ["Sakura Inn"])
+c2 = Col("Nightly", [1234.5], "currency")
+c3 = Col("Uptime", [0.995], "percent")
+c4 = Col("Check-in", ["2026-04-15T15:00:00Z"], "date")
+c5 = Col("Score", ["not-a-number"], "number")
+"#;
+    let rt = app_with(prog);
+    for want in [
+        "$1,234.50",
+        "99.5%",
+        "2026-04-15",
+        "not-a-number",
+        "Sakura Inn",
+    ] {
+        assert!(
+            has_label(&rt, |n| n == want),
+            "formatted cell {want} rendered"
+        );
+    }
+    assert!(
+        !has_label(&rt, |n| n.contains("T15:00")),
+        "date cell trimmed to the date part"
+    );
+}
+
+/// Carousel `variant` keywords select which controls render: dots
+/// only hides the arrows, arrows only hides the dots, unset shows
+/// both.
+#[test]
+fn carousel_variant_selects_controls() {
+    let mk = |variant: &str| {
+        app_with(&format!(
+            r#"
+root = Stack([car])
+car = Carousel([[TextContent("Page one", "default")], [TextContent("Page two", "default")]], "{variant}")
+"#
+        ))
+    };
+    let dots_only = mk("dots");
+    assert!(
+        has_label(&dots_only, |n| n == "Page 2"),
+        "dots variant pages"
+    );
+    assert!(
+        !has_label(&dots_only, |n| n == "Next page"),
+        "dots variant hides arrows"
+    );
+    let arrows_only = mk("arrows");
+    assert!(
+        has_label(&arrows_only, |n| n == "Next page"),
+        "arrows variant shows arrows"
+    );
+    assert!(
+        !has_label(&arrows_only, |n| n == "Page 2"),
+        "arrows variant hides dots"
+    );
+    let both = mk("");
+    assert!(has_label(&both, |n| n == "Next page"), "unset shows arrows");
+    assert!(has_label(&both, |n| n == "Page 2"), "unset shows dots");
+}
+
+/// A card block `action` plan runs when a card is pressed (through
+/// the gated submit path), and nested card buttons keep firing
+/// their own actions instead of the block action.
+#[test]
+fn card_block_action_fires_and_nested_button_keeps_own() {
+    let prog = r#"
+root = Stack([blk])
+blk = SnippetCardBlock([item1], "column", true, Action([@ToAssistant("card tapped")]), "m")
+item1 = SnippetCardItem("i1", TextContent("Snippet title", "default"), TextContent("snippet body", "default"))
+"#;
+    let mut rt = app_with(prog);
+    tap(&mut rt, "/press");
+    let events = rt.state.ui.controller.drain_events();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            openui_rune::HostEvent::ToAssistant { message, .. } if message == "card tapped"
+        )),
+        "block action fired on card press: {events:?}"
+    );
+
+    // Composite footer button inside an actionable block: pressing
+    // the button runs the button's plan, not the block's.
+    let prog2 = r#"
+root = Stack([blk2])
+blk2 = CompositeCardBlock([citem], "column", true, Action([@ToAssistant("block tapped")]), "m")
+citem = CompositeCardItem("c1", TextContent("Head", "default"), [TextContent("Body", "default")], {button: buyBtn})
+buyBtn = Button("Buy", Action([@ToAssistant("buy tapped")]), "primary")
+"#;
+    let mut rt2 = app_with(prog2);
+    tap(&mut rt2, "buyBtn");
+    let events2 = rt2.state.ui.controller.drain_events();
+    assert!(
+        events2.iter().any(|e| matches!(
+            e,
+            openui_rune::HostEvent::ToAssistant { message, .. } if message == "buy tapped"
+        )),
+        "footer button fired its own action: {events2:?}"
+    );
+    assert!(
+        !events2.iter().any(|e| matches!(
+            e,
+            openui_rune::HostEvent::ToAssistant { message, .. } if message == "block tapped"
+        )),
+        "block action did not steal the button press: {events2:?}"
+    );
+}
+
+/// EditableTable `date` columns validate ISO dates on edit: a valid
+/// date writes back and clears the error; an invalid date records a
+/// field error and blocks submission until fixed.
+#[test]
+fn editable_table_date_column_validates_and_gates() {
+    let prog = r#"
+root = Stack([f1])
+f1 = Form("f", saveB, [et1])
+saveB = Button("Save", Action([@ToAssistant("save")]), "primary")
+et1 = EditableTable("rows", [{header: "City", type: "string"}, {header: "Arrives", type: "date"}], [{id: "r1", values: ["Kyoto", "2026-04-15"]}])
+"#;
+    let mut rt = app_with(prog);
+    let rows_key = draft_of(&rt, |i| i.component == "EditableTable" && i.name == "rows");
+    // Break the date (2026 is not a leap year).
+    tap(&mut rt, "/r1/1");
+    type_text(&mut rt, "-99");
+    rt.frame(1.0 / 60.0);
+    let err = rt
+        .state
+        .ui
+        .field_errors
+        .get(&rows_key)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        err.contains("must be a date"),
+        "invalid date records a field error: {err:?}"
+    );
+    tap(&mut rt, "Button@saveB");
+    assert!(
+        rt.state.ui.submissions.is_empty(),
+        "invalid date blocks submission"
+    );
+    // Fix it: "2026-04-15-99" minus "-99" and "15", then "20".
+    tap(&mut rt, "/r1/1");
+    for _ in 0..5 {
+        press(&mut rt, Key::Backspace);
+    }
+    type_text(&mut rt, "20");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state.ui.field_errors.contains_key(&rows_key),
+        "valid date clears the error"
+    );
+    let v = rt.state.ui.controller.field_value(Some("f"), "rows");
+    let text = format!("{v:?}");
+    assert!(
+        text.contains("2026-04-20"),
+        "valid date written back to state: {text}"
+    );
+    tap(&mut rt, "Button@saveB");
+    assert_eq!(rt.state.ui.submissions.len(), 1, "fixed date submits");
+}
+
+/// SwitchGroup `variant` changes the rendered switch size, and the
+/// switch is individually addressable; RadialChart renders its
+/// legend labels with values.
+#[test]
+fn switch_variant_sizes_and_radial_legend() {
+    let mk = |variant: &str| {
+        app_with(&format!(
+            r#"
+$v = {{auto: true}}
+root = Stack([sg, rc])
+sg = SwitchGroup("prefs", [sw1], "{variant}", $v)
+sw1 = SwitchItem("Auto refresh", "Poll every 30s", "auto", true)
+rc = RadialChart(["CPU", "RAM"], [70, 40])
+"#
+        ))
+    };
+    // Read the switch bounds [x, y, w, h] from the accessibility
+    // tree (the knob itself has no a11y node).
+    fn bounds_of(rt: &Runtime<App>, frag: &str) -> Vec<f64> {
+        fn walk(node: &serde_json::Value, frag: &str) -> Option<Vec<f64>> {
+            if let Some(k) = node.get("key").and_then(|v| v.as_str())
+                && k.contains(frag)
+            {
+                return node
+                    .get("bounds")
+                    .and_then(|b| b.as_array())
+                    .map(|a| a.iter().filter_map(|v| v.as_f64()).collect());
+            }
+            node.get("children")?
+                .as_array()?
+                .iter()
+                .find_map(|c| walk(c, frag))
+        }
+        walk(&rt.accessibility_json(), frag).unwrap_or_else(|| panic!("bounds for {frag} in tree"))
+    }
+    let sm = mk("sm");
+    let lg = mk("lg");
+    for rt in [&sm, &lg] {
+        assert!(
+            has_label(rt, |n| n == "Auto refresh"),
+            "switch label rendered"
+        );
+    }
+    assert!(
+        has_label(&sm, |n| n == "CPU · 70"),
+        "radial legend shows label with value"
+    );
+    assert!(
+        has_label(&sm, |n| n == "RAM · 40"),
+        "radial legend shows second value"
+    );
+    // The lg track is wider than the sm track in the rendered tree.
+    let sm_w = bounds_of(&sm, "/switch#0")[2];
+    let lg_w = bounds_of(&lg, "/switch#0")[2];
+    assert_eq!(sm_w, 30.0, "sm track width");
+    assert_eq!(lg_w, 46.0, "lg track width");
+}

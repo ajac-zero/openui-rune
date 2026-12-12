@@ -414,14 +414,20 @@ fn submit(ui: &mut crate::OpenUiState, form: Option<&str>, label: &str, plan: Op
                         other => (String::new(), vec![other.clone()]),
                     };
                     for (ci, cell) in vals.iter().enumerate() {
-                        if inst.table_col_types.get(ci).is_some_and(|t| t == "number")
-                            && let Value::Str(text) = cell
-                            && text.parse::<f64>().is_err()
-                        {
-                            errors.push((
-                                key.clone(),
-                                format!("row {rid} column {ci} must be a number"),
-                            ));
+                        let ty = inst.table_col_types.get(ci).map_or("", |t| t.as_str());
+                        let bad = match (ty, cell) {
+                            ("number", Value::Str(text)) => text.parse::<f64>().is_err(),
+                            ("date", Value::Str(text)) => !crate::is_valid_iso_date(text),
+                            ("date", _) => true,
+                            _ => false,
+                        };
+                        if bad {
+                            let what = if ty == "date" {
+                                "must be a date (YYYY-MM-DD)"
+                            } else {
+                                "must be a number"
+                            };
+                            errors.push((key.clone(), format!("row {rid} column {ci} {what}")));
                         }
                     }
                 }
@@ -658,9 +664,22 @@ fn render_named<S: HostState + 'static>(
             }
             c
         }
-        "MarkDownRenderer" => rune_kit::Markdown::new(s(el, "textMarkdown"))
-            .key(key.to_string())
-            .build(&pal.kit),
+        "MarkDownRenderer" => {
+            // `variant` selects the body text size (compact/small and
+            // large tokens); anything else uses the kit default body
+            // style. Links stay inert: no navigation handler is ever
+            // installed for model-authored markdown.
+            let mut style = rune_kit::MarkdownStyle::from_kit(&pal.kit);
+            let variant = s(el, "variant");
+            if variant.contains("compact") || matches!(variant.as_str(), "sm" | "small") {
+                style = style.body_font(rune::TextStyle::new(12.5, 400.0));
+            } else if variant.contains("large") || matches!(variant.as_str(), "lg") {
+                style = style.body_font(rune::TextStyle::new(17.0, 400.0));
+            }
+            rune_kit::Markdown::new(s(el, "textMarkdown"))
+                .key(key.to_string())
+                .render(&style)
+        }
         "Label" => txt(pal, s(el, "text"), type_::LABEL, pal.t.text).key(key.to_string()),
         "Separator" => {
             if s(el, "orientation") == "vertical" {
@@ -807,7 +826,7 @@ fn render_named<S: HostState + 'static>(
                     pal,
                     &iname,
                     icon_size_of(&s(el, "iconSize"), 18.0),
-                    pal.accent(0),
+                    icon_variant_color(pal, &s(el, "iconVariant")),
                     &format!("{key}/icon"),
                 ));
             }
@@ -1067,6 +1086,21 @@ fn render_entity_list(
     c
 }
 
+/// `iconVariant` tokens for IconText, mapped onto palette colors:
+/// muted/secondary variants use the secondary text color, semantic
+/// success/danger/warning variants use their accents, and anything
+/// else (including unset) uses the primary accent (the historical
+/// default). Color equality is exact, so tests can pin the mapping.
+fn icon_variant_color(pal: &Palette, variant: &str) -> Color {
+    match variant {
+        "subtle" | "muted" | "secondary" => pal.t.text_secondary,
+        "success" => pal.accent(4),
+        "danger" | "error" => pal.accent(2),
+        "warning" => pal.accent(3),
+        _ => pal.accent(0),
+    }
+}
+
 fn render_list_item<S: HostState + 'static>(
     el: &Element,
     pal: &Palette,
@@ -1134,7 +1168,15 @@ fn render_list_block<S: HostState + 'static>(
     key: &str,
     vp: &mut Viewport,
 ) -> El {
-    let mut c = col().key(key.to_string()).w_full().gap(8.0);
+    // `size` sets the vertical gap between items and the marker text
+    // size (sm/md/lg/xl tokens; unset is the historical md spacing).
+    let (gap, marker_style) = match s(el, "size").as_str() {
+        "xs" | "sm" | "s" | "small" => (4.0, type_::MONO_CAPTION),
+        "lg" | "l" | "large" => (12.0, type_::BODY),
+        "xl" => (16.0, type_::BODY),
+        _ => (8.0, type_::LABEL),
+    };
+    let mut c = col().key(key.to_string()).w_full().gap(gap);
     let numbered = s(el, "variant") != "image";
     let items = elems(el, "items");
     let ikeys = sibling_keys(key, &items);
@@ -1144,7 +1186,7 @@ fn render_list_block<S: HostState + 'static>(
             let r = row()
                 .w_full()
                 .gap(8.0)
-                .child(txt(pal, format!("{}.", i + 1), type_::LABEL, pal.accent(0)))
+                .child(txt(pal, format!("{}.", i + 1), marker_style, pal.accent(0)))
                 .child(inner);
             c = c.child(r);
         } else {
@@ -1985,6 +2027,16 @@ fn render_radio_group<S: HostState + 'static>(
     c
 }
 
+/// SwitchGroup `variant` → (track width, track height, knob) in px.
+fn switch_dims(variant: &str) -> (f32, f32, f32) {
+    match variant {
+        "xs" | "sm" | "s" | "small" => (30.0, 18.0, 14.0),
+        "lg" | "l" | "large" => (46.0, 26.0, 22.0),
+        "xl" => (54.0, 30.0, 26.0),
+        _ => (38.0, 22.0, 18.0),
+    }
+}
+
 fn render_switch_group<S: HostState + 'static>(
     el: &Element,
     pal: &Palette,
@@ -2016,14 +2068,19 @@ fn render_switch_group<S: HostState + 'static>(
         let now = !checked;
         let cur2 = cur.clone();
         let bd = bind.clone();
-        let knob_x = if checked { 18.0 } else { 2.0 };
+        // `variant` selects the track size (sm/lg/xl tokens; unset is
+        // the historical 38x22 track).
+        let (track_w, track_h, knob) = switch_dims(&s(el, "variant"));
+        let knob_x = if checked { track_w - knob - 2.0 } else { 2.0 };
+        let knob_y = (track_h - knob) / 2.0;
         let sw = rune_el()
+            .key(format!("{key}/switch#{i}"))
             .role("switch")
             .label(s(item, "label"))
             .checked(checked)
             .focusable(true)
-            .size(38.0, 22.0)
-            .radius(11.0)
+            .size(track_w, track_h)
+            .radius(track_h / 2.0)
             .fill(if checked {
                 pal.accent(0)
             } else {
@@ -2054,10 +2111,11 @@ fn render_switch_group<S: HostState + 'static>(
             })
             .child(
                 rune_el()
-                    .size(18.0, 18.0)
-                    .radius(9.0)
+                    .key(format!("{key}/knob#{i}"))
+                    .size(knob, knob)
+                    .radius(knob / 2.0)
                     .fill(pal.t.knob)
-                    .absolute(knob_x, 2.0),
+                    .absolute(knob_x, knob_y),
             );
         r = r
             .child(sw)
@@ -2516,6 +2574,105 @@ fn cell_el<S: HostState + 'static>(
     }
 }
 
+/// Column types whose cells right-align and get numeric formatting.
+fn is_numeric_col_type(ty: &str) -> bool {
+    matches!(ty, "number" | "currency" | "percent")
+}
+
+/// Insert thousands separators into a digit string (no sign/dot).
+fn group_digits(digits: &str) -> String {
+    let bytes = digits.as_bytes();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(*b as char);
+    }
+    out
+}
+
+/// Format a finite number with thousands grouping and at most
+/// `max_dec` decimals (trailing zeros trimmed). Non-finite values
+/// fall back to the plain display.
+fn fmt_grouped(v: f64, max_dec: usize) -> String {
+    if !v.is_finite() {
+        return value_display(&Value::Num(v));
+    }
+    let raw = format!("{v:.max_dec$}");
+    let (sign, raw) = match raw.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", raw.as_str()),
+    };
+    let (int, frac) = match raw.split_once('.') {
+        Some((i, f)) => (i, f.trim_end_matches('0')),
+        None => (raw, ""),
+    };
+    let mut s = format!("{sign}{}", group_digits(int));
+    if !frac.is_empty() {
+        s.push('.');
+        s.push_str(frac);
+    }
+    s
+}
+
+/// Display formatting for a scalar Table cell by `Col.type`:
+/// - `number`: grouped, up to 2 decimals trimmed (`1,234.5`)
+/// - `currency`: `$` + grouped, 2 decimals (`$1,234.50`; sign first)
+/// - `percent`: fraction ×100, grouped, up to 1 decimal + `%`
+///   (`0.25` → `25%`)
+/// - `date`: ISO timestamps trimmed to the `YYYY-MM-DD` date part;
+///   anything else passes through unchanged
+/// - other/unset: the plain [`value_display`] text
+///
+/// Non-numeric values in numeric columns pass through undoctored
+/// (never a fabricated number), and element cells never reach here.
+fn format_typed_value(ty: &str, v: &Value) -> String {
+    let numeric = match v {
+        Value::Num(n) => Some(*n),
+        Value::Str(t) => t.parse::<f64>().ok(),
+        _ => None,
+    };
+    match ty {
+        "number" => numeric.map_or_else(|| value_display(v), |n| fmt_grouped(n, 2)),
+        "currency" => numeric.map_or_else(
+            || value_display(v),
+            |n| {
+                // Exactly two decimals (no trimming), grouped, with
+                // the sign before the dollar prefix.
+                let raw = format!("{n:.2}");
+                let (sign, raw) = match raw.strip_prefix('-') {
+                    Some(rest) => ("-", rest),
+                    None => ("", raw.as_str()),
+                };
+                let (int, frac) = raw.split_once('.').unwrap_or((raw, "00"));
+                format!("{sign}${}.{}", group_digits(int), frac)
+            },
+        ),
+        "percent" => numeric.map_or_else(
+            || value_display(v),
+            |n| format!("{}%", fmt_grouped(n * 100.0, 1)),
+        ),
+        "date" => {
+            let text = value_display(v);
+            let head: String = text.chars().take(10).collect();
+            if head.len() == 10
+                && crate::is_valid_iso_date(&head)
+                && (text.len() == 10
+                    || text
+                        .as_bytes()
+                        .get(10)
+                        .is_some_and(|b| *b == b'T' || *b == b' '))
+            {
+                head
+            } else {
+                text
+            }
+        }
+        _ => value_display(v),
+    }
+}
+
 #[allow(clippy::needless_range_loop)]
 fn render_table<S: HostState + 'static>(
     el: &Element,
@@ -2526,21 +2683,30 @@ fn render_table<S: HostState + 'static>(
 ) -> El {
     let cols = elems(el, "columns");
     let mut c = col().key(key.to_string()).role("table").w_full().gap(0.0);
-    // Header row
+    // Header row (numeric-typed columns right-align with their cells)
     let mut hr = row().w_full().gap(8.0).py(6.0);
     for (i, coldef) in cols.iter().enumerate() {
+        let label_el = if is_numeric_col_type(&s(coldef, "type")) {
+            row()
+                .key(format!("{key}/h#{i}/in"))
+                .w_full()
+                .justify_end()
+                .child(
+                    text(s(coldef, "label"))
+                        .font(type_::LABEL)
+                        .color(pal.t.text_secondary),
+                )
+        } else {
+            txt(pal, s(coldef, "label"), type_::LABEL, pal.t.text_secondary)
+                .key(format!("{key}/h#{i}/in"))
+        };
         hr = hr.child(
             col()
                 .key(format!("{key}/h#{i}"))
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .child(txt(
-                    pal,
-                    s(coldef, "label"),
-                    type_::LABEL,
-                    pal.t.text_secondary,
-                )),
+                .child(label_el),
         );
     }
     c = c
@@ -2577,7 +2743,8 @@ fn render_table<S: HostState + 'static>(
                 .flatten()
                 .unwrap_or_else(|| format!("{key}/row#{ri}/cell#{ci}"));
             if let Some(v) = data.get(ri) {
-                let numeric = s(cols[ci], "type") == "number" && !matches!(v, Value::Element(_));
+                let col_type = s(cols[ci], "type");
+                let numeric = is_numeric_col_type(&col_type) && !matches!(v, Value::Element(_));
                 if numeric {
                     r = r.child(
                         row()
@@ -2586,9 +2753,13 @@ fn render_table<S: HostState + 'static>(
                             .shrink()
                             .min_w(0.0)
                             .justify_end()
-                            .child(text(value_display(v)).font(type_::BODY).color(pal.t.text)),
+                            .child(
+                                text(format_typed_value(&col_type, v))
+                                    .font(type_::BODY)
+                                    .color(pal.t.text),
+                            ),
                     );
-                } else {
+                } else if matches!(v, Value::Element(_)) {
                     r = r.child(
                         col()
                             .key(format!("{cell_key}/w"))
@@ -2596,6 +2767,23 @@ fn render_table<S: HostState + 'static>(
                             .shrink()
                             .min_w(0.0)
                             .child(cell_el::<S>(pal, ui, v, &cell_key, vp)),
+                    );
+                } else {
+                    // Scalar cell in a non-numeric column: apply the
+                    // column's display formatting (date trimming) or
+                    // the plain display value.
+                    r = r.child(
+                        col()
+                            .key(format!("{cell_key}/w"))
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .child(txt(
+                                pal,
+                                format_typed_value(&col_type, v),
+                                type_::BODY,
+                                pal.t.text,
+                            )),
                     );
                 }
             }
@@ -2683,7 +2871,7 @@ fn render_editable_table<S: HostState + 'static>(
             let seed = value_display(v);
             let fallback = TextEdit::new(seed.clone());
             let edit = ui.edits.get(&cellkey).unwrap_or(&fallback);
-            let numeric = col_types.get(ci).is_some_and(|t| t == "number");
+            let col_type = col_types.get(ci).cloned().unwrap_or_default();
             let fk = cellkey.clone();
             let fk2 = cellkey.clone();
             let tk = draft_key.clone();
@@ -2717,7 +2905,7 @@ fn render_editable_table<S: HostState + 'static>(
                         .get(&fk2)
                         .map(|e| e.text.clone())
                         .unwrap_or_default();
-                    st.openui().on_table_cell_edited(
+                    st.openui().on_table_cell_edited_typed(
                         form_c.as_deref(),
                         &nm,
                         &tk,
@@ -2725,7 +2913,7 @@ fn render_editable_table<S: HostState + 'static>(
                         &rid_c,
                         ci,
                         &text,
-                        numeric,
+                        &col_type,
                     );
                 });
             let _ = ri;
@@ -2750,27 +2938,58 @@ fn render_card_block<S: HostState + 'static>(
     let ikeys = sibling_keys(key, &items);
     let layout_row = s(el, "layout").contains("row");
     let mut c = if layout_row {
-        apply_layout(
-            row()
-                .key(key.to_string())
-                .w_full()
-                .gap(gap_of(el))
-                .flex_wrap(),
-            el,
-        )
+        let mut r = row().key(key.to_string()).w_full().gap(gap_of(el));
+        // `responsive=false` opts out of wrapping: items stay on one
+        // row (and may overflow the container rather than reflow).
+        // Unset keeps the historical wrapping row.
+        if card_wrap_enabled(el) {
+            r = r.flex_wrap();
+        }
+        apply_layout(r, el)
     } else {
         col().key(key.to_string()).w_full().gap(gap_of(el))
     };
+    // A block-level `action` plan runs when any card is pressed
+    // (through the same validation-gated submit path as buttons).
+    // Nested pressables inside a card (e.g. a Composite footer
+    // button) keep their own handlers: Rune hit-testing prefers the
+    // innermost pressable.
+    let action = plan_of(el);
+    let form = vp.form.clone();
     for (i, item) in items.into_iter().enumerate() {
-        if crate::registry::in_catalog(&item.name)
+        let rendered = if crate::registry::in_catalog(&item.name)
             && crate::registry::support(&item.name) == crate::registry::Support::ViaParent
         {
-            c = c.child(render_card_item::<S>(item, pal, ui, &ikeys[i], vp));
+            render_card_item::<S>(item, pal, ui, &ikeys[i], vp)
         } else {
-            c = c.child(render_named::<S>(item, pal, ui, &ikeys[i], i, vp));
-        }
+            render_named::<S>(item, pal, ui, &ikeys[i], i, vp)
+        };
+        let rendered = match &action {
+            Some(plan) => {
+                let plan = plan.clone();
+                let form_c = form.clone();
+                rune_el()
+                    .key(format!("{}/press", ikeys[i]))
+                    .role("button")
+                    .label(format!("{} card", el.name))
+                    .focusable(true)
+                    .w_full()
+                    .on_press(move |st: &mut S| {
+                        submit(st.openui(), form_c.as_deref(), "", Some(&plan));
+                    })
+                    .child(rendered)
+            }
+            None => rendered,
+        };
+        c = c.child(rendered);
     }
     c
+}
+
+/// Whether a row-layout card block may wrap (`responsive` prop;
+/// explicit `false` disables wrapping, unset wraps).
+fn card_wrap_enabled(el: &Element) -> bool {
+    !matches!(el.props.get("responsive"), Some(Value::Bool(false)))
 }
 
 fn render_card_item<S: HostState + 'static>(
@@ -3564,4 +3783,86 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
         ));
     }
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_table_formatting_rules() {
+        let n = |v: f64| Value::Num(v);
+        assert_eq!(format_typed_value("number", &n(1234.5)), "1,234.5");
+        assert_eq!(format_typed_value("number", &n(1000000.0)), "1,000,000");
+        assert_eq!(format_typed_value("number", &n(-42.0)), "-42");
+        assert_eq!(format_typed_value("currency", &n(1234.5)), "$1,234.50");
+        assert_eq!(format_typed_value("currency", &n(-1234.5)), "-$1,234.50");
+        assert_eq!(format_typed_value("percent", &n(0.25)), "25%");
+        assert_eq!(format_typed_value("percent", &n(0.125)), "12.5%");
+        assert_eq!(
+            format_typed_value("date", &Value::Str("2026-04-15T09:30:00Z".into())),
+            "2026-04-15"
+        );
+        assert_eq!(
+            format_typed_value("date", &Value::Str("2026-04-15".into())),
+            "2026-04-15"
+        );
+        assert_eq!(
+            format_typed_value("date", &Value::Str("April 15".into())),
+            "April 15"
+        );
+        // Non-numeric values in numeric columns are never reformatted.
+        assert_eq!(
+            format_typed_value("number", &Value::Str("n/a".into())),
+            "n/a"
+        );
+        assert_eq!(format_typed_value("text", &n(3.0)), "3");
+    }
+
+    #[test]
+    fn variant_mapping_fns_are_stable() {
+        assert_eq!(switch_dims("sm"), (30.0, 18.0, 14.0));
+        assert_eq!(switch_dims("lg"), (46.0, 26.0, 22.0));
+        assert_eq!(switch_dims(""), (38.0, 22.0, 18.0));
+        assert_eq!(switch_dims("anything"), (38.0, 22.0, 18.0));
+        let pal = Palette::new(false);
+        assert_eq!(icon_variant_color(&pal, "muted"), pal.t.text_secondary);
+        assert_eq!(icon_variant_color(&pal, "success"), pal.accent(4));
+        assert_eq!(icon_variant_color(&pal, "danger"), pal.accent(2));
+        assert_eq!(icon_variant_color(&pal, ""), pal.accent(0));
+        assert_eq!(icon_variant_color(&pal, "primary"), pal.accent(0));
+    }
+
+    #[test]
+    fn card_wrap_honours_responsive_false_only() {
+        let mk = |responsive: Option<Value>| {
+            let mut el = Element {
+                name: "SnippetCardBlock".into(),
+                statement: None,
+                props: openui_lang::Map::new(),
+                dynamic: false,
+                partial: false,
+            };
+            if let Some(v) = responsive {
+                el.props.insert("responsive".into(), v);
+            }
+            el
+        };
+        assert!(card_wrap_enabled(&mk(None)));
+        assert!(card_wrap_enabled(&mk(Some(Value::Bool(true)))));
+        assert!(!card_wrap_enabled(&mk(Some(Value::Bool(false)))));
+    }
+
+    #[test]
+    fn iso_date_validation_rules() {
+        assert!(crate::is_valid_iso_date("2026-04-15"));
+        assert!(crate::is_valid_iso_date("2024-02-29")); // leap year
+        assert!(!crate::is_valid_iso_date("2026-02-29"));
+        assert!(!crate::is_valid_iso_date("2026-13-01"));
+        assert!(!crate::is_valid_iso_date("2026-04-31"));
+        assert!(!crate::is_valid_iso_date("2026-4-15"));
+        assert!(!crate::is_valid_iso_date("15-04-2026"));
+        assert!(!crate::is_valid_iso_date("2026-04-15T10:00:00"));
+        assert!(!crate::is_valid_iso_date(""));
+    }
 }

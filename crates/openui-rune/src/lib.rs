@@ -908,6 +908,8 @@ impl OpenUiState {
     /// user-edited, write the whole rows value back into the runtime
     /// field store (so validation/submission payloads carry edits),
     /// and converge sibling instances of the same table field.
+    /// `numeric` columns parse to numbers; use
+    /// [`Self::on_table_cell_edited_typed`] for date columns.
     #[allow(clippy::too_many_arguments)]
     pub fn on_table_cell_edited(
         &mut self,
@@ -919,6 +921,37 @@ impl OpenUiState {
         ci: usize,
         text: &str,
         numeric: bool,
+    ) {
+        self.on_table_cell_edited_typed(
+            form,
+            table_name,
+            table_key,
+            cellkey,
+            rid,
+            ci,
+            text,
+            if numeric { "number" } else { "string" },
+        );
+    }
+
+    /// Typed variant of [`Self::on_table_cell_edited`]: `number`
+    /// columns parse to `Value::Num`, `date` columns must be a valid
+    /// ISO `YYYY-MM-DD` date (invalid text stays a string cell and
+    /// records a field error, so submission is blocked downstream by
+    /// the same gate that catches invalid numbers). Other column
+    /// types (including `select`, whose options are not part of the
+    /// pinned schema) are plain text cells.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_table_cell_edited_typed(
+        &mut self,
+        form: Option<&str>,
+        table_name: &str,
+        table_key: &str,
+        cellkey: &str,
+        rid: &str,
+        ci: usize,
+        text: &str,
+        col_type: &str,
     ) {
         self.edited_fields.insert(cellkey.to_string());
         self.edited_fields.insert(table_key.to_string());
@@ -933,7 +966,9 @@ impl OpenUiState {
             return;
         };
         let mut rows = self.controller.editable_table_rows(&inst);
-        let value = if numeric && let Ok(n) = text.parse::<f64>() {
+        let value = if col_type == "number"
+            && let Ok(n) = text.parse::<f64>()
+        {
             Value::Num(n)
         } else {
             Value::Str(text.to_string())
@@ -947,8 +982,75 @@ impl OpenUiState {
         }
         self.controller
             .set_field(form, "EditableTable", table_name, rows_to_value(&rows));
+        // Recompute the table error from the written rows so fixing one
+        // cell never hides another cell's invalid value.
+        let mut error: Option<String> = None;
+        for (row_id, vals) in &rows {
+            for (cell_ci, cell) in vals.iter().enumerate() {
+                let ty = inst.table_col_types.get(cell_ci).map_or("", |t| t.as_str());
+                let invalid = match (ty, cell) {
+                    ("number", Value::Str(t)) => t.parse::<f64>().is_err(),
+                    ("date", Value::Str(t)) => !is_valid_iso_date(t),
+                    ("date", _) => true,
+                    _ => false,
+                };
+                if invalid {
+                    error = Some(match ty {
+                        "date" => {
+                            format!("row {row_id} column {cell_ci} must be a date (YYYY-MM-DD)")
+                        }
+                        _ => format!("row {row_id} column {cell_ci} must be a number"),
+                    });
+                    break;
+                }
+            }
+            if error.is_some() {
+                break;
+            }
+        }
+        match error {
+            Some(msg) => {
+                self.field_errors.insert(table_key.to_string(), msg);
+            }
+            None => {
+                self.field_errors.remove(table_key);
+            }
+        }
         self.sync_edits_after_user_write(inst.bind.as_deref(), form, table_name);
     }
+}
+
+/// Strict `YYYY-MM-DD` calendar validation (month/day ranges with the
+/// proleptic leap-year rule). Year must be exactly four digits.
+pub fn is_valid_iso_date(text: &str) -> bool {
+    let mut parts = text.split('-');
+    let (Some(y), Some(m), Some(d), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if y.len() != 4 || m.len() != 2 || d.len() != 2 {
+        return false;
+    }
+    let (Ok(y), Ok(m), Ok(d)) = (y.parse::<u32>(), m.parse::<u32>(), d.parse::<u32>()) else {
+        return false;
+    };
+    if !(1..=12).contains(&m) {
+        return false;
+    }
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let dim = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+    };
+    (1..=dim).contains(&d)
 }
 
 enum SyncMode {

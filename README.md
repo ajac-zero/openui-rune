@@ -208,35 +208,23 @@ classification change; a registry test fails when the block is stale.
 <!-- coverage:generated:start -->
 | Class | Count | Components |
 |---|---|---|
-| Native | 41 | Card, CardHeader, TextContent, Callout, TextCallout, CodeBlock, InlineHeader, BarChart, LineChart, AreaChart, HorizontalBarChart, SingleStackedBarChart, ScatterChart, Form, FormControl, Label, Input, TextArea, Select, DatePicker, Slider, CheckBoxGroup, RadioGroup, Chips, OptionCards, Button, Buttons, Stack, Tabs, Accordion, Steps, Separator, TagBlock, Tag, Icon, EntityList, Text, BoldText, MetricIndicatorInline, MetricIndicatorWithStrikethrough, Modal |
-| Partial | 22 | MarkDownRenderer, Image, ImageBlock, ImageGallery, Table, EditableTable, RadarChart, PieChart, RadialChart, SwitchGroup, IconButton, Carousel, ListBlock, ListItem, IconText, ImageText, ImageTextLarge, SnippetCardBlock, OverviewCardBlock, ContextCardBlock, CompositeCardBlock, VisualCardBlock |
+| Native | 53 | Card, CardHeader, TextContent, Callout, TextCallout, CodeBlock, InlineHeader, Table, BarChart, LineChart, AreaChart, HorizontalBarChart, RadialChart, SingleStackedBarChart, ScatterChart, Form, FormControl, Label, Input, TextArea, Select, DatePicker, Slider, CheckBoxGroup, RadioGroup, SwitchGroup, Chips, OptionCards, Button, Buttons, IconButton, Stack, Tabs, Accordion, Steps, Carousel, Separator, TagBlock, Tag, Icon, EntityList, ListBlock, Text, BoldText, IconText, MetricIndicatorInline, MetricIndicatorWithStrikethrough, SnippetCardBlock, OverviewCardBlock, ContextCardBlock, CompositeCardBlock, VisualCardBlock, Modal |
+| Partial | 10 | MarkDownRenderer, Image, ImageBlock, ImageGallery, EditableTable, RadarChart, PieChart, ListItem, ImageText, ImageTextLarge |
 | Diagnostic | 0 | — none |
 | Via parent | 19 | Col, Series, Slice, ScatterSeries, Point, SelectItem, CheckBoxItem, RadioItem, SwitchItem, ChipItem, OptionCard, TabItem, AccordionItem, StepsItem, SnippetCardItem, OverviewCardItem, ContextCardItem, CompositeCardItem, VisualCardItem |
 
 Partial gaps (verbatim from `registry.rs` notes):
 
-- MarkDownRenderer: parsed and rendered by the Rune kit Markdown widget; variant styling not applied; links inert (host navigation is never triggered by model output)
+- MarkDownRenderer: parsed and rendered by the Rune kit Markdown widget; variant compact/small/large sets the body text size (other variants use the kit default); links inert (host navigation is never triggered by model output)
 - Image: raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded)
 - ImageBlock: raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded)
 - ImageGallery: raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); thumbnails in a wrapping row
-- Table: header + data rows rendered natively; Col.type=number right-aligns scalar cells; other type formatting (currency/percent/date) not applied
-- EditableTable: cell edits write the full rows value back into runtime form state (submissions carry them); same-(form,name) instances converge on canonical runtime rows; row-id-keyed drafts survive model edits per dirty-cell policy; type=number columns parse and validate numeric input; select/date column editors are not implemented (no pinned schema evidence for editor types)
+- EditableTable: cell edits write the full rows value back into runtime form state (submissions carry them); same-(form,name) instances converge on canonical runtime rows; row-id-keyed drafts survive model edits per dirty-cell policy; type=number columns parse and validate numeric input and type=date columns validate ISO YYYY-MM-DD (invalid cells show a field error and block submission); select column editors are not implemented — column options are not part of the pinned schema, so select columns edit as plain text
 - RadarChart: rings + series polygons; axis labels listed in vertex order under the chart instead of positioned at vertices
-- PieChart: appearance prop ignored
-- RadialChart: spoke rendering; variant/appearance ignored
-- SwitchGroup: variant styling ignored
-- IconButton: native lucide glyph button; shape maps circle/square/rounded approximately (no pinned upstream enum evidence); unknown icon falls back to a labelled text button naming the icon
-- Carousel: one page at a time with prev/next and indicators, page retained per scoped key; variant presentation approximated (arrows/dots keywords)
-- ListBlock: default variant numbers items; variant=image shows each item's thumbnail (ListItem image) without numbers; size ignored
-- ListItem: image thumbnail loaded under the same host policy as Image; blocked/failed thumbs show an honest panel
-- IconText: lucide glyph rendered; iconSize and layout (row/column) applied; iconVariant styling ignored
+- PieChart: variant=donut renders a center hole; appearance prop ignored (the pinned schema gives no enum evidence for its values)
+- ListItem: image thumbnail loaded under the same host policy as Image; blocked/failed thumbs show an honest panel; an action without an actionLabel renders no button (there is no label to show)
 - ImageText: raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); layout row/column and imageSize applied
 - ImageTextLarge: raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); large contained image above title/subtitle
-- SnippetCardBlock: responsive+action props ignored; layout row wraps items
-- OverviewCardBlock: responsive+action props ignored; layout row wraps items
-- ContextCardBlock: responsive+action props ignored; layout row wraps items
-- CompositeCardBlock: responsive+action props ignored; layout row wraps items
-- VisualCardBlock: responsive+action props ignored; layout row wraps items
 <!-- coverage:generated:end -->
 
 Synthesized containers (Carousel pages, Tabs panes, Modal layer, Table

@@ -29,8 +29,7 @@ fn main() {
 fn splice(path: &str, block: &str) {
     let start = "<!-- coverage:generated:start -->";
     let end = "<!-- coverage:generated:end -->";
-    let readme = std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("read {path}: {e}"));
+    let readme = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
     let (head, rest) = readme
         .split_once(start)
         .unwrap_or_else(|| panic!("{path}: missing {start} marker"));
