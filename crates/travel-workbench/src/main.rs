@@ -7,9 +7,11 @@
 //! never a live model. Fetches are answered by a fixed host tool
 //! (`trip_data` in program.rs).
 
+mod analyst_program;
+mod contract_program;
 mod gallery_program;
-mod ops_program;
 mod program;
+mod refund_program;
 
 use openui_rune::transport::{
     StreamConfig, StreamFormat, TransportEvent, TransportHandle, start_stream,
@@ -34,52 +36,111 @@ enum Mode {
     Network,
 }
 
-/// The three bundled demo programs. All stream through the
+/// The five bundled demo programs. All stream through the
 /// identical replay/network paths; only the OpenUI source (and its
-/// host tool) differs. Travel is the first-launch default.
+/// host tools) differs. Keys 1–3 are the headline use cases
+/// (Analyst / Contract review / Refund operator), key 4 is the
+/// Gallery developer showcase, key 5 the retained Travel scene.
+/// Analyst is the first-launch default. (The former Ops dashboard
+/// scene is superseded by Analyst; `--program ops` and the
+/// `/ops/raw` + `/ops/sse` fixture routes remain as aliases.)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum DemoScene {
     #[default]
-    Travel,
-    Ops,
+    Analyst,
+    Contract,
+    Refund,
     Gallery,
+    Travel,
 }
 
 impl DemoScene {
+    fn all() -> [DemoScene; 5] {
+        [
+            DemoScene::Analyst,
+            DemoScene::Contract,
+            DemoScene::Refund,
+            DemoScene::Gallery,
+            DemoScene::Travel,
+        ]
+    }
     fn program(self) -> &'static str {
         match self {
-            DemoScene::Travel => program::PROGRAM,
-            DemoScene::Ops => ops_program::OPS_PROGRAM,
+            DemoScene::Analyst => analyst_program::ANALYST_PROGRAM,
+            DemoScene::Contract => contract_program::CONTRACT_PROGRAM,
+            DemoScene::Refund => refund_program::REFUND_PROGRAM,
             DemoScene::Gallery => gallery_program::GALLERY_PROGRAM,
+            DemoScene::Travel => program::PROGRAM,
         }
     }
     fn edit_patch(self) -> &'static str {
         match self {
-            DemoScene::Travel => program::EDIT_PATCH,
-            DemoScene::Ops => ops_program::OPS_EDIT_PATCH,
+            DemoScene::Analyst => analyst_program::ANALYST_EDIT_PATCH,
+            DemoScene::Contract => contract_program::CONTRACT_EDIT_PATCH,
+            DemoScene::Refund => refund_program::REFUND_EDIT_PATCH,
             DemoScene::Gallery => gallery_program::GALLERY_EDIT_PATCH,
+            DemoScene::Travel => program::EDIT_PATCH,
         }
     }
     fn label(self) -> &'static str {
         match self {
-            DemoScene::Travel => "Travel plan",
-            DemoScene::Ops => "Ops dashboard",
+            DemoScene::Analyst => "Analyst",
+            DemoScene::Contract => "Contract review",
+            DemoScene::Refund => "Refund operator",
             DemoScene::Gallery => "Gallery",
+            DemoScene::Travel => "Travel plan",
         }
     }
     fn key(self) -> &'static str {
         match self {
-            DemoScene::Travel => "scene-travel",
-            DemoScene::Ops => "scene-ops",
+            DemoScene::Analyst => "scene-analyst",
+            DemoScene::Contract => "scene-contract",
+            DemoScene::Refund => "scene-refund",
             DemoScene::Gallery => "scene-gallery",
+            DemoScene::Travel => "scene-travel",
         }
     }
-    /// Label of this scene's primary save button, for the footer hint.
+    /// The user prompt this scene answers, shown in the header so the
+    /// prompt → answer → interaction → update arc reads at a glance.
+    fn prompt_line(self) -> &'static str {
+        match self {
+            DemoScene::Analyst => "\u{201c}Why did checkout latency spike?\u{201d}",
+            DemoScene::Contract => "\u{201c}Review this vendor contract.\u{201d}",
+            DemoScene::Refund => "\u{201c}Refund order #4821.\u{201d}",
+            DemoScene::Gallery => "Component gallery \u{2014} developer showcase",
+            DemoScene::Travel => "\u{201c}Plan five nights in Kyoto.\u{201d}",
+        }
+    }
+    /// Label of this scene's primary save/action button, for the
+    /// footer hint.
     fn save_label(self) -> &'static str {
         match self {
-            DemoScene::Travel => "Save preferences",
-            DemoScene::Ops => "Save alerts",
+            DemoScene::Analyst => "Save thresholds",
+            DemoScene::Contract => "Sign off review",
+            DemoScene::Refund => "Approve refund",
             DemoScene::Gallery => "Save gallery picks",
+            DemoScene::Travel => "Save preferences",
+        }
+    }
+    /// Host tool names offered while this scene is live (the
+    /// `tool-not-found` hint lists these, spec §6.4).
+    fn tools(self) -> &'static [&'static str] {
+        match self {
+            DemoScene::Analyst => &["checkout_metrics"],
+            DemoScene::Contract => &["contract_review"],
+            DemoScene::Refund => refund_program::REFUND_TOOLS,
+            DemoScene::Gallery => &[],
+            DemoScene::Travel => &["trip_data"],
+        }
+    }
+    /// Default fixture endpoint path for this scene (loopback demo).
+    fn endpoint_path(self) -> &'static str {
+        match self {
+            DemoScene::Analyst => "/analyst/sse",
+            DemoScene::Contract => "/contract/sse",
+            DemoScene::Refund => "/refund/sse",
+            DemoScene::Gallery => "/gallery/sse",
+            DemoScene::Travel => "/sse",
         }
     }
 }
@@ -111,13 +172,28 @@ pub struct State {
     /// new (possibly partial) document has been adopted.
     net_prior_retained: bool,
     endpoint: TextEdit,
+    /// Source pane visible? Secondary by default (collapsed): the
+    /// generated UI is the product; the source opens on demand
+    /// (header button or `s`) as technical proof for reviewers.
+    source_open: bool,
+    /// Endpoint row visible? Secondary chrome, collapsed by default.
+    net_open: bool,
+    /// Footer problem-detail list expanded (on-demand detail).
+    show_problems: bool,
+    /// Compact help line expanded (details behind one toggle instead
+    /// of permanent tutorial text in the header).
+    show_help: bool,
+    /// Pending mutation completion: (generation, fetch id, poll-clock
+    /// seconds at which the host answers). Mutations are deferred so
+    /// `loading` visibly renders; queries answer immediately.
+    mutation_due: Option<(u64, u64, f64)>,
 }
 
 impl Default for State {
     fn default() -> Self {
         State {
             ui: OpenUiState::new(),
-            scene: DemoScene::Travel,
+            scene: DemoScene::Analyst,
             phase: Phase::Idle,
             sent: 0,
             next_at: 0.0,
@@ -133,7 +209,12 @@ impl Default for State {
             staged: None,
             net_incomplete: false,
             net_prior_retained: false,
-            endpoint: TextEdit::new("http://127.0.0.1:18765/sse"),
+            endpoint: TextEdit::new("http://127.0.0.1:18765/analyst/sse"),
+            source_open: false,
+            net_open: false,
+            show_problems: false,
+            show_help: false,
+            mutation_due: None,
         }
     }
 }
@@ -165,14 +246,100 @@ fn next_boundary(source: &str, from: usize) -> usize {
     end
 }
 
+/// How long a mutation stays visibly `loading` before the simulated
+/// host answers (seconds on the poll clock). Long enough to read the
+/// loading state, short enough not to annoy.
+const MUTATION_DELAY_S: f64 = 1.4;
+
+fn tool_names(state: &State) -> Vec<String> {
+    state.scene.tools().iter().map(|t| t.to_string()).collect()
+}
+
+/// Answer every *query* fetch now (deterministic, keyless); mutations
+/// are deferred — `resolve_pending` stops at the first mutation and
+/// leaves it pending, so its `loading` state renders until
+/// [`complete_due_mutation`] answers it after [`MUTATION_DELAY_S`].
+/// Unknown tools complete as `NotFound` with this scene's tool list
+/// as the spec §8.3 hint.
 fn resolve(state: &mut State) {
-    // Both bundled host tools are deterministic and keyless; the
-    // active scene's query resolves, the other tool declines.
-    state.ui.controller.resolve_fetches(&mut |tool, args| {
-        program::trip_tool(tool, args).or_else(|| ops_program::ops_tool(tool, args))
+    let available = tool_names(state);
+    state.ui.controller.resolve_pending(&available, &mut |fx| {
+        let openui_lang::runtime::Effect::Fetch {
+            tool,
+            args,
+            mutation,
+            ..
+        } = fx
+        else {
+            return None;
+        };
+        if *mutation {
+            return None; // deferred: visible loading, answered later
+        }
+        let answer = program::trip_tool(tool, args)
+            .or_else(|| analyst_program::analyst_tool(tool, args))
+            .or_else(|| contract_program::contract_tool(tool, args));
+        Some(match answer {
+            Some(v) => openui_rune::FetchOutcome::Value(v),
+            None => openui_rune::FetchOutcome::NotFound,
+        })
     });
     state.ui.sync_edits();
     drain_host_events(state);
+}
+
+/// Host side of a deferred mutation: arm the completion deadline the
+/// first time a mutation fetch is pending, then answer it when due.
+/// Generation-fenced through `complete_fetch`: a scene switch or
+/// restart in between makes the completion stale and it is refused.
+fn complete_due_mutation(state: &mut State, t: f64) -> bool {
+    use openui_lang::runtime::Effect;
+    let pending_mutation = state
+        .ui
+        .controller
+        .pending_fetches()
+        .iter()
+        .find_map(|fx| match fx {
+            Effect::Fetch {
+                id,
+                mutation: true,
+                args,
+                ..
+            } => Some((*id, args.clone())),
+            _ => None,
+        });
+    let Some((id, args)) = pending_mutation else {
+        state.mutation_due = None;
+        return false;
+    };
+    let generation = state.ui.controller.generation();
+    match state.mutation_due {
+        Some((dgen, due_id, at)) if dgen == generation && due_id == id => {
+            if t < at {
+                return false;
+            }
+        }
+        _ => {
+            state.mutation_due = Some((generation, id, t + MUTATION_DELAY_S));
+            return false;
+        }
+    }
+    state.mutation_due = None;
+    let outcome = match refund_program::refund_tool(&args) {
+        Ok(v) => openui_rune::FetchOutcome::Value(v),
+        Err(msg) => openui_rune::FetchOutcome::Failed(msg),
+    };
+    let available = tool_names(state);
+    let now_ms = (t * 1000.0) as u64;
+    let done = state
+        .ui
+        .controller
+        .complete_fetch(generation, id, outcome, &available, now_ms);
+    if done {
+        state.ui.sync_edits();
+        drain_host_events(state);
+    }
+    done
 }
 
 /// Surface queued host events (button actions, `@OpenUrl`, clicked
@@ -240,6 +407,7 @@ fn restart(state: &mut State) {
     state.phase = Phase::Streaming;
     state.next_at = 0.0;
     state.last_event = String::new();
+    state.mutation_due = None;
 }
 
 /// Switch the bundled demo program (header toggle or `1`/`2`/`3` keys):
@@ -583,6 +751,11 @@ fn next_poll_in(state: &State, t: f64) -> Option<std::time::Duration> {
     if state.phase != Phase::Held && state.ui.controller.assets_loading() {
         want(LIVE_POLL);
     }
+    // A deferred mutation completion is timer work like any other:
+    // wake at its deadline even when the replay itself is at rest.
+    if let Some((_, _, at)) = state.mutation_due {
+        want(until(at));
+    }
     if state.mode == Mode::Network {
         if state.transport.is_some() {
             want(LIVE_POLL);
@@ -635,8 +808,9 @@ fn step_once(state: &mut State) -> bool {
 }
 
 /// Keyboard-first stream control, all mid-stream safe: `Space`
-/// pause/resume, `→` step one chunk, `1`/`2`/`3` switch scene (travel /
-/// ops / gallery, restarting that program's keyless replay), `r` restart the
+/// pause/resume, `→` step one chunk, `1`–`5` switch scene (Analyst /
+/// Contract / Refund / Gallery / Travel, restarting that program's
+/// keyless replay), `s` toggles the source pane, `r` restart the
 /// current replay. App-level keys only arrive here when no focused
 /// control consumed them (a focused text field eats printable keys
 /// first — see `space_types_in_focused_field_and_only_pauses_when_unfocused`),
@@ -649,15 +823,27 @@ fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
         rune::Key::Text(t) if t == " " => toggle_pause(state),
         rune::Key::Right => step_once(state),
         rune::Key::Text(t) if t == "1" => {
-            switch_scene(state, DemoScene::Travel);
+            switch_scene(state, DemoScene::Analyst);
             true
         }
         rune::Key::Text(t) if t == "2" => {
-            switch_scene(state, DemoScene::Ops);
+            switch_scene(state, DemoScene::Contract);
             true
         }
         rune::Key::Text(t) if t == "3" => {
+            switch_scene(state, DemoScene::Refund);
+            true
+        }
+        rune::Key::Text(t) if t == "4" => {
             switch_scene(state, DemoScene::Gallery);
+            true
+        }
+        rune::Key::Text(t) if t == "5" => {
+            switch_scene(state, DemoScene::Travel);
+            true
+        }
+        rune::Key::Text(t) if t == "s" || t == "S" => {
+            state.source_open = !state.source_open;
             true
         }
         rune::Key::Text(t) if (t == "r" || t == "R") && state.mode == Mode::Replay => {
@@ -673,8 +859,9 @@ fn poll(state: &mut State, t: f64, tx: &mut Tx) -> bool {
     // true poll_step (e.g. an image landing on the very frame a link
     // was clicked) could strand a host event in the queue with no
     // further frame scheduled to drain it at steady state.
+    let mutated = complete_due_mutation(state, t);
     let stepped = poll_step(state, t);
-    let drained = drain_host_events(state);
+    let drained = drain_host_events(state) || mutated;
     let changed = stepped || drained;
     if let Some(d) = next_poll_in(state, t) {
         tx.wake_after(d);
@@ -755,12 +942,12 @@ fn status_line(state: &State) -> String {
     let pct = (state.sent * 100).checked_div(total).unwrap_or(0);
     match state.phase {
         Phase::Idle => {
-            "Press Play — deterministic replay, no model or network · keys: 1 travel, 2 ops, 3 gallery, r replay"
+            "Press Play — deterministic replay, no model or network · keys: 1 analyst, 2 contract, 3 refund, 4 gallery, 5 travel, s source, r replay"
                 .to_string()
         }
         Phase::Held if state.sent < total => {
             format!(
-                "⏸ Replay paused at {pct}% ({}) — Space resumes, → steps, 1/2/3 switch scene · the form below stays fully usable",
+                "⏸ Replay paused at {pct}% ({}) — Space resumes, → steps, 1–5 switch scene · the form below stays fully usable",
                 state.sent
             )
         }
@@ -884,18 +1071,99 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .build(&kit)
             .key("pause-replay")
     });
-    let header = col().key("demo-header").w_full().gap(4.0).px(18.0).pt(14.0)
-        .child(row().w_full().gap(12.0).center_y().flex_wrap()
-            .child(text("Burn the Chat — OpenUI in Rune").font(type_::TITLE).color(t.text).grow(1.0))
-            .child(scene_btn(DemoScene::Travel))
-            .child(scene_btn(DemoScene::Ops))
-            .child(scene_btn(DemoScene::Gallery))
-            .children(pause_btn)
-            .child(play))
-        .child(text("AI answers with a native interface, not a wall of text. The OpenUI source streams in on the right; the real native UI renders on the left, progressively.")
-            .font(type_::BODY).color(t.text_secondary).w_full().wrap())
-        .child(text(status_line(state)).font(type_::LABEL).color(tok::accent(0, dark)).w_full().key("stream-status"))
-        .child(net_row(state, &kit, dark));
+    let source_btn = Button::new(if state.source_open {
+        "Hide source (s)"
+    } else {
+        "Source (s)"
+    })
+    .variant(ButtonVariant::Outline)
+    .control_size(ControlSize::Regular)
+    .on_press(|s: &mut State, _tx: &mut Tx| {
+        s.source_open = !s.source_open;
+    })
+    .build(&kit)
+    .key("toggle-source");
+    let net_btn = Button::new(if state.net_open || state.transport.is_some() {
+        "Hide network"
+    } else {
+        "Network"
+    })
+    .variant(ButtonVariant::Outline)
+    .control_size(ControlSize::Regular)
+    .on_press(|s: &mut State, _tx: &mut Tx| {
+        s.net_open = !s.net_open;
+    })
+    .build(&kit)
+    .key("toggle-network");
+    let help_btn = Button::new(if state.show_help { "Hide help" } else { "Help" })
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Regular)
+        .on_press(|s: &mut State, _tx: &mut Tx| {
+            s.show_help = !s.show_help;
+        })
+        .build(&kit)
+        .key("toggle-help");
+    let mut header = col()
+        .key("demo-header")
+        .w_full()
+        .gap(5.0)
+        .px(18.0)
+        .pt(14.0)
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .flex_wrap()
+                .child(
+                    text("Burn the Chat — OpenUI in Rune")
+                        .font(type_::TITLE)
+                        .color(t.text)
+                        .grow(1.0),
+                )
+                .children(
+                    DemoScene::all()
+                        .into_iter()
+                        .map(scene_btn)
+                        .collect::<Vec<_>>(),
+                )
+                .children(pause_btn)
+                .child(source_btn)
+                .child(net_btn)
+                .child(help_btn)
+                .child(play),
+        )
+        .child(
+            text(state.scene.prompt_line())
+                .font(type_::BODY)
+                .color(t.text)
+                .w_full()
+                .wrap()
+                .key("scene-prompt"),
+        )
+        .child(
+            text("Deterministic replay \u{b7} synthetic data \u{b7} not live AI")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .w_full()
+                .key("replay-badge"),
+        )
+        .child(
+            text(status_line(state))
+                .font(type_::LABEL)
+                .color(tok::accent(0, dark))
+                .w_full()
+                .key("stream-status"),
+        );
+    if state.show_help {
+        header = header.child(
+            text("Keys: 1\u{2013}5 scenes \u{b7} s source \u{b7} r replay \u{b7} Space/\u{2192} stream control. Open Source (s) to inspect the exact OpenUI source. Contract scene: fictional clauses, not legal advice. Refund scene: simulated, local only.")
+                .font(type_::LABEL).color(t.text_secondary).w_full().wrap().key("help-line"),
+        );
+    }
+    if state.net_open || state.transport.is_some() {
+        header = header.child(net_row(state, &kit, dark));
+    }
 
     // Left: generated native UI. Modal dialogs mount into the overlay
     // layer returned alongside the base tree.
@@ -912,6 +1180,20 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     } else {
         openui_rune::render::render_root_layered::<State>(state, dark)
     };
+    // Reading-width cap when the source pane is collapsed: on wide
+    // windows the generated cards center in a bounded column instead
+    // of stretching full-bleed (long lines, huge dead space). The
+    // cap never exceeds the pane, and with the source open the pane
+    // is narrow enough to use full width as before.
+    let (win_w0, _win_h0) = cx.window_size();
+    let capped_inner = if !state.source_open && win_w0 > 1080.0 {
+        row()
+            .w_full()
+            .justify_center()
+            .child(col().w(1020.0).padding(14.0).gap(14.0).child(generated))
+    } else {
+        col().w_full().padding(14.0).gap(14.0).child(generated)
+    };
     let main_pane = col()
         .key("generated-pane")
         .grow(1.0)
@@ -920,7 +1202,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(col().w_full().padding(14.0).gap(14.0).child(generated));
+        .child(capped_inner);
 
     // Right: arriving source. The lines live in a bottom-sticking
     // scroll viewport below the pane headers: the viewport clips on
@@ -1046,29 +1328,86 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     if !state.last_event.is_empty() {
         footer_text = state.last_event.clone();
     }
-    let n_problems = ui
-        .controller
-        .problems()
-        .iter()
-        .filter(|p| !p.warning)
-        .count();
-    let footer = row()
+    // Reportable problems only (spec §8.3): expected mid-stream
+    // states (unresolved forward references, missing entry while
+    // streaming) are withheld in the controller, so this counter is
+    // 0 throughout a healthy stream and counts only real errors.
+    // Detail is on demand: the toggle expands the serialized list.
+    let reportable = ui.controller.reportable_problems();
+    let n_problems = reportable.iter().filter(|p| !p.warning).count();
+    let problems_btn = Button::new(if state.show_problems {
+        "Hide problems"
+    } else {
+        "Problem details"
+    })
+    .variant(ButtonVariant::Outline)
+    .control_size(ControlSize::Small)
+    .on_press(|s: &mut State, _tx: &mut Tx| {
+        s.show_problems = !s.show_problems;
+    })
+    .build(&kit)
+    .key("toggle-problems");
+    let mut footer_col = col()
         .key("demo-footer")
         .w_full()
-        .gap(12.0)
+        .gap(4.0)
         .px(18.0)
         .py(8.0)
         .child(
-            text(footer_text)
+            row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .child(
+                    text(footer_text)
+                        .font(type_::MONO_CAPTION)
+                        .color(t.text_secondary)
+                        .grow(1.0),
+                )
+                .child(
+                    text(format!("runtime problems: {n_problems}"))
+                        .font(type_::MONO_CAPTION)
+                        .color(if n_problems == 0 {
+                            t.text_secondary
+                        } else {
+                            tok::accent(2, dark)
+                        })
+                        .key("problem-count"),
+                )
+                .child(problems_btn),
+        );
+    if state.show_problems {
+        let detail = if reportable.is_empty() {
+            "No reportable problems. (Expected mid-stream states — unresolved forward references and a not-yet-arrived entry — are withheld per spec §2.3/§8.2; genuine errors still surface here.)".to_string()
+        } else {
+            reportable
+                .iter()
+                .map(|p| {
+                    format!(
+                        "[{:?}/{}{}] {}{}",
+                        p.source,
+                        p.code,
+                        p.statement_id.as_deref().unwrap_or("-"),
+                        p.message,
+                        p.hint
+                            .as_ref()
+                            .map(|h| format!(" — hint: {h}"))
+                            .unwrap_or_default()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        footer_col = footer_col.child(
+            text(detail)
                 .font(type_::MONO_CAPTION)
                 .color(t.text_secondary)
-                .grow(1.0),
-        )
-        .child(
-            text(format!("runtime problems: {n_problems}"))
-                .font(type_::MONO_CAPTION)
-                .color(t.text_secondary),
+                .w_full()
+                .wrap()
+                .key("problem-detail"),
         );
+    }
+    let footer = footer_col;
 
     rune_kit::root(
         col()
@@ -1079,7 +1418,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .gap(10.0)
             .child(header)
             .child(if narrow {
-                col()
+                let mut b = col()
                     .key("demo-body")
                     .w_full()
                     .grow(1.0)
@@ -1087,10 +1426,13 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     .min_h(0.0)
                     .px(18.0)
                     .gap(14.0)
-                    .child(main_pane)
-                    .child(source_pane)
+                    .child(main_pane);
+                if state.source_open {
+                    b = b.child(source_pane);
+                }
+                b
             } else {
-                row()
+                let mut b = row()
                     .key("demo-body")
                     .w_full()
                     .grow(1.0)
@@ -1098,8 +1440,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     .min_h(0.0)
                     .px(18.0)
                     .gap(14.0)
-                    .child(main_pane)
-                    .child(source_pane)
+                    .child(main_pane);
+                if state.source_open {
+                    b = b.child(source_pane);
+                }
+                b
             })
             .child(footer)
             .child(el().size(1.0, 1.0)),
@@ -1125,7 +1470,9 @@ fn init() -> State {
             i += 2;
         } else if args[i] == "--program" && i + 1 < args.len() {
             st.scene = match args[i + 1].as_str() {
-                "ops" => DemoScene::Ops,
+                "analyst" | "ops" => DemoScene::Analyst,
+                "contract" => DemoScene::Contract,
+                "refund" => DemoScene::Refund,
                 "gallery" => DemoScene::Gallery,
                 _ => DemoScene::Travel,
             };
@@ -1138,6 +1485,13 @@ fn init() -> State {
         && !url.is_empty()
     {
         st.endpoint = TextEdit::new(url);
+    } else if !args.iter().any(|a| a == "--url") {
+        // No explicit endpoint: default to this scene's fixture route
+        // so `--program contract --url` omitted still connects right.
+        st.endpoint = TextEdit::new(format!(
+            "http://127.0.0.1:18765{}",
+            st.scene.endpoint_path()
+        ));
     }
     st.net_format_label = match endpoint_format(&st.endpoint.text) {
         StreamFormat::Raw => "raw".to_string(),
@@ -1151,11 +1505,13 @@ fn scene_idle(s: &mut State) {
     s.phase = Phase::Idle;
 }
 fn scene_streaming(s: &mut State) {
+    s.scene = DemoScene::Travel;
     restart(s);
     push_up_to(s, program::PROGRAM.len() * 55 / 100);
     s.phase = Phase::Held;
 }
 fn scene_complete(s: &mut State) {
+    s.scene = DemoScene::Travel;
     restart(s);
     push_up_to(s, program::PROGRAM.len());
     s.phase = Phase::Done;
@@ -1166,22 +1522,57 @@ fn scene_edited(s: &mut State) {
     s.ui.sync_edits();
 }
 
-/// Evidence scenes for the ops program (`--program ops` is the
-/// windowed equivalent; these exist for headless captures).
-fn scene_ops_streaming(s: &mut State) {
-    s.scene = DemoScene::Ops;
+/// Evidence scenes for a headline program (`--program analyst` is
+/// the windowed equivalent; these exist for headless captures).
+/// `ops-*` capture names remain as aliases of the analyst scenes.
+fn scene_analyst_streaming(s: &mut State) {
+    s.scene = DemoScene::Analyst;
     restart(s);
     push_up_to(s, s.source().len() * 55 / 100);
     s.phase = Phase::Held;
 }
-fn scene_ops_complete(s: &mut State) {
-    s.scene = DemoScene::Ops;
+fn scene_analyst_complete(s: &mut State) {
+    s.scene = DemoScene::Analyst;
     restart(s);
     push_up_to(s, s.source().len());
     s.phase = Phase::Done;
 }
-fn scene_ops_edited(s: &mut State) {
-    scene_ops_complete(s);
+fn scene_analyst_edited(s: &mut State) {
+    scene_analyst_complete(s);
+    s.ui.controller.apply_edit(s.edit_patch());
+    s.ui.sync_edits();
+}
+fn scene_contract_streaming(s: &mut State) {
+    s.scene = DemoScene::Contract;
+    restart(s);
+    push_up_to(s, s.source().len() * 55 / 100);
+    s.phase = Phase::Held;
+}
+fn scene_contract_complete(s: &mut State) {
+    s.scene = DemoScene::Contract;
+    restart(s);
+    push_up_to(s, s.source().len());
+    s.phase = Phase::Done;
+}
+fn scene_contract_edited(s: &mut State) {
+    scene_contract_complete(s);
+    s.ui.controller.apply_edit(s.edit_patch());
+    s.ui.sync_edits();
+}
+fn scene_refund_streaming(s: &mut State) {
+    s.scene = DemoScene::Refund;
+    restart(s);
+    push_up_to(s, s.source().len() * 55 / 100);
+    s.phase = Phase::Held;
+}
+fn scene_refund_complete(s: &mut State) {
+    s.scene = DemoScene::Refund;
+    restart(s);
+    push_up_to(s, s.source().len());
+    s.phase = Phase::Done;
+}
+fn scene_refund_edited(s: &mut State) {
+    scene_refund_complete(s);
     s.ui.controller.apply_edit(s.edit_patch());
     s.ui.sync_edits();
 }
@@ -1255,9 +1646,28 @@ fn main() {
             ("modal", scene_modal as fn(&mut State)),
             ("network", scene_network as fn(&mut State)),
             ("showcase", scene_showcase as fn(&mut State)),
-            ("ops-streaming", scene_ops_streaming as fn(&mut State)),
-            ("ops-complete", scene_ops_complete as fn(&mut State)),
-            ("ops-edited", scene_ops_edited as fn(&mut State)),
+            (
+                "analyst-streaming",
+                scene_analyst_streaming as fn(&mut State),
+            ),
+            ("analyst-complete", scene_analyst_complete as fn(&mut State)),
+            ("analyst-edited", scene_analyst_edited as fn(&mut State)),
+            (
+                "contract-streaming",
+                scene_contract_streaming as fn(&mut State),
+            ),
+            (
+                "contract-complete",
+                scene_contract_complete as fn(&mut State),
+            ),
+            ("contract-edited", scene_contract_edited as fn(&mut State)),
+            ("refund-streaming", scene_refund_streaming as fn(&mut State)),
+            ("refund-complete", scene_refund_complete as fn(&mut State)),
+            ("refund-edited", scene_refund_edited as fn(&mut State)),
+            // Legacy aliases for the superseded ops capture names.
+            ("ops-streaming", scene_analyst_streaming as fn(&mut State)),
+            ("ops-complete", scene_analyst_complete as fn(&mut State)),
+            ("ops-edited", scene_analyst_edited as fn(&mut State)),
             (
                 "gallery-streaming",
                 scene_gallery_streaming as fn(&mut State),
@@ -1290,6 +1700,7 @@ mod tests {
             next_at: 0.0,
             edit_at: 0.0,
             last_event: String::new(),
+            scene: DemoScene::Travel,
             ..Default::default()
         };
         push_up_to(&mut s, program::PROGRAM.len());
@@ -1433,7 +1844,13 @@ mod tests {
     }
 
     fn replay_runtime() -> Runtime<State> {
-        let s = init();
+        let mut s = init();
+        s.scene = DemoScene::Travel;
+        // Most interaction tests drive the travel program; pin it
+        // explicitly now that Analyst is the first-launch default.
+        s.scene = DemoScene::Travel;
+        restart(&mut s);
+        s.next_at = 0.4;
         assert_eq!(s.phase, Phase::Streaming);
         let mut rt = Runtime::new(
             s,
@@ -1455,14 +1872,14 @@ mod tests {
     /// replay must schedule its own wakes and reach 100% + the model
     /// edit.
     #[test]
-    fn ops_program_parses_and_renders_complete() {
+    fn analyst_program_parses_and_renders_complete() {
         let mut s = State {
-            scene: DemoScene::Ops,
+            scene: DemoScene::Analyst,
             phase: Phase::Held,
             ..Default::default()
         };
-        push_up_to(&mut s, ops_program::OPS_PROGRAM.len());
-        let tree = s.ui.controller.tree().expect("ops root");
+        push_up_to(&mut s, analyst_program::ANALYST_PROGRAM.len());
+        let tree = s.ui.controller.tree().expect("analyst root");
         assert_eq!(tree.name, "Stack");
         assert!(!s.ui.controller.overflowed());
         let problems: Vec<String> =
@@ -1474,14 +1891,25 @@ mod tests {
                 .collect();
         assert!(
             problems.is_empty(),
-            "ops program evaluates clean: {problems:?}"
+            "analyst program evaluates clean: {problems:?}"
         );
-        // The host tool answered: full fleet (4 services) present.
-        let rows = s.ui.controller.field_value(None, "services");
-        let text = format!("{rows:?}");
+        // The host tool answered: both incidents (incl. the second,
+        // query-only row) are in the evaluated table.
+        fn tree_has(el: &openui_lang::Element, needle: &str) -> bool {
+            el.props.values().any(|v| match v {
+                openui_lang::Value::Str(x) => x.contains(needle),
+                openui_lang::Value::List(items) => items.iter().any(|i| match i {
+                    openui_lang::Value::Element(e) => tree_has(e, needle),
+                    openui_lang::Value::Str(x) => x.contains(needle),
+                    _ => false,
+                }),
+                openui_lang::Value::Element(e) => tree_has(e, needle),
+                _ => false,
+            })
+        }
         assert!(
-            text.contains("svc-billing"),
-            "ops_metrics resolved with all services: {text}"
+            tree_has(tree, "Payment retry storm"),
+            "checkout_metrics resolved with both incidents"
         );
     }
 
@@ -1489,44 +1917,44 @@ mod tests {
     /// path as travel: switch, then drive only by `next_wake` to
     /// Done (including its incremental edit), ending at rest.
     #[test]
-    fn ops_replay_completes_hands_off() {
+    fn analyst_replay_completes_hands_off() {
         let mut rt = replay_runtime();
         rt.frame(0.0);
-        rt.update(|st: &mut State, _: &mut Tx| switch_scene(st, DemoScene::Ops));
-        assert_eq!(rt.state.scene, DemoScene::Ops);
+        rt.update(|st: &mut State, _: &mut Tx| switch_scene(st, DemoScene::Analyst));
+        assert_eq!(rt.state.scene, DemoScene::Analyst);
         assert_eq!(rt.state.sent, 0, "scene switch resets the stream");
         let frames = run_hands_off(&mut rt, 5000);
-        assert!(frames > 10, "ops replay frames by itself: {frames}");
-        assert_eq!(rt.state.sent, ops_program::OPS_PROGRAM.len());
-        assert_eq!(rt.state.phase, Phase::Done, "ops edit applied too");
+        assert!(frames > 10, "analyst replay frames by itself: {frames}");
+        assert_eq!(rt.state.sent, analyst_program::ANALYST_PROGRAM.len());
+        assert_eq!(rt.state.phase, Phase::Done, "analyst edit applied too");
         assert!(rt.state.ui.controller.finished());
         assert!(
             rt.next_wake().is_none(),
-            "ops replay rests with no wake: {:?}",
+            "analyst replay rests with no wake: {:?}",
             rt.next_wake()
         );
         // The edit landed (updated heading is in the tree).
         assert!(
-            has_label(&rt, |n| n.contains("service health · updated")),
-            "ops edit heading rendered"
+            has_label(&rt, |n| n.contains("Refined conclusion")),
+            "analyst edit refined conclusion rendered"
         );
     }
 
-    /// Header scene toggle: tapping "Ops dashboard" switches the
+    /// Header scene toggle: tapping "Analyst" switches the
     /// program and restarts streaming; tapping back restores travel.
     #[test]
     fn header_scene_toggle_switches_program() {
         let mut rt = replay_runtime();
         rt.frame(0.0);
         assert_eq!(rt.state.scene, DemoScene::Travel);
-        tap(&mut rt, "scene-ops");
-        assert_eq!(rt.state.scene, DemoScene::Ops, "toggle to ops");
+        tap(&mut rt, "scene-analyst");
+        assert_eq!(rt.state.scene, DemoScene::Analyst, "toggle to analyst");
         assert_eq!(rt.state.phase, Phase::Streaming);
         // Restarted from zero: the tap's own frames may already have
         // streamed the first chunk, but not the whole program.
         assert!(
-            rt.state.sent < ops_program::OPS_PROGRAM.len(),
-            "ops stream restarted: {} bytes in",
+            rt.state.sent < analyst_program::ANALYST_PROGRAM.len(),
+            "analyst stream restarted: {} bytes in",
             rt.state.sent
         );
         tap(&mut rt, "scene-travel");
@@ -1539,9 +1967,9 @@ mod tests {
         );
     }
 
-    /// Native mid-stream interaction: `2` switches the scene while
+    /// Native mid-stream interaction: `1` switches the scene while
     /// the travel replay is still arriving (the stream continues
-    /// hands-off to the ops edit), `r` restarts, and none of these
+    /// hands-off to the analyst edit), `r` restarts, and none of these
     /// keys are eaten from a focused text field — they type there.
     #[test]
     fn scene_shortcuts_switch_midstream_and_never_eat_typed_keys() {
@@ -1557,23 +1985,23 @@ mod tests {
             "travel streaming mid-flight ({} bytes)",
             rt.state.sent
         );
-        press(&mut rt, rune::Key::Text("2".into()));
-        assert_eq!(rt.state.scene, DemoScene::Ops, "`2` switched scene");
+        press(&mut rt, rune::Key::Text("1".into()));
+        assert_eq!(rt.state.scene, DemoScene::Analyst, "`1` switched scene");
         assert_eq!(rt.state.phase, Phase::Streaming);
         let frames = run_hands_off(&mut rt, 5000);
-        assert!(frames > 10, "ops replay frames by itself: {frames}");
-        assert_eq!(rt.state.sent, ops_program::OPS_PROGRAM.len());
-        assert_eq!(rt.state.phase, Phase::Done, "ops edit applied");
+        assert!(frames > 10, "analyst replay frames by itself: {frames}");
+        assert_eq!(rt.state.sent, analyst_program::ANALYST_PROGRAM.len());
+        assert_eq!(rt.state.phase, Phase::Done, "analyst edit applied");
         assert!(
-            has_label(&rt, |n| n.contains("service health · updated")),
-            "ops edit rendered after shortcut switch"
+            has_label(&rt, |n| n.contains("Refined conclusion")),
+            "analyst edit rendered after shortcut switch"
         );
         // `r` restarts the current scene's replay from zero.
         press(&mut rt, rune::Key::Text("r".into()));
-        assert_eq!(rt.state.scene, DemoScene::Ops);
+        assert_eq!(rt.state.scene, DemoScene::Analyst);
         assert_eq!(rt.state.phase, Phase::Streaming);
         assert!(
-            rt.state.sent < ops_program::OPS_PROGRAM.len(),
+            rt.state.sent < analyst_program::ANALYST_PROGRAM.len(),
             "restarted near zero: {} bytes",
             rt.state.sent
         );
@@ -1581,6 +2009,8 @@ mod tests {
         // Focused-field guard: typing `2` into the name field must
         // type, not switch. After blur the same key switches.
         let mut s = init();
+        s.scene = DemoScene::Travel;
+        s.scene = DemoScene::Travel;
         s.phase = Phase::Held;
         push_up_to(&mut s, program::PROGRAM.len() * 93 / 100);
         let mut rt = Runtime::new(
@@ -1614,7 +2044,7 @@ mod tests {
         press(&mut rt, rune::Key::Text("2".into()));
         assert_eq!(
             rt.state.scene,
-            DemoScene::Ops,
+            DemoScene::Contract,
             "unfocused `2` switches scene"
         );
     }
@@ -1643,6 +2073,8 @@ mod tests {
         }
         fn complete_at(size: (f32, f32)) -> Runtime<State> {
             let mut s = init();
+            s.scene = DemoScene::Travel;
+            s.source_open = true;
             let total = s.source().len();
             push_up_to(&mut s, total);
             s.phase = Phase::Done;
@@ -1690,7 +2122,12 @@ mod tests {
         // Header controls stay inside the 700px window (they wrap
         // rather than overflowing off the right edge), and the
         // active scene button is marked, not only colored.
-        for frag in ["scene-travel", "scene-ops", "scene-gallery", "play-replay"] {
+        for frag in [
+            "scene-travel",
+            "scene-analyst",
+            "scene-gallery",
+            "play-replay",
+        ] {
             let b = bounds_of(&narrow_rt, frag);
             assert!(
                 b[0] >= 0.0 && b[0] + b[2] <= 700.5,
@@ -1763,6 +2200,7 @@ mod tests {
         let (base, mut server) = spawn_fixture();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut s = init();
+            s.scene = DemoScene::Travel;
             s.phase = Phase::Idle;
             s.endpoint = TextEdit::new(format!("{base}/raw"));
             let mut rt = Runtime::new(
@@ -1805,12 +2243,13 @@ mod tests {
     /// `/ops/sse` deltas + edit + done complete hands-off and the
     /// incremental edit lands.
     #[test]
-    fn ops_sse_stream_completes_hands_off() {
+    fn analyst_sse_stream_completes_hands_off() {
         let (base, mut server) = spawn_fixture();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut s = init();
+            s.scene = DemoScene::Travel;
             s.phase = Phase::Idle;
-            s.scene = DemoScene::Ops;
+            s.scene = DemoScene::Analyst;
             s.endpoint = TextEdit::new(format!("{base}/ops/sse"));
             let mut rt = Runtime::new(
                 s,
@@ -1830,23 +2269,23 @@ mod tests {
                 let wait = rt.next_wake().unwrap_or_default();
                 rt.frame(wait.as_secs_f64().max(0.001));
             }
-            assert!(rt.state.transport.is_none(), "ops transport finished");
-            assert!(rt.state.net_done, "ops SSE reached done");
-            assert!(rt.state.net_error.is_none(), "clean ops SSE");
+            assert!(rt.state.transport.is_none(), "analyst transport finished");
+            assert!(rt.state.net_done, "analyst SSE reached done");
+            assert!(rt.state.net_error.is_none(), "clean analyst SSE");
             assert!(rt.state.ui.controller.finished());
             assert!(
                 rt.state
                     .ui
                     .controller
                     .source()
-                    .contains("Window guidance changed upstream"),
+                    .contains("not resent by this edit"),
                 "ops edit event merged into the document"
             );
             assert!(
-                has_label(&rt, |n| n.contains("service health · updated")),
-                "ops edit heading rendered after SSE"
+                has_label(&rt, |n| n.contains("Refined conclusion")),
+                "analyst edit heading rendered after SSE"
             );
-            assert!(rt.next_wake().is_none(), "at rest after ops SSE");
+            assert!(rt.next_wake().is_none(), "at rest after analyst SSE");
         }));
         let _ = server.kill();
         let _ = server.wait();
@@ -1863,6 +2302,8 @@ mod tests {
     fn midstream_form_state_survives_stream_edit_and_resend() {
         use openui_lang::Value;
         let mut s = init();
+        s.scene = DemoScene::Travel;
+        s.scene = DemoScene::Travel;
         s.phase = Phase::Held;
         push_up_to(&mut s, program::PROGRAM.len() * 93 / 100);
         let mut rt = Runtime::new(
@@ -1954,6 +2395,7 @@ mod tests {
         let (base, mut server) = spawn_fixture();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut s = init();
+            s.scene = DemoScene::Travel;
             s.phase = Phase::Held;
             push_up_to(&mut s, program::PROGRAM.len());
             let mut rt = Runtime::new(
@@ -2081,6 +2523,8 @@ mod tests {
     #[test]
     fn space_types_in_focused_field_and_only_pauses_when_unfocused() {
         let mut s = init();
+        s.scene = DemoScene::Travel;
+        s.scene = DemoScene::Travel;
         s.phase = Phase::Held;
         push_up_to(&mut s, program::PROGRAM.len() * 93 / 100);
         let mut rt = Runtime::new(
@@ -2153,6 +2597,7 @@ mod tests {
         use std::time::Duration;
         let t = 10.0;
         let mut s = init();
+        s.scene = DemoScene::Travel;
         for phase in [Phase::Done, Phase::Idle, Phase::Held] {
             s.phase = phase;
             assert_eq!(
@@ -2229,6 +2674,7 @@ mod tests {
 
         let s = State {
             phase: Phase::Idle,
+            scene: DemoScene::Travel,
             ..Default::default()
         };
         let mut rt = Runtime::new(
@@ -2264,6 +2710,7 @@ mod tests {
             next_at: 0.0,
             edit_at: 0.0,
             last_event: String::new(),
+            scene: DemoScene::Travel,
             ..Default::default()
         };
         // Stream most of the program (form present), hold before the end.
@@ -2366,6 +2813,7 @@ mod tests {
             next_at: 0.0,
             edit_at: 0.0,
             last_event: String::new(),
+            scene: DemoScene::Travel,
             ..Default::default()
         };
         push_up_to(&mut s, program::PROGRAM.len());
@@ -2559,6 +3007,7 @@ mod tests {
                 next_at: 0.0,
                 edit_at: 0.0,
                 last_event: String::new(),
+                scene: DemoScene::Travel,
                 ..Default::default()
             };
             s.endpoint = TextEdit::new(format!("{base}/raw"));
@@ -2701,6 +3150,7 @@ mod tests {
                 next_at: 0.0,
                 edit_at: 0.0,
                 last_event: String::new(),
+                scene: DemoScene::Travel,
                 ..Default::default()
             };
             push_up_to(&mut s, program::PROGRAM.len());
@@ -2858,6 +3308,7 @@ mod tests {
             next_at: 0.0,
             edit_at: 0.0,
             last_event: String::new(),
+            scene: DemoScene::Travel,
             ..Default::default()
         };
         push_up_to(&mut s, program::PROGRAM.len());
@@ -2941,6 +3392,7 @@ mod tests {
             next_at: 0.0,
             edit_at: 0.0,
             last_event: String::new(),
+            scene: DemoScene::Travel,
             ..Default::default()
         };
         push_up_to(&mut s, program::PROGRAM.len());
@@ -2972,6 +3424,7 @@ mod tests {
                 next_at: 0.0,
                 edit_at: 0.0,
                 last_event: String::new(),
+                scene: DemoScene::Travel,
                 ..Default::default()
             };
             push_up_to(&mut s, program::PROGRAM.len());
@@ -3113,6 +3566,7 @@ mod tests {
                 next_at: 0.0,
                 edit_at: 0.0,
                 last_event: String::new(),
+                scene: DemoScene::Travel,
                 ..Default::default()
             };
             push_up_to(&mut s, program::PROGRAM.len());
@@ -3190,7 +3644,9 @@ mod tests {
 
     fn complete_runtime(scene: DemoScene, size: (f32, f32)) -> Runtime<State> {
         let mut s = init();
+        s.scene = DemoScene::Travel;
         s.scene = scene;
+        s.source_open = true;
         let total = s.source().len();
         push_up_to(&mut s, total);
         s.phase = Phase::Done;
@@ -3259,7 +3715,7 @@ mod tests {
     /// short window sizes.
     #[test]
     fn source_pane_viewport_sits_below_header_and_sticks_to_bottom() {
-        for scene in [DemoScene::Travel, DemoScene::Ops, DemoScene::Gallery] {
+        for scene in [DemoScene::Travel, DemoScene::Analyst, DemoScene::Gallery] {
             for size in [
                 (1240.0, 820.0),
                 (700.0, 820.0),
@@ -3382,7 +3838,7 @@ mod tests {
                 }
             }
         }
-        for scene in [DemoScene::Travel, DemoScene::Ops, DemoScene::Gallery] {
+        for scene in [DemoScene::Travel, DemoScene::Analyst, DemoScene::Gallery] {
             for size in [(1240.0, 820.0), (700.0, 820.0)] {
                 let rt = complete_runtime(scene, size);
                 let tree = rt.accessibility_json();
@@ -3394,16 +3850,19 @@ mod tests {
                     escapes.len(),
                     escapes.join("\n")
                 );
-                if scene == DemoScene::Ops {
+                if scene == DemoScene::Analyst {
                     // The exact reported fragments now sit inside
                     // their metric row/card.
                     let metric = find_by_key(
                         &tree,
-                        "root/Card@metricsCard#0/MetricIndicatorWithStrikethrough@latencyMetric#0",
+                        "root/Card@kpiCard#0/MetricIndicatorWithStrikethrough@errMetric#0",
                     )
                     .unwrap_or_else(|| panic!("latency metric node"));
                     let mb = node_bounds(metric).expect("metric bounds");
-                    for frag in ["210ms", "p95 latency across services"] {
+                    for frag in [
+                        "0.4% at 14:05",
+                        "payment attempts, peak at 14:15 \u{2014} before the deploy",
+                    ] {
                         let n = find_by_name(&tree, &|x: &str| x == frag)
                             .unwrap_or_else(|| panic!("metric fragment {frag} rendered"));
                         let fb = node_bounds(n).expect("fragment bounds");
@@ -3413,8 +3872,8 @@ mod tests {
                         );
                     }
                     assert!(
-                        has_label(&rt, |n| n.contains("99.95%")),
-                        "availability metric value rendered"
+                        has_label(&rt, |n| n.contains("231 ms peak p95")),
+                        "peak latency metric value rendered"
                     );
                 }
             }
@@ -3427,8 +3886,8 @@ mod tests {
     #[test]
     fn footer_hint_names_active_scene_save_button() {
         for (scene, want, other) in [
-            (DemoScene::Travel, "Save preferences", "Save alerts"),
-            (DemoScene::Ops, "Save alerts", "Save preferences"),
+            (DemoScene::Travel, "Save preferences", "Save thresholds"),
+            (DemoScene::Analyst, "Save thresholds", "Save preferences"),
             (DemoScene::Gallery, "Save gallery picks", "Save preferences"),
         ] {
             let rt = complete_runtime(scene, (1240.0, 820.0));
@@ -3495,16 +3954,16 @@ mod tests {
         );
     }
 
-    /// Key `3` switches to the gallery mid-stream and the gallery
+    /// Key `4` switches to the gallery mid-stream and the gallery
     /// replay then completes hands-off (including its model edit),
     /// resting with no wake pending.
     #[test]
-    fn gallery_replay_completes_hands_off_via_key3() {
+    fn gallery_replay_completes_hands_off_via_key4() {
         let mut rt = replay_runtime();
         rt.on_key = Some(on_key);
         rt.frame(0.0);
-        press(&mut rt, rune::Key::Text("3".into()));
-        assert_eq!(rt.state.scene, DemoScene::Gallery, "`3` switched scene");
+        press(&mut rt, rune::Key::Text("4".into()));
+        assert_eq!(rt.state.scene, DemoScene::Gallery, "`4` switched scene");
         assert_eq!(rt.state.phase, Phase::Streaming);
         let frames = run_hands_off(&mut rt, 8000);
         assert!(frames > 10, "gallery replay frames by itself: {frames}");
@@ -3530,6 +3989,7 @@ mod tests {
         let (base, mut server) = spawn_fixture();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut s = init();
+            s.scene = DemoScene::Travel;
             s.phase = Phase::Idle;
             s.scene = DemoScene::Gallery;
             s.endpoint = TextEdit::new(format!("{base}/gallery/sse"));
@@ -3575,11 +4035,11 @@ mod tests {
         }
     }
 
-    /// Typed-key guard for `3`: with the gallery note field focused,
-    /// `3` types into the draft and does not switch; after blur the
+    /// Typed-key guard for `4`: with the gallery note field focused,
+    /// `4` types into the draft and does not switch; after blur the
     /// same key switches back to travel.
     #[test]
-    fn gallery_key3_types_in_focused_note_and_switches_when_unfocused() {
+    fn gallery_key4_types_in_focused_note_and_switches_when_unfocused() {
         let mut rt = complete_runtime(DemoScene::Gallery, (1240.0, 820.0));
         rt.poll = Some(poll);
         rt.on_key = Some(on_key);
@@ -3591,10 +4051,10 @@ mod tests {
             "note field focused: {}",
             focused(&rt)
         );
-        type_text(&mut rt, "3");
+        type_text(&mut rt, "4");
         assert!(
-            rt.state.ui.edits[&note_key].text.ends_with('3'),
-            "typed 3 landed in the note: {:?}",
+            rt.state.ui.edits[&note_key].text.ends_with('4'),
+            "typed 4 landed in the note: {:?}",
             rt.state.ui.edits[&note_key].text
         );
         assert_eq!(
@@ -3604,11 +4064,11 @@ mod tests {
         );
         rt.update(|_: &mut State, tx: &mut Tx| tx.blur());
         rt.frame(1.0 / 60.0);
-        press(&mut rt, rune::Key::Text("1".into()));
+        press(&mut rt, rune::Key::Text("5".into()));
         assert_eq!(
             rt.state.scene,
             DemoScene::Travel,
-            "unfocused `1` switches scene"
+            "unfocused `5` switches scene"
         );
     }
 
@@ -3902,5 +4362,302 @@ mod tests {
             !rt.state.ui.controller.assets_loading(),
             "all gallery assets settled"
         );
+    }
+
+    /// Mid-stream problem counter regression (spec §2.3/§8.2/§8.3):
+    /// streaming every bundled scene in replay-size chunks must
+    /// report ZERO reportable problems at every step — the raw
+    /// parser list contains transient missing-required/no-root noise
+    /// from forward references, which the controller withholds from
+    /// the reportable list — and zero raw problems once finished.
+    #[test]
+    fn scene_streams_report_zero_problems_throughout() {
+        for scene in DemoScene::all() {
+            let src = scene.program();
+            let mut c = openui_rune::Controller::new();
+            let mut at = 0usize;
+            while at < src.len() {
+                let end = next_boundary(src, at);
+                let last = end >= src.len();
+                c.push_chunk(&src[at..end], last);
+                at = end;
+                let reportable = c.reportable_problems();
+                assert!(
+                    reportable.is_empty(),
+                    "{scene:?}@{at}: reportable problems mid-stream: {:?}",
+                    reportable
+                        .iter()
+                        .map(|p| format!(
+                            "{} stmt={:?} comp={:?} path={:?}: {}",
+                            p.code, p.statement_id, p.component, p.path, p.message
+                        ))
+                        .collect::<Vec<_>>()
+                );
+            }
+            // Resolve the scene's queries like the demo host does,
+            // then the finished program must also be clean raw.
+            let mut s = State {
+                ui: OpenUiState {
+                    controller: c,
+                    ..OpenUiState::new()
+                },
+                scene,
+                ..Default::default()
+            };
+            resolve(&mut s);
+            let raw: Vec<String> =
+                s.ui.controller
+                    .problems()
+                    .iter()
+                    .filter(|p| !p.warning)
+                    .map(|p| {
+                        format!(
+                            "{} stmt={:?} comp={:?} path={:?}: {}",
+                            p.code, p.statement_id, p.component, p.path, p.message
+                        )
+                    })
+                    .collect();
+            assert!(raw.is_empty(), "{scene:?} finished clean: {raw:?}");
+            assert!(
+                s.ui.controller.reportable_problems().is_empty(),
+                "{scene:?} finished reportable clean"
+            );
+        }
+    }
+
+    /// Analyst: a follow-up incremental edit refines the conclusion
+    /// while the user's threshold edits survive byte-for-byte.
+    #[test]
+    fn analyst_edit_refines_conclusion_without_wiping_threshold_edits() {
+        let mut s = State {
+            scene: DemoScene::Analyst,
+            phase: Phase::Held,
+            ..Default::default()
+        };
+        push_up_to(&mut s, analyst_program::ANALYST_PROGRAM.len());
+        // User edits: threshold slider to 420, alert email typed.
+        let slider_key = draft_of_state(&s, "threshold");
+        s.ui.on_field_chosen(
+            Some("thresholds"),
+            "Slider",
+            "threshold",
+            &slider_key,
+            openui_lang::Value::List(vec![openui_lang::Value::Num(420.0)]),
+            Some("$threshold"),
+        );
+        let email_key = draft_of_state(&s, "alertEmail");
+        s.ui.edits
+            .get_mut(&email_key)
+            .expect("email draft")
+            .replace_text("night-ops@example.com".to_string());
+        s.ui.on_field_typed(
+            Some("thresholds"),
+            "Input",
+            "alertEmail",
+            &email_key,
+            Some("$alertEmail"),
+        );
+        // The follow-up edit lands.
+        s.ui.controller
+            .apply_edit(analyst_program::ANALYST_EDIT_PATCH);
+        s.ui.sync_edits();
+        assert_eq!(
+            s.ui.controller.field_value(Some("thresholds"), "threshold"),
+            openui_lang::Value::List(vec![openui_lang::Value::Num(420.0)]),
+            "user threshold survived the edit"
+        );
+        // (The slider's hidden text draft is not its display value;
+        // the runtime value above is what the widget renders.)
+        let _ = slider_key;
+        assert_eq!(s.ui.edits[&email_key].text, "night-ops@example.com");
+        let text = format!("{:?}", s.ui.controller.tree().expect("tree"));
+        assert!(
+            text.contains("Refined conclusion"),
+            "refined conclusion rendered after edit"
+        );
+    }
+
+    /// Contract: the self-correction edit downgrades §7 and fixes the
+    /// verdict while reviewer redline + sign-off edits survive.
+    #[test]
+    fn contract_edit_self_corrects_without_wiping_reviewer_edits() {
+        let mut s = State {
+            scene: DemoScene::Contract,
+            phase: Phase::Held,
+            ..Default::default()
+        };
+        push_up_to(&mut s, contract_program::CONTRACT_PROGRAM.len());
+        // Reviewer edits a redline cell and types their name.
+        let table_key = draft_of_state(&s, "redlines");
+        let cellkey = format!("{table_key}/f1/2");
+        if let Some(edit) = s.ui.edits.get_mut(&cellkey) {
+            edit.replace_text("Cap at 36 months of fees".to_string());
+        }
+        s.ui.on_table_cell_edited_typed(
+            None,
+            "redlines",
+            &table_key,
+            &cellkey,
+            "f1",
+            2,
+            "Cap at 36 months of fees",
+            "string",
+        );
+        let name_key = draft_of_state(&s, "reviewer");
+        s.ui.edits
+            .get_mut(&name_key)
+            .expect("reviewer draft")
+            .replace_text("Priya Shah".to_string());
+        s.ui.on_field_typed(None, "Input", "reviewer", &name_key, Some("$reviewer"));
+        // Self-correction edit lands.
+        s.ui.controller
+            .apply_edit(contract_program::CONTRACT_EDIT_PATCH);
+        s.ui.sync_edits();
+        assert_eq!(
+            s.ui.edits[&name_key].text, "Priya Shah",
+            "sign-off name survived"
+        );
+        let rows_text = format!("{:?}", s.ui.controller.field_value(None, "redlines"));
+        assert!(
+            rows_text.contains("Cap at 36 months of fees"),
+            "reviewer redline survived the edit: {rows_text}"
+        );
+        let text = format!("{:?}", s.ui.controller.tree().expect("tree"));
+        assert!(
+            text.contains("severity: low (corrected)"),
+            "§7 downgraded by the correction"
+        );
+        assert!(
+            text.contains("Synthetic example") || text.contains("not legal advice"),
+            "not-legal-advice framing retained"
+        );
+    }
+
+    fn draft_of_state(s: &State, field: &str) -> String {
+        s.ui.controller
+            .field_instances()
+            .into_iter()
+            .find(|i| i.name == field)
+            .unwrap_or_else(|| panic!("draft for field {field}"))
+            .draft_key
+    }
+
+    /// Refund operator flow end-to-end on the real Runtime: nothing
+    /// runs on load; Approve drives loading → success (with the
+    /// plan's confirmation reaching the host footer); the demo
+    /// simulation switch drives failure → retry → success.
+    #[test]
+    fn refund_approve_drives_loading_success_failure_and_retry() {
+        // --- success path ---
+        let mut rt = complete_runtime(DemoScene::Refund, (1240.0, 820.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.ui.controller.pending_fetch_count(),
+            0,
+            "mutation never runs on scene load"
+        );
+        assert!(
+            has_label(&rt, |n| n.contains("status: idle")
+                || n.contains("Refund status")),
+            "idle status rendered before approval"
+        );
+        tap_scrolled(&mut rt, "approveBtn");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.ui.controller.pending_fetch_count(),
+            1,
+            "approve issued the deferred mutation"
+        );
+        assert!(
+            has_label(&rt, |n| n.contains("Processing refund")),
+            "loading state visibly renders while the host holds the mutation"
+        );
+        // Hands-off: the host deadline completes it with no input.
+        let frames = run_hands_off(&mut rt, 2000);
+        assert!(frames > 0, "mutation completion woke the app by itself");
+        assert!(
+            has_label(&rt, |n| n.contains("Refund issued (simulated)")),
+            "success callout rendered"
+        );
+        assert!(
+            rt.state
+                .last_event
+                .contains("Refund approved for order #4821"),
+            "plan confirmation reached the host after success: {:?}",
+            rt.state.last_event
+        );
+
+        // --- failure → retry path ---
+        let mut rt = complete_runtime(DemoScene::Refund, (1240.0, 820.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        tap_scrolled(&mut rt, "/switch#0");
+        rt.frame(1.0 / 60.0);
+        tap_scrolled(&mut rt, "approveBtn");
+        rt.frame(1.0 / 60.0);
+        let _ = run_hands_off(&mut rt, 2000);
+        assert!(
+            has_label(&rt, |n| n.contains("Refund failed before completion")),
+            "failure callout rendered when the simulation switch is on"
+        );
+        assert!(
+            !rt.state.last_event.contains("Refund approved"),
+            "failed mutation stopped the confirmation: {:?}",
+            rt.state.last_event
+        );
+        // Turn the simulation off and retry with the same button.
+        tap_scrolled(&mut rt, "/switch#0");
+        rt.frame(1.0 / 60.0);
+        tap_scrolled(&mut rt, "approveBtn");
+        rt.frame(1.0 / 60.0);
+        let _ = run_hands_off(&mut rt, 2000);
+        assert!(
+            has_label(&rt, |n| n.contains("Refund issued (simulated)")),
+            "retry succeeds after the switch is turned off"
+        );
+        assert!(
+            rt.state
+                .last_event
+                .contains("Refund approved for order #4821"),
+            "retry confirmation reached the host: {:?}",
+            rt.state.last_event
+        );
+    }
+
+    /// The three headline fixture routes serve their programs over
+    /// real loopback HTTP (raw split mid-multibyte, SSE envelope).
+    #[test]
+    fn headline_fixture_routes_serve_programs() {
+        let (base, mut server) = spawn_fixture();
+        let get = |path: &str| -> String {
+            use std::io::{Read, Write as _};
+            let host = base.strip_prefix("http://").expect("base url");
+            let mut stream = std::net::TcpStream::connect(host).expect("connect fixture");
+            stream
+                .write_all(format!("GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").as_bytes())
+                .expect("write request");
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).expect("read response");
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        for (path, needle) in [
+            ("/analyst/raw", "Why did checkout latency spike?"),
+            ("/analyst/sse", "checkout_metrics"),
+            ("/contract/raw", "Northwind Analytics"),
+            ("/contract/sse", "contract_review"),
+            ("/refund/raw", "Refund order #4821"),
+            ("/refund/sse", "issue_refund"),
+            // Legacy alias still serves the analyst program.
+            ("/ops/raw", "Why did checkout latency spike?"),
+        ] {
+            let body = get(path);
+            assert!(
+                body.contains(needle),
+                "{path} serves its program (needle {needle:?})"
+            );
+        }
+        let _ = server.kill();
+        let _ = server.wait();
     }
 }

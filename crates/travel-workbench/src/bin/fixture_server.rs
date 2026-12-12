@@ -10,8 +10,11 @@
 //!   deliberately inside a multibyte character).
 //! - `GET /sse`       SSE JSON-envelope deltas, heartbeat comments,
 //!   then an `edit` event, then `done`.
-//! - `GET /ops/raw`, `/ops/sse`  the ops-dashboard program in the
-//!   same raw/SSE shapes (for `--program ops` network streaming).
+//! - `GET /analyst/raw`, `/analyst/sse`, `/contract/raw`,
+//!   `/contract/sse`, `/refund/raw`, `/refund/sse` — the three
+//!   headline use-case programs in the same shapes. `/ops/raw` and
+//!   `/ops/sse` remain as aliases of the analyst program (the former
+//!   ops dashboard scene was superseded by Analyst).
 //! - `GET /gallery/raw`, `/gallery/sse`  the gallery program in the
 //!   same shapes (for `--program gallery` network streaming); only
 //!   `/gallery/sse` swaps the embedded media URIs for loopback URLs.
@@ -40,8 +43,16 @@ mod gallery_program {
     include!("../gallery_program.rs");
 }
 
-mod ops_program {
-    include!("../ops_program.rs");
+mod analyst_program {
+    include!("../analyst_program.rs");
+}
+
+mod contract_program {
+    include!("../contract_program.rs");
+}
+
+mod refund_program {
+    include!("../refund_program.rs");
 }
 
 mod program {
@@ -114,10 +125,33 @@ fn handle(mut stream: TcpStream) {
         .to_string();
     match path.as_str() {
         "/raw" => serve_raw(&mut stream, program::PROGRAM),
-        "/ops/raw" => serve_raw(&mut stream, ops_program::OPS_PROGRAM),
+        "/analyst/raw" => serve_raw(&mut stream, analyst_program::ANALYST_PROGRAM),
+        "/contract/raw" => serve_raw(&mut stream, contract_program::CONTRACT_PROGRAM),
+        "/refund/raw" => serve_raw(&mut stream, refund_program::REFUND_PROGRAM),
+        // Legacy alias: the former ops dashboard is now Analyst.
+        "/ops/raw" => serve_raw(&mut stream, analyst_program::ANALYST_PROGRAM),
         "/gallery/raw" => serve_raw(&mut stream, gallery_program::GALLERY_PROGRAM),
         "/sse" => serve_sse(&mut stream),
-        "/ops/sse" => serve_sse_ops(&mut stream),
+        "/analyst/sse" => serve_sse_program(
+            &mut stream,
+            analyst_program::ANALYST_PROGRAM,
+            analyst_program::ANALYST_EDIT_PATCH,
+        ),
+        "/contract/sse" => serve_sse_program(
+            &mut stream,
+            contract_program::CONTRACT_PROGRAM,
+            contract_program::CONTRACT_EDIT_PATCH,
+        ),
+        "/refund/sse" => serve_sse_program(
+            &mut stream,
+            refund_program::REFUND_PROGRAM,
+            refund_program::REFUND_EDIT_PATCH,
+        ),
+        "/ops/sse" => serve_sse_program(
+            &mut stream,
+            analyst_program::ANALYST_PROGRAM,
+            analyst_program::ANALYST_EDIT_PATCH,
+        ),
         "/gallery/sse" => serve_sse_gallery(&mut stream),
         "/sse-lines" => serve_sse_lines(&mut stream),
         "/sse-garbled" => serve_sse_garbled(&mut stream),
@@ -340,12 +374,9 @@ fn serve_sse_gallery(stream: &mut TcpStream) {
     );
 }
 
-/// The ops program over the same SSE envelope shape as `/sse`.
-fn serve_sse_ops(stream: &mut TcpStream) {
-    serve_sse_events(
-        stream,
-        sse_events_for(ops_program::OPS_PROGRAM, ops_program::OPS_EDIT_PATCH),
-    );
+/// A demo program over the same SSE envelope shape as `/sse`.
+fn serve_sse_program(stream: &mut TcpStream, src: &str, edit_patch: &str) {
+    serve_sse_events(stream, sse_events_for(src, edit_patch));
 }
 
 /// SSE hostile to the framing: junk events interleaved with the real

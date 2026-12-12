@@ -20,8 +20,10 @@ fn demo_scenes() -> Vec<(String, String)> {
     );
     [
         ("T", format!("{base}/program.rs")),
-        ("O", format!("{base}/ops_program.rs")),
+        ("A", format!("{base}/analyst_program.rs")),
         ("G", format!("{base}/gallery_program.rs")),
+        ("C", format!("{base}/contract_program.rs")),
+        ("R", format!("{base}/refund_program.rs")),
     ]
     .into_iter()
     .map(|(tag, path)| {

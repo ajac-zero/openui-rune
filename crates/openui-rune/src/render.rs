@@ -875,10 +875,27 @@ fn render_named<S: HostState + 'static>(
             r.child(c)
         }
         "MetricIndicatorInline" | "MetricIndicatorWithStrikethrough" => {
-            let (glyph, glyph_color) = match trend_word(el).as_str() {
-                "up" | "positive" | "increase" | "upward" => ("▲ ", pal.accent(4)),
-                "down" | "negative" | "decrease" | "downward" => ("▼ ", pal.accent(2)),
-                _ => ("", pal.t.text),
+            // Glyph follows direction; color follows sentiment when
+            // the trend carries one — a *rising* latency or error
+            // rate is bad news and must not render green just for
+            // pointing up. Without sentiment, legacy behavior keeps
+            // up=green / down=red.
+            let (direction, sentiment) = trend_parts(el);
+            let glyph = match direction.as_str() {
+                "up" | "increase" | "upward" => "▲ ",
+                "down" | "decrease" | "downward" => "▼ ",
+                "positive" => "▲ ",
+                "negative" => "▼ ",
+                _ => "",
+            };
+            let glyph_color = match sentiment.as_str() {
+                "negative" | "bad" | "warning" | "down" | "decrease" => pal.accent(2),
+                "positive" | "good" | "up" | "increase" => pal.accent(4),
+                _ => match direction.as_str() {
+                    "up" | "positive" | "increase" | "upward" => pal.accent(4),
+                    "down" | "negative" | "decrease" | "downward" => pal.accent(2),
+                    _ => pal.t.text,
+                },
             };
             let mut r = row()
                 .key(key.to_string())
@@ -950,14 +967,22 @@ fn render_named<S: HostState + 'static>(
 /// The pinned schema types `trend` as an object; read its direction
 /// word from the map (a plain string trend is also accepted for
 /// robustness, though the runtime's schema validation drops those).
-fn trend_word(el: &Element) -> String {
+/// `(direction, sentiment)` from a trend prop: a string trend is a
+/// direction with legacy sentiment; a map may carry both keys
+/// (`{direction: "up", sentiment: "negative"}` = rising, bad).
+fn trend_parts(el: &Element) -> (String, String) {
     match el.props.get("trend") {
-        Some(Value::Str(t)) => t.clone(),
-        Some(Value::Map(m)) => ["direction", "trend", "type", "value", "sentiment"]
-            .iter()
-            .find_map(|k| m.get(*k).map(value_display))
-            .unwrap_or_default(),
-        _ => String::new(),
+        Some(Value::Str(t)) => (t.clone(), String::new()),
+        Some(Value::Map(m)) => {
+            let get = |k: &str| m.get(k).map(value_display).unwrap_or_default();
+            let direction = ["direction", "trend", "type", "value"]
+                .iter()
+                .map(|k| get(k))
+                .find(|v| !v.is_empty())
+                .unwrap_or_default();
+            (direction, get("sentiment"))
+        }
+        _ => (String::new(), String::new()),
     }
 }
 
@@ -3019,6 +3044,28 @@ fn render_editable_table<S: HostState + 'static>(
     let draft_key = inst_for(vp, key)
         .map(|i| i.draft_key.clone())
         .unwrap_or_else(|| key.to_string());
+    // Column shares follow content: long-text (string) columns get
+    // up to ~3.5x a short column's share, so prose cells stay
+    // readable instead of clipping mid-sentence in an equal third.
+    // Recomputed per render from current cell values/drafts.
+    let col_weights: Vec<f32> = (0..headers.len())
+        .map(|ci| {
+            let ty = col_types.get(ci).map(String::as_str).unwrap_or("");
+            if ty.eq_ignore_ascii_case("select")
+                || ty.eq_ignore_ascii_case("number")
+                || ty.eq_ignore_ascii_case("date")
+            {
+                return 1.0;
+            }
+            let max_len = rows
+                .iter()
+                .filter_map(|(_, vals)| vals.get(ci))
+                .map(|v| value_display(v).chars().count())
+                .max()
+                .unwrap_or(0);
+            ((max_len as f32) / 28.0).clamp(1.0, 3.5)
+        })
+        .collect();
     let mut c = col()
         .key(key.to_string())
         .role("table")
@@ -3030,7 +3077,7 @@ fn render_editable_table<S: HostState + 'static>(
         hr = hr.child(
             col()
                 .key(format!("{key}/h#{i}"))
-                .grow(1.0)
+                .grow(col_weights.get(i).copied().unwrap_or(1.0))
                 .shrink()
                 .min_w(0.0)
                 .child(txt(pal, h.clone(), type_::LABEL, pal.t.text_secondary)),
@@ -3053,15 +3100,35 @@ fn render_editable_table<S: HostState + 'static>(
             let rid_c = rid.clone();
             let seed2 = seed.clone();
             let col_type2 = col_type.clone();
-            let inp = text_input(edit, type_::BODY)
+            // String cells are multiline editors: long prose wraps
+            // and the box grows with estimated lines (capped), so
+            // the whole value is inspectable/editable in place
+            // instead of scrolling sideways under the caret.
+            // Number/date cells stay single-line.
+            let is_text_col = !(col_type.eq_ignore_ascii_case("number")
+                || col_type.eq_ignore_ascii_case("date")
+                || col_type.eq_ignore_ascii_case("select"));
+            let est_lines = if is_text_col {
+                edit.text
+                    .split('\n')
+                    .map(|l| ((l.chars().count() as f32) / 30.0).ceil().max(1.0) as usize)
+                    .sum::<usize>()
+                    .clamp(1, 6)
+            } else {
+                1
+            };
+            let mut inp = text_input(edit, type_::BODY)
                 .key(cellkey.clone())
                 .label(format!("{rid} column {ci}"))
                 .role("textbox")
-                .single_line()
-                .grow(1.0)
+                .grow(col_weights.get(ci).copied().unwrap_or(1.0))
                 .shrink()
                 .min_w(0.0)
-                .h(30.0)
+                .h(if is_text_col {
+                    (est_lines as f32 * 20.0 + 12.0).max(32.0)
+                } else {
+                    30.0
+                })
                 .px(6.0)
                 .radius(6.0)
                 .fill(pal.t.control_off)
@@ -3090,6 +3157,9 @@ fn render_editable_table<S: HostState + 'static>(
                         &col_type2,
                     );
                 });
+            if !is_text_col {
+                inp = inp.single_line();
+            }
             let _ = ri;
             let options = col_options.get(ci).cloned().unwrap_or_default();
             if col_type.eq_ignore_ascii_case("select") && !options.is_empty() {
