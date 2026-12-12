@@ -4323,7 +4323,10 @@ mod tests {
                     "{scene:?}@{at}: reportable problems mid-stream: {:?}",
                     reportable
                         .iter()
-                        .map(|p| format!("{} {}", p.code, p.message))
+                        .map(|p| format!(
+                            "{} stmt={:?} comp={:?} path={:?}: {}",
+                            p.code, p.statement_id, p.component, p.path, p.message
+                        ))
                         .collect::<Vec<_>>()
                 );
             }
@@ -4343,7 +4346,12 @@ mod tests {
                     .problems()
                     .iter()
                     .filter(|p| !p.warning)
-                    .map(|p| format!("{} {}", p.code, p.message))
+                    .map(|p| {
+                        format!(
+                            "{} stmt={:?} comp={:?} path={:?}: {}",
+                            p.code, p.statement_id, p.component, p.path, p.message
+                        )
+                    })
                     .collect();
             assert!(raw.is_empty(), "{scene:?} finished clean: {raw:?}");
             assert!(

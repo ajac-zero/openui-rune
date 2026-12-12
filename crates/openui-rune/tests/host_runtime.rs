@@ -414,3 +414,370 @@ fn custom_library_function_is_the_documented_dependency_gap() {
         c.reportable_problems()
     );
 }
+
+#[test]
+fn deferred_query_survives_unrelated_edit_and_equivalent_resend() {
+    let program = "q = Query(\"trip_data\", {}, {v: [\"default\"]})\nroot = Stack([t, note], \"column\", \"m\")\nt = TextContent(\"v=\" + q.v, \"default\")\nnote = TextContent(\"hello\", \"default\")\n";
+    let mut c = Controller::new();
+    c.set_source(program, true);
+    assert_eq!(c.pending_fetch_count(), 1, "query issued at stream end");
+    let (dgen, id) = (
+        c.generation(),
+        match c.pending_fetches()[0] {
+            Effect::Fetch { id, .. } => id,
+            _ => unreachable!(),
+        },
+    );
+    // Unrelated model edit lands while the host still holds the fetch.
+    c.apply_edit("note = TextContent(\"changed\", \"default\")\n");
+    assert_eq!(
+        c.pending_fetch_count(),
+        1,
+        "no duplicate fetch after unrelated edit"
+    );
+    assert_eq!(
+        match c.pending_fetches()[0] {
+            Effect::Fetch { id, .. } => id,
+            _ => unreachable!(),
+        },
+        id,
+        "same fetch survives the edit (runtime did not reissue)"
+    );
+    assert!(c.complete_fetch(
+        dgen,
+        id,
+        FetchOutcome::Value(Value::from_json(&serde_json::json!({"v": ["live"]}))),
+        &["trip_data".to_string()],
+        100,
+    ));
+    assert!(
+        tree_text(c.tree().unwrap()).contains("live"),
+        "answer landed after edit"
+    );
+
+    // Equivalent full re-send: again the same single fetch, no duplicate.
+    let mut c = Controller::new();
+    c.set_source(program, true);
+    let id = match c.pending_fetches()[0] {
+        Effect::Fetch { id, .. } => id,
+        _ => unreachable!(),
+    };
+    c.set_source(program, true);
+    assert_eq!(
+        c.pending_fetch_count(),
+        1,
+        "equivalent resend must not duplicate"
+    );
+    assert_eq!(
+        match c.pending_fetches()[0] {
+            Effect::Fetch { id, .. } => id,
+            _ => unreachable!(),
+        },
+        id
+    );
+    assert!(c.complete_fetch(
+        c.generation(),
+        id,
+        FetchOutcome::Value(Value::from_json(&serde_json::json!({"v": ["live2"]}))),
+        &["trip_data".to_string()],
+        100,
+    ));
+    assert!(tree_text(c.tree().unwrap()).contains("live2"));
+    assert!(!c.complete_fetch(
+        c.generation(),
+        id,
+        FetchOutcome::Value(Value::Null),
+        &[],
+        101,
+    ));
+}
+
+#[test]
+fn changed_query_args_reissue_and_stale_answer_is_discarded() {
+    let mut c = Controller::new();
+    c.set_source(
+        "q = Query(\"trip_data\", {x: 1}, {v: [\"d1\"]})\nroot = Stack([t], \"column\", \"m\")\nt = TextContent(\"v=\" + q.v, \"default\")\n",
+        true,
+    );
+    let old_id = match c.pending_fetches()[0] {
+        Effect::Fetch { id, .. } => id,
+        _ => unreachable!(),
+    };
+    c.apply_edit("q = Query(\"trip_data\", {x: 2}, {v: [\"d1\"]})\n");
+    assert_eq!(
+        c.pending_fetch_count(),
+        2,
+        "changed args reissue a fresh fetch"
+    );
+    // Completing the stale id is accepted into the void: the runtime
+    // discards it (stale arguments, spec section 6.1).
+    assert!(c.complete_fetch(
+        c.generation(),
+        old_id,
+        FetchOutcome::Value(Value::from_json(&serde_json::json!({"v": ["stale"]}))),
+        &["trip_data".to_string()],
+        100,
+    ));
+    assert!(
+        !tree_text(c.tree().unwrap()).contains("stale"),
+        "stale answer discarded"
+    );
+    let new_id = match c.pending_fetches()[0] {
+        Effect::Fetch { id, .. } => id,
+        _ => unreachable!(),
+    };
+    assert_ne!(new_id, old_id);
+    assert!(c.complete_fetch(
+        c.generation(),
+        new_id,
+        FetchOutcome::Value(Value::from_json(&serde_json::json!({"v": ["fresh"]}))),
+        &["trip_data".to_string()],
+        101,
+    ));
+    assert!(tree_text(c.tree().unwrap()).contains("fresh"));
+}
+
+#[test]
+fn pending_fetch_for_deleted_statement_is_pruned_on_edit() {
+    let mut c = Controller::new();
+    c.set_source(
+        "q = Query(\"trip_data\", {}, {v: [\"d\"]})\nroot = Stack([t], \"column\", \"m\")\nt = TextContent(\"v=\" + q.v, \"default\")\n",
+        true,
+    );
+    assert_eq!(c.pending_fetch_count(), 1);
+    c.apply_edit("q = null\nroot = Stack([n], \"column\", \"m\")\nn = TextContent(\"no query\", \"default\")\n");
+    assert_eq!(
+        c.pending_fetch_count(),
+        0,
+        "orphaned fetch pruned, not stranded"
+    );
+}
+
+#[test]
+fn deferred_mutation_survives_unrelated_edit_and_resend_without_duplicate() {
+    // Unrelated edit while loading: the waiting plan must still resume.
+    let mut c = loaded_mutation();
+    press_approve(&mut c);
+    let (dgen, id) = (
+        c.generation(),
+        match c.pending_fetches()[0] {
+            Effect::Fetch { id, .. } => id,
+            _ => unreachable!(),
+        },
+    );
+    c.apply_edit("statusText = TextContent(\"state=\" + refund.status, \"default\")\n");
+    assert_eq!(
+        c.pending_fetch_count(),
+        1,
+        "mutation fetch survives unrelated edit"
+    );
+    assert_eq!(
+        match c.pending_fetches()[0] {
+            Effect::Fetch { id, .. } => id,
+            _ => unreachable!(),
+        },
+        id
+    );
+    assert!(tree_text(c.tree().unwrap()).contains("state=loading"));
+    assert!(c.complete_fetch(
+        dgen,
+        id,
+        FetchOutcome::Value(Value::from_json(&serde_json::json!({"receipt": "RF-9"}))),
+        &["issue_refund".to_string()],
+        100,
+    ));
+    let events = c.drain_events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, HostEvent::ToAssistant { .. }))
+            .count(),
+        1,
+        "waiting plan resumed exactly once after edit: {events:?}"
+    );
+
+    // Equivalent full re-send while loading: no duplicate mutation run.
+    let mut c = loaded_mutation();
+    press_approve(&mut c);
+    let id = match c.pending_fetches()[0] {
+        Effect::Fetch { id, .. } => id,
+        _ => unreachable!(),
+    };
+    c.set_source(MUTATION_PROGRAM, true);
+    assert_eq!(
+        c.pending_fetch_count(),
+        1,
+        "resend must not re-run the mutation"
+    );
+    assert_eq!(
+        match c.pending_fetches()[0] {
+            Effect::Fetch { id, .. } => id,
+            _ => unreachable!(),
+        },
+        id,
+        "same mutation fetch after resend"
+    );
+    assert!(c.complete_fetch(
+        c.generation(),
+        id,
+        FetchOutcome::Value(Value::from_json(&serde_json::json!({"receipt": "RF-10"}))),
+        &["issue_refund".to_string()],
+        100,
+    ));
+    assert_eq!(
+        c.drain_events()
+            .iter()
+            .filter(|e| matches!(e, HostEvent::ToAssistant { .. }))
+            .count(),
+        1,
+        "plan resumed exactly once after resend"
+    );
+}
+
+#[test]
+fn mixed_genuine_and_unresolved_required_errors_attribute_per_prop() {
+    // Mid-stream: a completed Slider genuinely missing /max reports,
+    // while FormControl's /input (forward reference) is withheld.
+    let mut c = Controller::new();
+    c.set_source(
+        "root = Stack([sl, fc], \"column\", \"m\")\nsl = Slider(\"s\", \"discrete\", 0)\nfc = FormControl(\"X\", later)\n",
+        false,
+    );
+    let reportable = c.reportable_problems();
+    assert!(
+        reportable
+            .iter()
+            .any(|p| p.statement_id.as_deref() == Some("sl") && p.path.as_deref() == Some("/max")),
+        "genuine missing /max on completed statement reports mid-stream: {reportable:?}"
+    );
+    assert!(
+        !reportable
+            .iter()
+            .any(|p| p.statement_id.as_deref() == Some("fc")),
+        "unresolved-caused FormControl error withheld: {reportable:?}"
+    );
+
+    // Same statement, two props: /title genuinely absent reports,
+    // /icon (argument references the not-yet-streamed laterIcon) withholds.
+    let mut c = Controller::new();
+    c.set_source(
+        "root = Stack([it], \"column\", \"m\")\nit = IconText(laterIcon)\n",
+        false,
+    );
+    let reportable = c.reportable_problems();
+    assert!(
+        reportable.iter().any(|p| p.statement_id.as_deref() == Some("it")
+            && p.path.as_deref() == Some("/title")),
+        "genuine missing /title reports even though /icon is unresolved-caused: {reportable:?}"
+    );
+    assert!(
+        !reportable
+            .iter()
+            .any(|p| p.path.as_deref() == Some("/icon")),
+        "unresolved-caused /icon withheld per-prop: {reportable:?}"
+    );
+
+    // At stream end both classes report (nothing withheld when finished).
+    let mut c = Controller::new();
+    c.set_source(
+        "root = Stack([it], \"column\", \"m\")\nit = IconText(laterIcon)\n",
+        true,
+    );
+    let reportable = c.reportable_problems();
+    assert!(
+        reportable
+            .iter()
+            .any(|p| p.path.as_deref() == Some("/title"))
+            && reportable
+                .iter()
+                .any(|p| p.path.as_deref() == Some("/icon")),
+        "finished document reports every genuine error: {reportable:?}"
+    );
+}
+
+#[test]
+fn pending_overflow_fails_explicitly_not_silently() {
+    // 70 queries against a 64-fetch bound: 64 stay pending, 6 fail
+    // immediately with a visible tool-error (defaults kept).
+    let mut program = String::new();
+    for i in 0..70 {
+        program.push_str(&format!(
+            "q{i} = Query(\"trip_data\", {{}}, {{v: [{i}]}})\n"
+        ));
+    }
+    program.push_str(
+        "root = Stack([t], \"column\", \"m\")\nt = TextContent(\"v=\" + q0.v, \"default\")\n",
+    );
+    let mut c = Controller::new();
+    c.set_source(&program, true);
+    assert_eq!(c.pending_fetch_count(), openui_rune::MAX_PENDING_FETCHES);
+    let reportable = c.reportable_problems();
+    let capacity_errors: Vec<_> = reportable
+        .iter()
+        .filter(|p| p.code == "tool-error" && p.message.contains("capacity exceeded"))
+        .collect();
+    assert_eq!(
+        capacity_errors.len(),
+        6,
+        "every excess fetch failed explicitly: {capacity_errors:?}"
+    );
+
+    // A mutation issued beyond the bound lands in error status and
+    // stops its plan instead of loading forever.
+    let mut program = String::new();
+    for i in 0..64 {
+        program.push_str(&format!(
+            "q{i} = Query(\"trip_data\", {{}}, {{v: [{i}]}})\n"
+        ));
+    }
+    program.push_str(MUTATION_PROGRAM.strip_prefix("\n").unwrap());
+    let mut c = Controller::new();
+    c.set_source(&program, true);
+    assert_eq!(c.pending_fetch_count(), openui_rune::MAX_PENDING_FETCHES);
+    press_approve(&mut c);
+    let text = tree_text(c.tree().unwrap());
+    assert!(
+        text.contains("status=error") && text.contains("capacity exceeded"),
+        "overflowed mutation surfaces explicit error: {text}"
+    );
+    assert!(
+        c.drain_events().is_empty(),
+        "overflowed mutation stopped its plan"
+    );
+}
+
+#[test]
+fn restart_preserves_report_emission_semantics() {
+    let clean = "root = Stack([t], \"column\", \"m\")\nt = TextContent(\"ok\", \"default\")\n";
+    let dirty = "root = Stack([a], \"column\", \"m\")\na = Slider(\"s\", \"discrete\")\n";
+    let mut c = Controller::new();
+    c.set_source(clean, true);
+    assert!(
+        c.take_problem_report()
+            .expect("initial emission")
+            .is_empty()
+    );
+    assert!(
+        c.take_problem_report().is_none(),
+        "unchanged empty not re-emitted"
+    );
+    // Restart into another clean document: still unchanged empty — silent.
+    c.restart();
+    c.set_source(clean, true);
+    assert!(
+        c.take_problem_report().is_none(),
+        "restart must not re-emit an unchanged empty list"
+    );
+    // Error document emits; restart into clean emits the recovery empty list.
+    c.set_source(dirty, true);
+    let report = c.take_problem_report().expect("error emission");
+    assert!(!report.is_empty());
+    assert!(c.take_problem_report().is_none());
+    c.restart();
+    c.set_source(clean, true);
+    let recovered = c
+        .take_problem_report()
+        .expect("recovery emission after restart");
+    assert!(recovered.is_empty());
+    assert!(c.take_problem_report().is_none());
+}

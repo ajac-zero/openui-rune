@@ -28,9 +28,13 @@ pub const LIBRARY_JSON: &str = include_str!("../library.json");
 pub const MAX_SOURCE_BYTES: usize = 256 * 1024;
 pub const MAX_CHUNKS: usize = 4096;
 pub const MAX_EVENTS: usize = 64;
-/// Upper bound on host fetches awaiting completion at once. Programs are
-/// source-size bounded, so this is a backstop, not an expected limit:
-/// excess fetch effects are dropped (the statement keeps its defaults).
+/// Upper bound on host fetches awaiting completion at once. Programs
+/// are source-size bounded, so this is a backstop, not an expected
+/// limit. A fetch beyond the bound is failed explicitly and
+/// immediately (a `tool-error` delivery: a query keeps its defaults
+/// and reports the error; a mutation lands in `error` status and
+/// stops its waiting plan) — never silently dropped, which would
+/// strand the statement in `loading`/in-flight forever.
 pub const MAX_PENDING_FETCHES: usize = 64;
 
 /// How one host fetch (query or mutation, spec §6.4) completed.
@@ -187,10 +191,12 @@ pub struct Controller {
     events: Vec<HostEvent>,
     pending_fetches: Vec<Effect>,
     assets: assets::AssetStore,
-    /// Bumped whenever the document is replaced wholesale (`restart`,
-    /// `set_source`): any fetch id issued for an older generation is
-    /// stale and its completion is refused, so a slow host answer can
-    /// never land in a newer document (stale-result safety).
+    /// Bumped only by `restart` (a fresh runtime, fetch ids reset):
+    /// any fetch id issued for an older generation is stale and its
+    /// completion is refused, so a slow host answer can never land in
+    /// a newer runtime (stale-result safety). Same-runtime
+    /// replacements (`set_source`/`apply_edit`) keep live fetches —
+    /// see `set_source` for the survival/reissue policy.
     generation: u64,
     /// Host-supplied clock (ms), monotonic-max; passed to the runtime
     /// on delivery so refresh scheduling and `read_at` see real time.
@@ -288,10 +294,13 @@ impl Controller {
         self.pending_fetches.clear();
         self.assets.clear();
         self.generation += 1;
-        // A new stream clears its errors (spec §8.3): the next
-        // `take_problem_report` emits an empty list when the previous
-        // document's last report was non-empty (recovery signal).
-        self.last_report_key = None;
+        // §8.3 emission state deliberately survives the restart: the
+        // next `take_problem_report` emits an empty list exactly when
+        // the previous document's last emitted report was non-empty
+        // (the required recovery signal), and stays silent when it
+        // was already empty (unchanged lists are never re-emitted).
+        // Resetting it here would re-emit an unchanged empty list on
+        // every restart.
     }
 
     pub fn with_policy(policy: Policy) -> Controller {
@@ -416,12 +425,16 @@ impl Controller {
     ///
     /// - `no-root`: while streaming a missing entry is not an error
     ///   (§2.2), and `no-root`/enum checks wait for stream end (§8.2).
-    /// - `missing-required` / `null-required` on a statement whose
-    ///   expression references a still-unresolved name (§2.3: clients
-    ///   SHOULD NOT report required-prop errors caused only by
-    ///   unresolved references), or on the trailing in-progress
-    ///   statement while the parse ends incomplete (its remaining
-    ///   arguments have not arrived).
+    /// - `missing-required` / `null-required` attributed to the
+    ///   *offending prop* whose own argument (transitively)
+    ///   references a still-unresolved name (§2.3: clients SHOULD
+    ///   NOT report required-prop errors caused only by unresolved
+    ///   references), or an absent prop on the trailing in-progress
+    ///   statement (its remaining arguments have not arrived). The
+    ///   attribution is per-prop (problem `path` → the matching
+    ///   component call's argument for that prop), never
+    ///   statement-wide: a genuine missing prop on the same
+    ///   statement as an unresolved-caused one still reports.
     ///
     /// Everything else — scalar `type-mismatch`, unknown components,
     /// `tool-error`, `tool-not-found`, runtime errors, and *all*
@@ -446,47 +459,9 @@ impl Controller {
                     return false;
                 }
                 if matches!(p.code, "missing-required" | "null-required")
-                    && let Some(id) = &p.statement_id
+                    && self.required_is_transient(p, &unresolved, tail_stmt.as_deref())
                 {
-                    if tail_stmt.as_deref() == Some(id.as_str()) {
-                        return false;
-                    }
-                    // Transitive dependence: S → X → … may reach an
-                    // unresolved name (not yet streamed) or the
-                    // in-progress tail statement (parsed only
-                    // partially, so X currently evaluates through a
-                    // dropped/null component). Both are expected
-                    // mid-stream states, not errors in S.
-                    let mut seen: HashSet<String> = HashSet::from([id.clone()]);
-                    let mut queue: Vec<String> = vec![id.clone()];
-                    let mut transient = false;
-                    while let Some(cur) = queue.pop() {
-                        if unresolved.contains(cur.as_str())
-                            || tail_stmt.as_deref() == Some(cur.as_str())
-                        {
-                            transient = true;
-                            break;
-                        }
-                        if let Some(stmt) = parsed.statements.get(&cur) {
-                            stmt.expr().walk(&mut |n| {
-                                let r = match n {
-                                    openui_lang::Node::Ref(r) | openui_lang::Node::Missing(r) => {
-                                        Some(r.as_str())
-                                    }
-                                    openui_lang::Node::Result { name, .. } => Some(name.as_str()),
-                                    _ => None,
-                                };
-                                if let Some(r) = r
-                                    && seen.insert(r.to_string())
-                                {
-                                    queue.push(r.to_string());
-                                }
-                            });
-                        }
-                    }
-                    if transient {
-                        return false;
-                    }
+                    return false;
                 }
                 true
             })
@@ -494,22 +469,158 @@ impl Controller {
             .collect()
     }
 
-    /// The statement at the tail of the source (`name = …` last in the
-    /// text): the one still arriving while `parse_incomplete`.
-    fn tail_statement_id(&self) -> Option<String> {
-        let mut best: Option<(usize, String)> = None;
-        for id in self.runtime.parsed().statements.keys() {
-            let pat = format!("{id} =");
-            if let Some(pos) = self.source.rfind(&pat) {
-                // `name =` must start a statement: start-of-text or
-                // after a newline (references are bare names).
-                let at_line_start = pos == 0 || self.source.as_bytes()[pos - 1] == b'\n';
-                if at_line_start && best.as_ref().is_none_or(|(p, _)| pos > *p) {
-                    best = Some((pos, id.clone()));
+    /// True when a `missing-required`/`null-required` problem is
+    /// caused *only* by mid-stream state, attributed to its offending
+    /// prop: the argument for that prop on the matching component
+    /// call (same statement, same component name) transitively
+    /// reaches an unresolved name or the in-progress tail statement,
+    /// or the prop is absent on the tail statement itself (its
+    /// arguments have not arrived). An absent prop on a completed
+    /// statement, or a prop whose own argument is self-contained, is
+    /// genuine and reports — even when another prop of the same
+    /// statement is unresolved-caused.
+    fn required_is_transient(
+        &self,
+        p: &Problem,
+        unresolved: &HashSet<&str>,
+        tail_stmt: Option<&str>,
+    ) -> bool {
+        let parsed = self.runtime.parsed();
+        let Some(id) = &p.statement_id else {
+            return false;
+        };
+        let Some(stmt) = parsed.statements.get(id) else {
+            return false;
+        };
+        let is_tail = tail_stmt == Some(id.as_str());
+        // The in-progress statement itself is provisional as a whole:
+        // any required problem on it (absent arg, or a present arg
+        // whose nested component is still arriving, e.g.
+        // `IconButton("x", Icon("st…`) can still change with the next
+        // chunk. Per-prop attribution below governs completed
+        // statements, where a genuine absent prop must report.
+        if is_tail {
+            return true;
+        }
+        // Offending prop: last `/`-segment of the problem path,
+        // JSON-Pointer unescaped.
+        let prop = p
+            .path
+            .as_deref()
+            .and_then(|path| path.rsplit('/').next())
+            .map(|s| s.replace("~1", "/").replace("~0", "~"));
+        let mut transient = false;
+        let mut found_call = false;
+        stmt.expr().walk(&mut |n| {
+            let openui_lang::Node::Call(call) = n else {
+                return;
+            };
+            if p.component.as_deref().is_some_and(|c| c != call.name) {
+                return;
+            }
+            found_call = true;
+            let arg = prop.as_deref().and_then(|prop| self.prop_arg(call, prop));
+            match arg {
+                Some(arg) => {
+                    if self.node_reaches_transient(arg, unresolved, tail_stmt) {
+                        transient = true;
+                    }
+                }
+                None => {
+                    // Prop absent (or unattributable path): only the
+                    // in-progress tail statement explains it.
+                    if is_tail {
+                        transient = true;
+                    }
                 }
             }
+        });
+        if !found_call && is_tail {
+            return true;
         }
-        best.map(|(_, id)| id)
+        transient
+    }
+
+    /// The argument node for `prop` on a component call: named when
+    /// the call carries names, else positional via the component's
+    /// parameter order in the library.
+    fn prop_arg<'a>(
+        &self,
+        call: &'a openui_lang::value::Call,
+        prop: &str,
+    ) -> Option<&'a openui_lang::Node> {
+        if let Some(named) = &call.named {
+            return named.iter().find(|(k, _)| k == prop).map(|(_, v)| v);
+        }
+        let pos = self
+            .lib
+            .component(&call.name)?
+            .params
+            .iter()
+            .position(|par| par.name == prop)?;
+        call.args.get(pos)
+    }
+
+    /// True when `node` transitively references (through statement
+    /// expressions) an unresolved name or the tail statement.
+    fn node_reaches_transient(
+        &self,
+        node: &openui_lang::Node,
+        unresolved: &HashSet<&str>,
+        tail_stmt: Option<&str>,
+    ) -> bool {
+        let parsed = self.runtime.parsed();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut queue: Vec<String> = Vec::new();
+        let push_ref = |r: &str, seen: &mut HashSet<String>, queue: &mut Vec<String>| {
+            if seen.insert(r.to_string()) {
+                queue.push(r.to_string());
+            }
+        };
+        node.walk(&mut |n| {
+            let r = match n {
+                openui_lang::Node::Ref(r) | openui_lang::Node::Missing(r) => Some(r.as_str()),
+                openui_lang::Node::Result { name, .. } => Some(name.as_str()),
+                _ => None,
+            };
+            if let Some(r) = r {
+                push_ref(r, &mut seen, &mut queue);
+            }
+        });
+        while let Some(cur) = queue.pop() {
+            if unresolved.contains(cur.as_str()) || tail_stmt == Some(cur.as_str()) {
+                return true;
+            }
+            if let Some(stmt) = parsed.statements.get(&cur) {
+                stmt.expr().walk(&mut |n| {
+                    let r = match n {
+                        openui_lang::Node::Ref(r) | openui_lang::Node::Missing(r) => {
+                            Some(r.as_str())
+                        }
+                        openui_lang::Node::Result { name, .. } => Some(name.as_str()),
+                        _ => None,
+                    };
+                    if let Some(r) = r {
+                        push_ref(r, &mut seen, &mut queue);
+                    }
+                });
+            }
+        }
+        false
+    }
+
+    /// The statement still arriving while `parse_incomplete`: the
+    /// last raw statement by parser span (the pinned parser's own
+    /// `prepare` → `tokenize` → `split` boundaries over the prepared
+    /// source — never a textual search, so legal spacing/indentation
+    /// and `name =` inside multiline strings cannot confuse it).
+    fn tail_statement_id(&self) -> Option<String> {
+        if !self.parse_incomplete {
+            return None;
+        }
+        let prepared = openui_lang::source::prepare(&self.source);
+        let raws = openui_lang::syntax::split(&openui_lang::lex::tokenize(&prepared));
+        raws.last().map(|r| r.id.clone())
     }
 
     /// Spec §8.3 emission: `Some(report)` only when the reportable
@@ -564,15 +675,35 @@ impl Controller {
     }
 
     fn process(&mut self, effects: Vec<Effect>) {
-        for fx in effects {
+        // Worklist: overflowing a fetch delivers an explicit failure
+        // whose own effects (redraw, follow-up fetches) re-enter the
+        // same queue. The guard bounds total work per call.
+        let mut queue: std::collections::VecDeque<Effect> = effects.into();
+        let mut guard = 0usize;
+        while let Some(fx) = queue.pop_front() {
+            guard += 1;
+            if guard > 10_000 {
+                break;
+            }
             match fx {
-                Effect::Fetch { .. } => {
+                Effect::Fetch { id, .. } => {
                     if self.pending_fetches.len() < MAX_PENDING_FETCHES {
                         self.pending_fetches.push(fx);
+                    } else {
+                        // Explicit bounded failure, never a silent
+                        // drop: deliver `tool-error` now so a query
+                        // reports it (keeping defaults) and a mutation
+                        // surfaces `error` + stops its waiting plan,
+                        // instead of loading forever.
+                        let failed = self.runtime.deliver(
+                            id,
+                            Err(ToolError::Failed(format!(
+                                "host fetch capacity exceeded ({MAX_PENDING_FETCHES} fetches already pending); this fetch failed without reaching a tool"
+                            ))),
+                            self.clock_ms,
+                        );
+                        queue.extend(failed);
                     }
-                    // Excess fetches are dropped: the statement keeps
-                    // its defaults/in-flight state degraded, never a
-                    // crash (bounded host work, spec §6.4 spirit).
                 }
                 Effect::Event(ev) => {
                     let event = match ev.kind.as_str() {
@@ -668,18 +799,42 @@ impl Controller {
 
     /// Replace the whole program (CLI/file input, tests). Resets the stream
     /// but keeps the runtime store, so user edits survive a re-send.
-    /// Pending fetches from the superseded program are dropped and the
-    /// generation bumped: a late host answer for the old document can
-    /// never complete a fetch in the new one (stale-result safety).
+    ///
+    /// Pending-fetch policy across a same-runtime replacement
+    /// (`set_source`, and `apply_edit` which merges through it):
+    /// fetches that are still live in the retained runtime survive —
+    /// an unchanged query keeps its in-flight id (the runtime does
+    /// not reissue it) and an in-flight mutation keeps its `Loading`
+    /// entry and its waiting action plan, so an unrelated model edit
+    /// or an equivalent full re-send never strands them and never
+    /// duplicates a side effect. A changed query (tool/args) is
+    /// reissued by the runtime under a new id; completing the old id
+    /// is then discarded by the runtime itself (stale arguments,
+    /// spec §6.1) — that id match is the stale-result fence here.
+    /// Fetches whose statement no longer exists in the new program
+    /// are pruned. Only [`Controller::restart`] (a fresh runtime,
+    /// ids reset) clears every pending fetch and bumps the
+    /// generation that `complete_fetch` fences on.
     pub fn set_source(&mut self, text: &str, complete: bool) {
         self.stream = Stream::new();
         self.source.clear();
         self.chunks = 0;
         self.overflowed = false;
         self.finished = false;
-        self.pending_fetches.clear();
-        self.generation += 1;
         self.push_chunk(text, complete);
+        // Prune fetches for statements the new program dropped;
+        // keep everything the retained runtime can still answer.
+        let parsed = self.runtime.parsed();
+        let live: HashSet<&str> = parsed
+            .queries
+            .iter()
+            .map(|q| q.id.as_str())
+            .chain(parsed.mutations.iter().map(|m| m.id.as_str()))
+            .collect();
+        self.pending_fetches.retain(|fx| match fx {
+            Effect::Fetch { statement, .. } => live.contains(statement.as_str()),
+            _ => true,
+        });
     }
 
     /// Apply a model-style incremental edit: only the changed statements in

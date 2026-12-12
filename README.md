@@ -363,10 +363,25 @@ answer. A host completes them when it can:
   and stop the pass (FIFO): a mutation meanwhile reads `loading` in
   the tree, which is how progress visibly renders.
 - [`Controller::complete_fetch`]: complete one fetch later (async
-  host, timer, worker thread). It is generation-fenced — a
-  completion carrying an older document generation, or an unknown /
-  already-completed id, is refused (`false`, no state change) — so a
-  slow answer can never land in a restarted or re-sent document.
+  host, timer, worker thread). It is generation-fenced across
+  `restart()` (a fresh runtime, ids reset) — a completion carrying
+  an older generation, or an unknown / already-completed id, is
+  refused (`false`, no state change).
+- **Survival across edits and re-sends**: `apply_edit`/`set_source`
+  retain the runtime, and fetches still live in it survive — an
+  unchanged query keeps its in-flight id (no reissue, no duplicate)
+  and an in-flight mutation keeps its waiting action plan, so an
+  unrelated model edit or an equivalent full re-send never strands
+  a deferred completion. A query whose tool/args changed is
+  reissued under a new id and the old answer is discarded by the
+  runtime (stale arguments, spec section 6.1); fetches whose
+  statement was deleted are pruned. Only `restart()` clears the
+  queue wholesale.
+- **Bounded overflow**: at most `MAX_PENDING_FETCHES` (64) fetches
+  await completion. A fetch beyond the bound fails explicitly and
+  immediately with a `tool-error` delivery (queries keep defaults
+  and report it; mutations land in `error` and stop their plan) —
+  never a silent drop that would strand `loading` forever.
 - `NotFound` delivers spec §6.4's `tool-not-found` with the hint
   listing the host's **available** tool names (passed to the
   completion call), never the requested name. `Failed` delivers
