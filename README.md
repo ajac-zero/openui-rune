@@ -284,3 +284,35 @@ macOS windowed/GPU acceptance remains pending real Mac execution.
   remain Partial — see the matrix.
 - Linux software-Vulkan (SwiftShader) captures only; macOS/Windows/GPU
   windows not verified from this environment.
+
+### Wake-ups, hands-off streaming, and pause/step
+
+Rune runs the app's `poll` hook only on frames, and an idle window
+produces no frames, so every timer- or thread-driven state change must
+ask the shell for a wake. The demo does this with `Tx::wake_after` from
+`poll` (replay timer, live network transport at a 30 ms cadence, image
+fetches in flight); when nothing is pending it asks for nothing and the
+process sleeps. Before this was added, a packaged macOS build showed 0%
+and then advanced only when OS events arrived (reported on an M1 Mac).
+Regression tests drive a headless `Runtime` **only by its own
+`next_wake()` deadlines, with no input events**:
+`replay_completes_hands_off_without_any_input`,
+`replay_progress_is_incremental_hands_off`,
+`network_stream_completes_hands_off` and
+`sse_reconnect_after_drop_and_garbled_stream_complete_hands_off`
+(without the `wake_after` call all of them fail). Not proven: behaviour of
+the real macOS event loop itself; the headless runtime models the wake
+contract, it is not the Cocoa loop.
+
+While the replay streams, **Space** pauses/resumes it and **→** steps one
+chunk (also a Pause/Resume button). The half-built native form stays
+fully usable while paused
+(`space_pauses_steps_and_resumes_stream_midstream`).
+`midstream_form_state_survives_stream_edit_and_resend` toggles a
+checkbox, moves the slider and types while the stream is still arriving,
+then checks values and focus survive stream end, the model edit and a
+full re-send of the same form. The fixture server also has
+`/sse-garbled` (junk events, truncated envelopes, 13-byte TCP splits);
+malformed `{"type"…` envelopes are ignored rather than appended to the
+source. No screenshots were regenerated for the pause button (no GPU in
+the authoring sandbox); `evidence/*.png` predate it.

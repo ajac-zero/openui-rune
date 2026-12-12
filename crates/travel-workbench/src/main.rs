@@ -487,6 +487,47 @@ fn next_poll_in(state: &State, t: f64) -> Option<std::time::Duration> {
     wake
 }
 
+/// Native, keyboard-first control over the arriving stream: pause the
+/// replay mid-flight (the half-built native UI stays fully interactive),
+/// resume it, or step it one chunk at a time. Returns true if handled.
+fn toggle_pause(state: &mut State) -> bool {
+    if state.mode != Mode::Replay || state.sent >= program::PROGRAM.len() {
+        return false;
+    }
+    match state.phase {
+        Phase::Streaming => state.phase = Phase::Held,
+        Phase::Held => {
+            state.phase = Phase::Streaming;
+            state.next_at = 0.0;
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn step_once(state: &mut State) -> bool {
+    if state.mode != Mode::Replay
+        || state.phase != Phase::Held
+        || state.sent >= program::PROGRAM.len()
+    {
+        return false;
+    }
+    let end = next_boundary(state.sent);
+    push_up_to(state, end);
+    true
+}
+
+fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
+    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
+        return false;
+    }
+    match &ev.key {
+        rune::Key::Text(t) if t == " " => toggle_pause(state),
+        rune::Key::Right => step_once(state),
+        _ => false,
+    }
+}
+
 fn poll(state: &mut State, t: f64, tx: &mut Tx) -> bool {
     let changed = poll_step(state, t);
     if let Some(d) = next_poll_in(state, t) {
@@ -568,6 +609,12 @@ fn status_line(state: &State) -> String {
     let pct = (state.sent * 100).checked_div(total).unwrap_or(0);
     match state.phase {
         Phase::Idle => "Press Play — deterministic replay, no model or network".to_string(),
+        Phase::Held if state.sent < total => {
+            format!(
+                "⏸ Replay paused at {pct}% ({}) — Space resumes, → steps one chunk · the form below stays fully usable",
+                state.sent
+            )
+        }
         Phase::Streaming | Phase::Held => {
             format!(
                 "● Deterministic replay streaming… {pct}% ({}) — not live AI · try typing in the form below now",
@@ -649,9 +696,28 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .on_press(|s: &mut State, _tx: &mut Tx| restart(s))
         .build(&kit)
         .key("play-replay");
+    let pause_btn = (state.mode == Mode::Replay
+        && state.sent < program::PROGRAM.len()
+        && matches!(state.phase, Phase::Streaming | Phase::Held))
+    .then(|| {
+        let label = if state.phase == Phase::Held {
+            "▶ Resume (Space)"
+        } else {
+            "⏸ Pause (Space)"
+        };
+        Button::new(label)
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Regular)
+            .on_press(|s: &mut State, _tx: &mut Tx| {
+                toggle_pause(s);
+            })
+            .build(&kit)
+            .key("pause-replay")
+    });
     let header = col().key("demo-header").w_full().gap(4.0).px(18.0).pt(14.0)
         .child(row().w_full().gap(12.0).center_y()
             .child(text("Burn the Chat — OpenUI in Rune").font(type_::TITLE).color(t.text).grow(1.0))
+            .children(pause_btn)
             .child(play))
         .child(text("AI answers with a native interface, not a wall of text. The OpenUI source streams in on the right; the real native UI renders on the left, progressively.")
             .font(type_::BODY).color(t.text_secondary).w_full().wrap())
@@ -946,6 +1012,7 @@ fn main() {
             ("showcase", scene_showcase as fn(&mut State)),
         ],
         poll: Some(poll),
+        on_key: Some(on_key),
         ..AppSpec::new(
             "OpenUI Rune — Travel Workbench",
             (1240.0, 820.0),
@@ -1377,6 +1444,50 @@ mod tests {
         if let Err(e) = result {
             std::panic::resume_unwind(e);
         }
+    }
+
+    /// Native mid-stream interaction: Space pauses the arriving stream
+    /// (the app goes fully idle — no wake pending), the half-built form
+    /// stays usable, → steps one chunk, Space resumes to the end.
+    #[test]
+    fn space_pauses_steps_and_resumes_stream_midstream() {
+        let mut rt = replay_runtime();
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        // Run until ~half way, hands-off.
+        while rt.state.sent < program::PROGRAM.len() / 2 {
+            let w = rt.next_wake().expect("stream has wakes");
+            rt.frame(w.as_secs_f64());
+        }
+        press(&mut rt, rune::Key::Text(" ".into()));
+        assert_eq!(rt.state.phase, Phase::Held, "Space pauses");
+        let at = rt.state.sent;
+        // Let in-flight reveal animations settle; then fully idle.
+        for _ in 0..600 {
+            match rt.next_wake() {
+                Some(w) => rt.frame(w.as_secs_f64().max(1.0 / 60.0)),
+                None => break,
+            };
+        }
+        assert!(
+            rt.next_wake().is_none(),
+            "paused stream settles to fully idle: {:?}",
+            rt.next_wake()
+        );
+        rt.frame(5.0);
+        assert_eq!(rt.state.sent, at, "no progress while paused");
+        assert!(status_line(&rt.state).contains("paused"));
+        press(&mut rt, rune::Key::Right);
+        assert!(
+            rt.state.sent > at && rt.state.sent - at <= 40,
+            "→ steps a chunk"
+        );
+        assert_eq!(rt.state.phase, Phase::Held, "still paused after a step");
+        press(&mut rt, rune::Key::Text(" ".into()));
+        assert_eq!(rt.state.phase, Phase::Streaming, "Space resumes");
+        run_hands_off(&mut rt, 5000);
+        assert_eq!(rt.state.phase, Phase::Done);
+        assert_eq!(rt.state.sent, program::PROGRAM.len());
     }
 
     #[test]
