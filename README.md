@@ -1,7 +1,8 @@
 # openui-rune
 
 A reusable, Rune-native renderer for streaming [OpenUI Lang](https://github.com/thesysdev/openui),
-plus a travel-planning workbench demo. AI answers with a native interface, not a wall of
+plus two bundled demo scenes (a Kyoto travel plan and a production
+ops dashboard) streamed through the same paths. AI answers with a native interface, not a wall of
 text: model output streams in as OpenUI source, is parsed/evaluated by a pinned Rust
 runtime, and is drawn as a real Rune element tree you can type into, tab through and
 submit — while the stream is still arriving.
@@ -18,9 +19,16 @@ Anomaly. Third-party pins and licences: [THIRD_PARTY.md](THIRD_PARTY.md).
 - One **Play / Replay** button, an unmistakable streaming status line
   (`● Streaming… 42% — try typing in the form now`), and after the stream a
   host-tool query answer followed by an incremental model-style edit.
+- A **Travel plan / Ops dashboard** toggle (or keys `1` / `2`): the second
+  scene is a service-health dashboard — metric indicators, latency/error
+  charts in tabs, a typed incidents table, an editable service fleet and
+  an alert-preferences form — streamed through the identical replay/SSE
+  machinery. `r` restarts the current scene; `Space`/`→` pause/step.
 
 The replay is deterministic and keyless: no model API, no network. The
-`trip_data` query is answered by a fixed host tool in the demo. A header
+`trip_data` query is answered by a fixed host tool in the demo (the ops
+scene's `ops_metrics` query likewise). First launch always opens on the
+travel replay, hands-off, with no docs needed. A header
 endpoint field plus **Connect / Stop** switches the same window to real
 HTTP streaming (see below); the status line always says which mode is
 live — deterministic replay is never dressed up as a live model.
@@ -49,23 +57,31 @@ live — deterministic replay is never dressed up as a live model.
 
   ```sh
   VK_ICD_FILENAMES=/path/to/vk_swiftshader_icd.json LD_LIBRARY_PATH=/path/to/swiftshader-dir \
-    cargo run -p travel-workbench -- --scene complete --snap evidence/complete.png
+    cargo run -p travel-workbench --bin travel-workbench -- --scene complete --snap evidence/complete.png
   ```
 
-  Without a Vulkan ICD, `--snap` exits with Rune's "no GPU adapter" error;
-  `--tree` captures and all tests still work. Physical-GPU and macOS proof
+  Without a Vulkan ICD, `--snap`/`--tree` exit with Rune's "no GPU
+  adapter" error (the headless Runtime tests still run and assert
+  rendered bounds/labels without any GPU). Physical-GPU and macOS proof
   are not claimed from Linux software rendering.
 
 ## Run
 
 ```sh
-cargo run -p travel-workbench            # windowed demo (auto-starts the replay)
-cargo run -p travel-workbench -- --scene start     # intro + Play button only
-cargo run -p travel-workbench -- --scene streaming # held mid-stream state
-cargo run -p travel-workbench -- --scene complete  # finished stream + query data
-cargo run -p travel-workbench -- --scene edited    # + incremental model edit
-cargo run -p travel-workbench -- --theme light --scene complete --snap /tmp/shot.png
+cargo run -p travel-workbench --bin travel-workbench          # windowed demo (auto-starts the travel replay)
+cargo run -p travel-workbench --bin travel-workbench -- --program ops        # ops dashboard scene instead
+cargo run -p travel-workbench --bin travel-workbench -- --scene start     # intro + Play button only
+cargo run -p travel-workbench --bin travel-workbench -- --scene streaming # held mid-stream state
+cargo run -p travel-workbench --bin travel-workbench -- --scene complete  # finished stream + query data
+cargo run -p travel-workbench --bin travel-workbench -- --scene edited    # + incremental model edit
+cargo run -p travel-workbench --bin travel-workbench -- --scene ops-edited --snap /tmp/ops.png  # ops, after its model edit
+cargo run -p travel-workbench --bin travel-workbench -- --theme light --scene complete --snap /tmp/shot.png
 ```
+
+Capture-only scenes for the ops program: `ops-streaming`, `ops-complete`,
+`ops-edited`. In the window, narrow (<900px) windows stack the source
+pane below the generated UI instead of beside it (headless bounds test
+at 1240px vs 700px).
 
 Headless evidence (SwiftShader Vulkan, Linux): `--snap` PNGs and `--tree`
 JSON under `evidence/` in this repo were captured from the scenes above.
@@ -84,13 +100,15 @@ windowed demo to it.
 
 ```sh
 cargo run -p travel-workbench --bin fixture_server -- --port 18765
-cargo run -p travel-workbench -- --url http://127.0.0.1:18765/sse
+cargo run -p travel-workbench --bin travel-workbench -- --url http://127.0.0.1:18765/sse
+cargo run -p travel-workbench --bin travel-workbench -- --program ops --url http://127.0.0.1:18765/ops/sse
 ```
 
 `--url` (or `OPENUI_STREAM_URL`, or typing in the header field and
 pressing Connect) selects the endpoint; model output never chooses URLs.
 Routes: `/raw` chunked UTF-8, `/sse` JSON-envelope deltas + heartbeat +
-edit + done, `/sse-lines` named events with CRLF/multi-line data,
+edit + done, `/ops/raw` and `/ops/sse` (the ops program, same shapes),
+`/sse-lines` named events with CRLF/multi-line data,
 `/img.png`, `/img-redirect`, `/fail` (HTTP 500), `/drop` (SSE EOF with
 no `done`). This is **real transport of synthetic source, not a live
 model**; the UI labels it "network" honestly.
@@ -145,11 +163,15 @@ retention, slider drag/keyboard, modal backdrop/trap, carousel paging, and
 Reset-while-invalid regressions through the same headless Runtime, plus
 canonical-walk parity for fields inside Carousel/Tabs/Modal/Accordion/
 Table cells, Lucide glyph rendering with unknown-icon diagnostics,
-loopback image loading (pixels/redirect/blocked/404/SVG-failed),
+loopback image loading (pixels/redirect/blocked/404/SVG-decoded),
 DatePicker single+range selection with dirty/pristine model-edit
-policy, EditableTable runtime write-back into submissions, and a
-windowed-path network test (typing during `/raw` transport on the real
-Runtime, cancel fencing, `/fail` keeps prior UI).
+policy, EditableTable runtime write-back into submissions (including
+ISO-date column validation), typed Table formatting, card-block press
+actions, and a windowed-path network test (typing during `/raw`
+transport on the real Runtime, cancel fencing, `/fail` keeps prior UI).
+Demo-level tests add both scenes' hands-off replays, the ops program
+over `/ops/sse`, mid-stream `1`/`2`/`r` scene shortcuts (with the
+focused-field typing guard), and the narrow-window stacked layout.
 
 ## Architecture
 
@@ -172,8 +194,9 @@ model chunks ─► openui-lang Stream ─► Runtime (state/forms/queries/actio
   dispatch to native Rune widgets, canvas charts, table, forms wired to
   `Runtime::set_field`/`act`), `registry` (honest support classification).
 - `crates/travel-workbench` — demo app (host chrome + replay clock + scenes)
-  and the `openui-replay` CLI. The demo UI itself is 100% OpenUI Lang in
-  `src/program.rs`; there is no hand-built parallel dashboard.
+  and the `openui-replay` CLI. Both demo scenes are 100% OpenUI Lang
+  (`src/program.rs` travel, `src/ops_program.rs` ops) streamed through
+  the same replay/SSE paths; there is no hand-built parallel dashboard.
 - `transport` — host-configured HTTP streaming (`StreamConfig`,
   worker thread, bounded channels, generation fencing); hosts pump it
   and feed `Controller::{push_chunk,set_source,apply_edit}`.
@@ -201,12 +224,26 @@ is not a claim of strict visual parity with the upstream React components,
 and no blanket coverage percentage is claimed. Unknown names render an
 explicit diagnostic and count as unsupported.
 
-| Class | Count | Components (supported props / gaps) |
+The table and gap list below are **generated from `registry.rs`** — run
+`cargo run -q -p openui-rune --bin coverage -- --readme README.md` after any
+classification change; a registry test fails when the block is stale.
+
+<!-- coverage:generated:start -->
+| Class | Count | Components |
 |---|---|---|
-| Native | 41 | Stack, Card (all layout props incl. align/justify/wrap), CardHeader, TextContent, Callout, TextCallout, CodeBlock, InlineHeader, BarChart (grouped/stacked, y ticks), LineChart, AreaChart (linear/smooth, y ticks), HorizontalBarChart (category labels, x ticks), SingleStackedBarChart, ScatterChart (x/y ticks), Form, FormControl, Label, Input (password masks), TextArea, Select (inline list; size), DatePicker (kit calendar, keyboard nav; single + range), Slider (kit drag/keyboard/range), CheckBoxGroup, RadioGroup, Chips (item icons), OptionCards (disabled honoured), Button (size), Buttons, Tabs, Accordion, Steps, Separator (orientation), TagBlock, Tag (lucide glyph), Icon (lucide glyph; unknown = diagnostic), EntityList, Text, BoldText, MetricIndicatorInline, MetricIndicatorWithStrikethrough (trend), Modal (kit Dialog: backdrop, Escape, focus trap/restore) |
-| Partial | 22 | MarkDownRenderer (kit-parsed; variant ignored, links inert), Table (number alignment only; other Col.type formatting not applied), PieChart (appearance ignored), RadialChart (variant/appearance ignored), RadarChart (axis labels listed under chart), SwitchGroup (variant styling ignored), IconButton (real glyph; shape approximated; unknown icon = labelled fallback button), Carousel (real paging; variant presentation approximated), ListBlock (size ignored), ListItem (image thumb via policy), EditableTable (runtime write-back + numeric validation; select/date column editors not implemented), IconText (glyph real; iconVariant ignored), Image, ImageBlock, ImageGallery, ImageText, ImageTextLarge (real raster pixels under host policy; SVG sources not decoded), Snippet/Overview/Context/Composite/Visual CardBlocks (responsive/action ignored; item gaps assessed via blocks) |
-| Diagnostic | 0 | No catalog component is diagnostic-only. Unknown component names still render a labelled diagnostic and count as unsupported. |
-| Via parent | 19 | Col (Table), Series, Slice, ScatterSeries, Point (charts), SelectItem (Select), CheckBoxItem, RadioItem, SwitchItem, ChipItem, OptionCard, TabItem, AccordionItem, StepsItem, SnippetCardItem, OverviewCardItem, ContextCardItem, CompositeCardItem, VisualCardItem — data-only children assessed through their parents; standalone use renders a diagnostic note |
+| Native | 58 | Card, CardHeader, TextContent, Callout, TextCallout, Image, ImageBlock, ImageGallery, CodeBlock, InlineHeader, Table, BarChart, LineChart, AreaChart, HorizontalBarChart, RadialChart, SingleStackedBarChart, ScatterChart, Form, FormControl, Label, Input, TextArea, Select, DatePicker, Slider, CheckBoxGroup, RadioGroup, SwitchGroup, Chips, OptionCards, Button, Buttons, IconButton, Stack, Tabs, Accordion, Steps, Carousel, Separator, TagBlock, Tag, Icon, EntityList, ListBlock, Text, BoldText, IconText, ImageText, ImageTextLarge, MetricIndicatorInline, MetricIndicatorWithStrikethrough, SnippetCardBlock, OverviewCardBlock, ContextCardBlock, CompositeCardBlock, VisualCardBlock, Modal |
+| Partial | 5 | MarkDownRenderer, EditableTable, RadarChart, PieChart, ListItem |
+| Diagnostic | 0 | — none |
+| Via parent | 19 | Col, Series, Slice, ScatterSeries, Point, SelectItem, CheckBoxItem, RadioItem, SwitchItem, ChipItem, OptionCard, TabItem, AccordionItem, StepsItem, SnippetCardItem, OverviewCardItem, ContextCardItem, CompositeCardItem, VisualCardItem |
+
+Partial gaps (verbatim from `registry.rs` notes):
+
+- MarkDownRenderer: parsed and rendered by the Rune kit Markdown widget; variant compact/small/large sets the body text size (other variants use the kit default); links inert (host navigation is never triggered by model output)
+- EditableTable: cell edits write the full rows value back into runtime form state (submissions carry them); same-(form,name) instances converge on canonical runtime rows; row-id-keyed drafts survive model edits per dirty-cell policy; type=number columns parse and validate numeric input and type=date columns validate ISO YYYY-MM-DD (invalid cells show a field error and block submission); select column editors are not implemented — column options are not part of the pinned schema, so select columns edit as plain text
+- RadarChart: rings + series polygons; axis labels listed in vertex order under the chart instead of positioned at vertices
+- PieChart: variant=donut renders a center hole; appearance prop ignored (the pinned schema gives no enum evidence for its values)
+- ListItem: image thumbnail loaded and decoded (raster or SVG) under the same host policy as Image; blocked/failed thumbs show an honest panel; an action without an actionLabel renders no button (there is no label to show)
+<!-- coverage:generated:end -->
 
 Synthesized containers (Carousel pages, Tabs panes, Modal layer, Table
 element cells, card-item slots) key their children with the same
@@ -225,8 +262,10 @@ are capped (4 MiB, 8192px, 1024px thumbnail; decoded cache capped at
 16 entries / 32 MiB with tombstone eviction, at most 32 referenced
 URLs per document, queued stale-generation jobs dropped before
 fetching). Destination checks are name-based per hop — no
-DNS-rebinding safety is claimed. SVG sources show an honest failed
-state (not decoded). Icons are pinned Lucide glyphs (lucide-static
+DNS-rebinding safety is claimed. SVG sources are rasterized with
+resvg/usvg under the same caps (shapes, gradients and embedded raster
+render; SVG `<text>` elements do not — no font stack is loaded, the
+same feature set Rune's own image crate uses). Icons are pinned Lucide glyphs (lucide-static
 0.469.0, ISC) rendered natively; unknown names show a diagnostic.
 
 Field identity: draft/caret/focus state is owned by the canonical scoped
@@ -277,11 +316,12 @@ macOS windowed/GPU acceptance remains pending real Mac execution.
 - No live model endpoint is bundled (any host-configured OpenAI-style
   SSE endpoint that speaks the documented envelope can be used via
   `--url`); prompt generation and `dataSources` are upstream runtime gaps.
-- SVG **images** are not decoded (failed state shown); SVG **icons**
-  render natively. Markdown is parsed by the Rune kit widget with links
-  inert. Card-block responsive/action props and a few cosmetic props
-  (Pie/Radial appearance, SwitchGroup variant, IconText iconVariant)
-  remain Partial — see the matrix.
+- The five remaining Partial components are listed verbatim in the
+  generated matrix above: Markdown links are inert; EditableTable has
+  no select-column editor (no options in the pinned schema); RadarChart
+  axis labels sit under the chart instead of at the vertices; PieChart's
+  `appearance` prop is ignored; a ListItem action without a label
+  renders no button. SVG `<text>` does not render (see above).
 - Linux software-Vulkan (SwiftShader) captures only; macOS/Windows/GPU
   windows not verified from this environment.
 
@@ -315,8 +355,9 @@ internally (timer floor, stall bound, occluded backoff), and with no
 app wake pending at steady state the loop has nothing to turn on —
 locked-vs-unlocked CPU on a real Mac is still the deciding check.
 
-While the replay streams, **Space** pauses/resumes it and **→** steps one
-chunk (also a Pause/Resume button) — only for keys the focused control
+While the replay streams, **Space** pauses/resumes it, **→** steps one
+chunk, **`1`/`2`** switch scene (travel/ops) and **`r`** restarts the
+current replay (also header buttons) — only for keys the focused control
 does not handle: typing Space into a text field still types a space
 (`space_types_in_focused_field_and_only_pauses_when_unfocused`).
 Stepping onto the final chunk hands over to the timed model edit. The

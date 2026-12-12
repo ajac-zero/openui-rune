@@ -438,9 +438,8 @@ fn fetch_and_decode(url: &str, policy: &Policy) -> Result<Arc<DecodedImage>, Str
         if !ct.starts_with("image/") {
             return Err(format!("unsupported content type: {ct}"));
         }
-        if ct.starts_with("image/svg") {
-            return Err("SVG images are not decoded; provide a raster image".to_string());
-        }
+        // SVG (image/svg+xml) is accepted here and decoded by the
+        // same bounded decode path as raster images below.
     }
     let mut bytes = Vec::new();
     use std::io::Read as _;
@@ -454,8 +453,71 @@ fn fetch_and_decode(url: &str, policy: &Policy) -> Result<Arc<DecodedImage>, Str
     decode_image(&bytes)
 }
 
+/// True when the bytes look like an SVG document (optional XML
+/// prolog/comments, then an `<svg` root) rather than a raster format
+/// the `image` crate rejected.
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let window = &bytes[..bytes.len().min(2048)];
+    let text = String::from_utf8_lossy(window);
+    text.contains("<svg")
+}
+
+/// Rasterize an SVG document with the same caps as raster decode:
+/// byte cap enforced by the fetch path (and re-checked here),
+/// dimension/pixel caps from the declared size, thumbnail ceiling on
+/// the rendered output. `usvg` runs with no resources directory, so
+/// external references inside the SVG are never fetched; `<text>`
+/// elements do not render (this build loads no font stack — the same
+/// feature set Rune's own image crate uses for SVG app icons).
+fn decode_svg(bytes: &[u8]) -> Result<Arc<DecodedImage>, String> {
+    use resvg::tiny_skia::{Pixmap, Transform};
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err("image exceeds size limit".to_string());
+    }
+    let options = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(bytes, &options)
+        .map_err(|_| "SVG parse failed".to_string())?;
+    let size = tree.size();
+    let (w0, h0) = (size.width(), size.height());
+    if !(w0 > 0.0 && h0 > 0.0) {
+        return Err("SVG has no size".to_string());
+    }
+    if w0 > MAX_IMAGE_DIMENSION as f32 || h0 > MAX_IMAGE_DIMENSION as f32 {
+        return Err("image dimensions exceed limit".to_string());
+    }
+    let declared_pixels = (w0.ceil() as u64) * (h0.ceil() as u64);
+    if declared_pixels > MAX_DECODED_PIXELS {
+        return Err("image dimensions exceed limit".to_string());
+    }
+    let scale = (MAX_THUMB_DIMENSION as f32 / w0.max(h0)).min(1.0);
+    let width = ((w0 * scale).ceil() as u32).max(1);
+    let height = ((h0 * scale).ceil() as u32).max(1);
+    let mut pixmap =
+        Pixmap::new(width, height).ok_or_else(|| "SVG raster allocation failed".to_string())?;
+    resvg::render(
+        &tree,
+        Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    // tiny-skia stores premultiplied RGBA; Rune pixels are straight
+    // alpha, so demultiply per pixel.
+    let mut rgba = Vec::with_capacity(pixmap.pixels().len() * 4);
+    for p in pixmap.pixels() {
+        let c = p.demultiply();
+        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+    }
+    let pixels = Pixels::from_rgba(width, height, rgba);
+    Ok(Arc::new(DecodedImage {
+        width,
+        height,
+        pixels,
+    }))
+}
+
 /// Decode raster bytes with dimension/allocation caps and a
 /// thumbnail ceiling so one model image cannot exhaust memory.
+/// SVG documents (rejected by the raster decoder) fall through to
+/// [`decode_svg`] under the same caps.
 fn decode_image(bytes: &[u8]) -> Result<Arc<DecodedImage>, String> {
     let reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -466,7 +528,15 @@ fn decode_image(bytes: &[u8]) -> Result<Arc<DecodedImage>, String> {
     limits.max_alloc = Some(64 * 1024 * 1024);
     let mut reader = reader;
     reader.limits(limits);
-    let img = reader.decode().map_err(|e| format!("decode failed: {e}"))?;
+    let img = match reader.decode() {
+        Ok(img) => img,
+        Err(e) => {
+            if looks_like_svg(bytes) {
+                return decode_svg(bytes);
+            }
+            return Err(format!("decode failed: {e}"));
+        }
+    };
     let (w, h) = (img.width(), img.height());
     if u64::from(w) * u64::from(h) > MAX_DECODED_PIXELS {
         return Err("image dimensions exceed limit".to_string());
@@ -584,7 +654,24 @@ mod tests {
             .expect("encode png");
         let img = decode_image(&png).expect("png decodes");
         assert_eq!((img.width, img.height), (3, 2));
-        assert!(decode_image(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>").is_err());
+        // SVG decodes to real pixels under the same caps.
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="4" height="2" fill="#c81e1e"/></svg>"##;
+        let img = decode_image(svg).expect("svg decodes");
+        assert_eq!((img.width, img.height), (4, 2));
+        let rgba = img.pixels.rgba();
+        assert_eq!(rgba.len(), 4 * 2 * 4);
+        assert!(
+            rgba[0] > 150 && rgba[1] < 80 && rgba[3] == 255,
+            "svg rect pixel is red/opaque: {:?}",
+            &rgba[..4]
+        );
+        // Declared-oversize SVG is rejected before rasterization.
+        let big = br##"<svg xmlns="http://www.w3.org/2000/svg" width="9000" height="9000"><rect width="9000" height="9000"/></svg>"##;
+        let err = match decode_image(big) {
+            Ok(_) => panic!("oversize svg must be rejected"),
+            Err(e) => e,
+        };
+        assert!(err.contains("dimensions exceed"), "oversize error: {err}");
         assert!(decode_image(b"not an image").is_err());
     }
 }

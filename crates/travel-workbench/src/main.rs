@@ -7,6 +7,7 @@
 //! never a live model. Fetches are answered by a fixed host tool
 //! (`trip_data` in program.rs).
 
+mod ops_program;
 mod program;
 
 use openui_rune::transport::{
@@ -32,8 +33,54 @@ enum Mode {
     Network,
 }
 
+/// The two bundled demo programs. Both stream through the identical
+/// replay/network paths; only the OpenUI source (and its host tool)
+/// differs. Travel is the first-launch default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DemoScene {
+    #[default]
+    Travel,
+    Ops,
+}
+
+impl DemoScene {
+    fn program(self) -> &'static str {
+        match self {
+            DemoScene::Travel => program::PROGRAM,
+            DemoScene::Ops => ops_program::OPS_PROGRAM,
+        }
+    }
+    fn edit_patch(self) -> &'static str {
+        match self {
+            DemoScene::Travel => program::EDIT_PATCH,
+            DemoScene::Ops => ops_program::OPS_EDIT_PATCH,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            DemoScene::Travel => "Travel plan",
+            DemoScene::Ops => "Ops dashboard",
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            DemoScene::Travel => "scene-travel",
+            DemoScene::Ops => "scene-ops",
+        }
+    }
+    /// Label of this scene's primary save button, for the footer hint.
+    fn save_label(self) -> &'static str {
+        match self {
+            DemoScene::Travel => "Save preferences",
+            DemoScene::Ops => "Save alerts",
+        }
+    }
+}
+
 pub struct State {
     ui: OpenUiState,
+    /// Which bundled program the replay currently streams.
+    scene: DemoScene,
     phase: Phase,
     sent: usize,
     next_at: f64,
@@ -63,6 +110,7 @@ impl Default for State {
     fn default() -> Self {
         State {
             ui: OpenUiState::new(),
+            scene: DemoScene::Travel,
             phase: Phase::Idle,
             sent: 0,
             next_at: 0.0,
@@ -83,6 +131,16 @@ impl Default for State {
     }
 }
 
+impl State {
+    /// The OpenUI source this scene's replay streams.
+    fn source(&self) -> &'static str {
+        self.scene.program()
+    }
+    fn edit_patch(&self) -> &'static str {
+        self.scene.edit_patch()
+    }
+}
+
 impl HostState for State {
     fn openui(&mut self) -> &mut OpenUiState {
         &mut self.ui
@@ -92,16 +150,20 @@ impl HostState for State {
     }
 }
 
-fn next_boundary(from: usize) -> usize {
-    let mut end = (from + 36).min(program::PROGRAM.len());
-    while end < program::PROGRAM.len() && !program::PROGRAM.is_char_boundary(end) {
+fn next_boundary(source: &str, from: usize) -> usize {
+    let mut end = (from + 36).min(source.len());
+    while end < source.len() && !source.is_char_boundary(end) {
         end += 1;
     }
     end
 }
 
 fn resolve(state: &mut State) {
-    state.ui.controller.resolve_fetches(&mut program::trip_tool);
+    // Both bundled host tools are deterministic and keyless; the
+    // active scene's query resolves, the other tool declines.
+    state.ui.controller.resolve_fetches(&mut |tool, args| {
+        program::trip_tool(tool, args).or_else(|| ops_program::ops_tool(tool, args))
+    });
     state.ui.sync_edits();
     let events = state.ui.controller.drain_events();
     for e in events {
@@ -116,12 +178,13 @@ fn resolve(state: &mut State) {
 
 /// Push everything up to `target` bytes (as one chunk), for scenes/tests.
 fn push_up_to(state: &mut State, target: usize) {
-    let target = target.min(program::PROGRAM.len());
+    let source = state.source();
+    let target = target.min(source.len());
     if target <= state.sent {
         return;
     }
-    let last = target >= program::PROGRAM.len();
-    let chunk = &program::PROGRAM[state.sent..target];
+    let last = target >= source.len();
+    let chunk = &source[state.sent..target];
     state.ui.controller.push_chunk(chunk, last);
     state.sent = target;
     state.ui.sync_edits();
@@ -152,6 +215,14 @@ fn restart(state: &mut State) {
     state.phase = Phase::Streaming;
     state.next_at = 0.0;
     state.last_event = String::new();
+}
+
+/// Switch the bundled demo program (header toggle or `1`/`2` keys):
+/// the current document is discarded (drafts are per-scene) and the
+/// new program starts streaming immediately, keyless as always.
+fn switch_scene(state: &mut State, scene: DemoScene) {
+    state.scene = scene;
+    restart(state);
 }
 
 /// Host-selected stream endpoint format: explicit env override wins,
@@ -505,7 +576,7 @@ fn next_poll_in(state: &State, t: f64) -> Option<std::time::Duration> {
 /// replay mid-flight (the half-built native UI stays fully interactive),
 /// resume it, or step it one chunk at a time. Returns true if handled.
 fn toggle_pause(state: &mut State) -> bool {
-    if state.mode != Mode::Replay || state.sent >= program::PROGRAM.len() {
+    if state.mode != Mode::Replay || state.sent >= state.source().len() {
         return false;
     }
     match state.phase {
@@ -522,13 +593,13 @@ fn toggle_pause(state: &mut State) -> bool {
 fn step_once(state: &mut State) -> bool {
     if state.mode != Mode::Replay
         || state.phase != Phase::Held
-        || state.sent >= program::PROGRAM.len()
+        || state.sent >= state.source().len()
     {
         return false;
     }
-    let end = next_boundary(state.sent);
+    let end = next_boundary(state.source(), state.sent);
     push_up_to(state, end);
-    if state.sent >= program::PROGRAM.len() {
+    if state.sent >= state.source().len() {
         // Stepped onto the final chunk: hand over to the timed path so
         // the pending model edit is scheduled instead of stranding
         // the replay in Held at 100%.
@@ -538,6 +609,13 @@ fn step_once(state: &mut State) -> bool {
     true
 }
 
+/// Keyboard-first stream control, all mid-stream safe: `Space`
+/// pause/resume, `→` step one chunk, `1`/`2` switch scene (travel /
+/// ops, restarting that program's keyless replay), `r` restart the
+/// current replay. App-level keys only arrive here when no focused
+/// control consumed them (a focused text field eats printable keys
+/// first — see `space_types_in_focused_field_and_only_pauses_when_unfocused`),
+/// so scene keys can never corrupt typed drafts.
 fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
     if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
         return false;
@@ -545,6 +623,18 @@ fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
     match &ev.key {
         rune::Key::Text(t) if t == " " => toggle_pause(state),
         rune::Key::Right => step_once(state),
+        rune::Key::Text(t) if t == "1" => {
+            switch_scene(state, DemoScene::Travel);
+            true
+        }
+        rune::Key::Text(t) if t == "2" => {
+            switch_scene(state, DemoScene::Ops);
+            true
+        }
+        rune::Key::Text(t) if (t == "r" || t == "R") && state.mode == Mode::Replay => {
+            restart(state);
+            true
+        }
         _ => false,
     }
 }
@@ -571,9 +661,9 @@ fn poll_step(state: &mut State, t: f64) -> bool {
                 return assets_changed;
             }
             state.next_at = t + 0.05;
-            let end = next_boundary(state.sent);
+            let end = next_boundary(state.source(), state.sent);
             push_up_to(state, end);
-            if state.sent >= program::PROGRAM.len() {
+            if state.sent >= state.source().len() {
                 state.phase = Phase::EditPending(t + 2.5);
                 state.edit_at = t + 2.5;
             }
@@ -583,7 +673,7 @@ fn poll_step(state: &mut State, t: f64) -> bool {
             if t < at {
                 return assets_changed;
             }
-            state.ui.controller.apply_edit(program::EDIT_PATCH);
+            state.ui.controller.apply_edit(state.edit_patch());
             state.ui.sync_edits();
             state.phase = Phase::Done;
             true
@@ -626,13 +716,16 @@ fn status_line(state: &State) -> String {
         return "Network mode — press Connect to stream from the endpoint (Play replay stays keyless and offline)"
             .to_string();
     }
-    let total = program::PROGRAM.len();
+    let total = state.source().len();
     let pct = (state.sent * 100).checked_div(total).unwrap_or(0);
     match state.phase {
-        Phase::Idle => "Press Play — deterministic replay, no model or network".to_string(),
+        Phase::Idle => {
+            "Press Play — deterministic replay, no model or network · keys: 1 travel, 2 ops, r replay"
+                .to_string()
+        }
         Phase::Held if state.sent < total => {
             format!(
-                "⏸ Replay paused at {pct}% ({}) — Space resumes, → steps one chunk · the form below stays fully usable",
+                "⏸ Replay paused at {pct}% ({}) — Space resumes, → steps, 1/2 switch scene · the form below stays fully usable",
                 state.sent
             )
         }
@@ -717,8 +810,22 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .on_press(|s: &mut State, _tx: &mut Tx| restart(s))
         .build(&kit)
         .key("play-replay");
+    let scene_btn = |scene: DemoScene| {
+        Button::new(scene.label())
+            .variant(if state.scene == scene {
+                ButtonVariant::Submit
+            } else {
+                ButtonVariant::Outline
+            })
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                switch_scene(s, scene);
+            })
+            .build(&kit)
+            .key(scene.key())
+    };
     let pause_btn = (state.mode == Mode::Replay
-        && state.sent < program::PROGRAM.len()
+        && state.sent < state.source().len()
         && matches!(state.phase, Phase::Streaming | Phase::Held))
     .then(|| {
         let label = if state.phase == Phase::Held {
@@ -738,6 +845,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let header = col().key("demo-header").w_full().gap(4.0).px(18.0).pt(14.0)
         .child(row().w_full().gap(12.0).center_y()
             .child(text("Burn the Chat — OpenUI in Rune").font(type_::TITLE).color(t.text).grow(1.0))
+            .child(scene_btn(DemoScene::Travel))
+            .child(scene_btn(DemoScene::Ops))
             .children(pause_btn)
             .child(play))
         .child(text("AI answers with a native interface, not a wall of text. The OpenUI source streams in on the right; the real native UI renders on the left, progressively.")
@@ -770,12 +879,21 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         })
         .child(col().w_full().padding(14.0).gap(14.0).child(generated));
 
-    // Right: arriving source. The tail is rendered as whole visual
-    // lines packed to the pane bottom (justify_end), so the first
-    // visible line is never straddled by a scroll offset.
+    // Right: arriving source. The lines live in a bottom-sticking
+    // scroll viewport below the pane headers: the viewport clips on
+    // both axes, so content taller than the pane (font-dependent
+    // re-wrapping, short windows) can never spill back over the
+    // "bytes received" header the way a justify_end column did.
     let received = ui.controller.source();
-    let (_win_w, win_h) = cx.window_size();
-    let line_budget = (((win_h - 210.0) / 18.0) as usize).clamp(10, 40);
+    let (win_w, _win_h) = cx.window_size();
+    // Narrow windows stack the source pane under the generated UI
+    // (full width, fixed height) instead of squeezing it beside it;
+    // wide windows keep the side-by-side layout. The generated pane
+    // stays the flexible one in both orientations.
+    let narrow = win_w > 0.0 && win_w < 900.0;
+    // Rendered tail bound (node count), not a height estimate: the
+    // scroll viewport decides what fits at any window/font size.
+    const SOURCE_TAIL_LINES: usize = 160;
     let mut visual_lines: Vec<String> = Vec::new();
     for line in received.lines() {
         if line.is_empty() {
@@ -816,17 +934,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         }
         visual_lines.push(cur);
     }
-    let tail_start = visual_lines.len().saturating_sub(line_budget);
-    let mut source_view = col()
-        .key("source-lines")
-        .w_full()
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .justify_end()
-        .gap(0.0);
+    let tail_start = visual_lines.len().saturating_sub(SOURCE_TAIL_LINES);
+    let mut source_content = col().key("source-content").w_full().gap(0.0);
     for (i, line) in visual_lines.iter().enumerate().skip(tail_start) {
-        source_view = source_view.child(
+        source_content = source_content.child(
             text(if line.is_empty() {
                 " ".to_string()
             } else {
@@ -839,10 +950,21 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .key(format!("source-line#{i}")),
         );
     }
-    let source_pane = col()
-        .key("source-pane")
-        .w(400.0)
+    let source_view = col()
+        .key("source-lines")
+        .w_full()
+        .grow(1.0)
         .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: true })
+        .child(source_content);
+    let mut source_pane = col().key("source-pane");
+    source_pane = if narrow {
+        source_pane.w_full().h(230.0).shrink()
+    } else {
+        source_pane.w(400.0).shrink()
+    };
+    let source_pane = source_pane
         .min_h(0.0)
         .gap(8.0)
         .padding(14.0)
@@ -861,7 +983,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 format!(
                     "{} / {} bytes received",
                     received.len(),
-                    program::PROGRAM.len().max(received.len())
+                    state.source().len().max(received.len())
                 )
             })
             .font(type_::MONO_CAPTION)
@@ -871,8 +993,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .child(source_view);
 
     // Footer: host-observed effects (proves buttons/forms really ran).
-    let mut footer_text =
-        String::from("Host: no actions yet — press “Save preferences” in the generated form.");
+    let mut footer_text = format!(
+        "Host: no actions yet — press “{}” in the generated form.",
+        state.scene.save_label()
+    );
     if let Some(last) = ui.submissions.last() {
         footer_text = format!("Last validated submission: {last}");
     }
@@ -911,7 +1035,18 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .fill(t.bg)
             .gap(10.0)
             .child(header)
-            .child(
+            .child(if narrow {
+                col()
+                    .key("demo-body")
+                    .w_full()
+                    .grow(1.0)
+                    .shrink()
+                    .min_h(0.0)
+                    .px(18.0)
+                    .gap(14.0)
+                    .child(main_pane)
+                    .child(source_pane)
+            } else {
                 row()
                     .key("demo-body")
                     .w_full()
@@ -921,8 +1056,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     .px(18.0)
                     .gap(14.0)
                     .child(main_pane)
-                    .child(source_pane),
-            )
+                    .child(source_pane)
+            })
             .child(footer)
             .child(el().size(1.0, 1.0)),
         layer,
@@ -944,6 +1079,12 @@ fn init() -> State {
     while i < args.len() {
         if args[i] == "--url" && i + 1 < args.len() {
             st.endpoint = TextEdit::new(args[i + 1].clone());
+            i += 2;
+        } else if args[i] == "--program" && i + 1 < args.len() {
+            st.scene = match args[i + 1].as_str() {
+                "ops" => DemoScene::Ops,
+                _ => DemoScene::Travel,
+            };
             i += 2;
         } else {
             i += 1;
@@ -978,6 +1119,26 @@ fn scene_complete(s: &mut State) {
 fn scene_edited(s: &mut State) {
     scene_complete(s);
     s.ui.controller.apply_edit(program::EDIT_PATCH);
+    s.ui.sync_edits();
+}
+
+/// Evidence scenes for the ops program (`--program ops` is the
+/// windowed equivalent; these exist for headless captures).
+fn scene_ops_streaming(s: &mut State) {
+    s.scene = DemoScene::Ops;
+    restart(s);
+    push_up_to(s, s.source().len() * 55 / 100);
+    s.phase = Phase::Held;
+}
+fn scene_ops_complete(s: &mut State) {
+    s.scene = DemoScene::Ops;
+    restart(s);
+    push_up_to(s, s.source().len());
+    s.phase = Phase::Done;
+}
+fn scene_ops_edited(s: &mut State) {
+    scene_ops_complete(s);
+    s.ui.controller.apply_edit(s.edit_patch());
     s.ui.sync_edits();
 }
 /// Evidence scene: connect to the fixture endpoint (set by --url /
@@ -1031,6 +1192,9 @@ fn main() {
             ("modal", scene_modal as fn(&mut State)),
             ("network", scene_network as fn(&mut State)),
             ("showcase", scene_showcase as fn(&mut State)),
+            ("ops-streaming", scene_ops_streaming as fn(&mut State)),
+            ("ops-complete", scene_ops_complete as fn(&mut State)),
+            ("ops-edited", scene_ops_edited as fn(&mut State)),
         ],
         poll: Some(poll),
         on_key: Some(on_key),
@@ -1202,6 +1366,241 @@ mod tests {
     /// replay must schedule its own wakes and reach 100% + the model
     /// edit.
     #[test]
+    fn ops_program_parses_and_renders_complete() {
+        let mut s = State {
+            scene: DemoScene::Ops,
+            phase: Phase::Held,
+            ..Default::default()
+        };
+        push_up_to(&mut s, ops_program::OPS_PROGRAM.len());
+        let tree = s.ui.controller.tree().expect("ops root");
+        assert_eq!(tree.name, "Stack");
+        assert!(!s.ui.controller.overflowed());
+        let problems: Vec<String> =
+            s.ui.controller
+                .problems()
+                .iter()
+                .filter(|p| !p.warning)
+                .map(|p| format!("{} {:?}", p.code, p.message))
+                .collect();
+        assert!(
+            problems.is_empty(),
+            "ops program evaluates clean: {problems:?}"
+        );
+        // The host tool answered: full fleet (4 services) present.
+        let rows = s.ui.controller.field_value(None, "services");
+        let text = format!("{rows:?}");
+        assert!(
+            text.contains("svc-billing"),
+            "ops_metrics resolved with all services: {text}"
+        );
+    }
+
+    /// The ops scene streams hands-off through the same wake-driven
+    /// path as travel: switch, then drive only by `next_wake` to
+    /// Done (including its incremental edit), ending at rest.
+    #[test]
+    fn ops_replay_completes_hands_off() {
+        let mut rt = replay_runtime();
+        rt.frame(0.0);
+        rt.update(|st: &mut State, _: &mut Tx| switch_scene(st, DemoScene::Ops));
+        assert_eq!(rt.state.scene, DemoScene::Ops);
+        assert_eq!(rt.state.sent, 0, "scene switch resets the stream");
+        let frames = run_hands_off(&mut rt, 5000);
+        assert!(frames > 10, "ops replay frames by itself: {frames}");
+        assert_eq!(rt.state.sent, ops_program::OPS_PROGRAM.len());
+        assert_eq!(rt.state.phase, Phase::Done, "ops edit applied too");
+        assert!(rt.state.ui.controller.finished());
+        assert!(
+            rt.next_wake().is_none(),
+            "ops replay rests with no wake: {:?}",
+            rt.next_wake()
+        );
+        // The edit landed (updated heading is in the tree).
+        assert!(
+            has_label(&rt, |n| n.contains("service health · updated")),
+            "ops edit heading rendered"
+        );
+    }
+
+    /// Header scene toggle: tapping "Ops dashboard" switches the
+    /// program and restarts streaming; tapping back restores travel.
+    #[test]
+    fn header_scene_toggle_switches_program() {
+        let mut rt = replay_runtime();
+        rt.frame(0.0);
+        assert_eq!(rt.state.scene, DemoScene::Travel);
+        tap(&mut rt, "scene-ops");
+        assert_eq!(rt.state.scene, DemoScene::Ops, "toggle to ops");
+        assert_eq!(rt.state.phase, Phase::Streaming);
+        // Restarted from zero: the tap's own frames may already have
+        // streamed the first chunk, but not the whole program.
+        assert!(
+            rt.state.sent < ops_program::OPS_PROGRAM.len(),
+            "ops stream restarted: {} bytes in",
+            rt.state.sent
+        );
+        tap(&mut rt, "scene-travel");
+        assert_eq!(rt.state.scene, DemoScene::Travel, "toggle back");
+        assert_eq!(rt.state.phase, Phase::Streaming);
+        assert!(
+            rt.state.sent < program::PROGRAM.len(),
+            "travel stream restarted: {} bytes in",
+            rt.state.sent
+        );
+    }
+
+    /// Native mid-stream interaction: `2` switches the scene while
+    /// the travel replay is still arriving (the stream continues
+    /// hands-off to the ops edit), `r` restarts, and none of these
+    /// keys are eaten from a focused text field — they type there.
+    #[test]
+    fn scene_shortcuts_switch_midstream_and_never_eat_typed_keys() {
+        let mut rt = replay_runtime();
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        for _ in 0..5 {
+            let wait = rt.next_wake().expect("travel stream waking");
+            rt.frame(wait.as_secs_f64());
+        }
+        assert!(
+            rt.state.sent > 0 && rt.state.scene == DemoScene::Travel,
+            "travel streaming mid-flight ({} bytes)",
+            rt.state.sent
+        );
+        press(&mut rt, rune::Key::Text("2".into()));
+        assert_eq!(rt.state.scene, DemoScene::Ops, "`2` switched scene");
+        assert_eq!(rt.state.phase, Phase::Streaming);
+        let frames = run_hands_off(&mut rt, 5000);
+        assert!(frames > 10, "ops replay frames by itself: {frames}");
+        assert_eq!(rt.state.sent, ops_program::OPS_PROGRAM.len());
+        assert_eq!(rt.state.phase, Phase::Done, "ops edit applied");
+        assert!(
+            has_label(&rt, |n| n.contains("service health · updated")),
+            "ops edit rendered after shortcut switch"
+        );
+        // `r` restarts the current scene's replay from zero.
+        press(&mut rt, rune::Key::Text("r".into()));
+        assert_eq!(rt.state.scene, DemoScene::Ops);
+        assert_eq!(rt.state.phase, Phase::Streaming);
+        assert!(
+            rt.state.sent < ops_program::OPS_PROGRAM.len(),
+            "restarted near zero: {} bytes",
+            rt.state.sent
+        );
+
+        // Focused-field guard: typing `2` into the name field must
+        // type, not switch. After blur the same key switches.
+        let mut s = init();
+        s.phase = Phase::Held;
+        push_up_to(&mut s, program::PROGRAM.len() * 93 / 100);
+        let mut rt = Runtime::new(
+            s,
+            view,
+            (1240.0, 820.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.poll = Some(poll);
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        let name_key = draft_of(&rt, "name");
+        tap_scrolled(&mut rt, "Input@nameInput");
+        assert!(focused(&rt).contains("Input@nameInput"));
+        type_text(&mut rt, "2");
+        assert!(
+            rt.state.ui.edits[&name_key].text.ends_with('2'),
+            "typed 2 landed in the focused field: {:?}",
+            rt.state.ui.edits[&name_key].text
+        );
+        assert_eq!(
+            rt.state.scene,
+            DemoScene::Travel,
+            "typed key did not switch scene"
+        );
+        rt.update(|_: &mut State, tx: &mut Tx| tx.blur());
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, rune::Key::Text("2".into()));
+        assert_eq!(
+            rt.state.scene,
+            DemoScene::Ops,
+            "unfocused `2` switches scene"
+        );
+    }
+
+    /// Window-size-responsive layout: at 1240px the source pane sits
+    /// right of the generated UI at a fixed 400px; at 700px it
+    /// stacks below, full width at a fixed height.
+    #[test]
+    fn narrow_window_stacks_source_below_generated() {
+        fn bounds_of(rt: &Runtime<State>, frag: &str) -> Vec<f64> {
+            fn walk(node: &serde_json::Value, frag: &str) -> Option<Vec<f64>> {
+                if let Some(k) = node.get("key").and_then(|v| v.as_str())
+                    && k.contains(frag)
+                {
+                    return node
+                        .get("bounds")
+                        .and_then(|b| b.as_array())
+                        .map(|a| a.iter().filter_map(|v| v.as_f64()).collect());
+                }
+                node.get("children")?
+                    .as_array()?
+                    .iter()
+                    .find_map(|c| walk(c, frag))
+            }
+            walk(&rt.accessibility_json(), frag).unwrap_or_else(|| panic!("bounds for {frag}"))
+        }
+        fn complete_at(size: (f32, f32)) -> Runtime<State> {
+            let mut s = init();
+            let total = s.source().len();
+            push_up_to(&mut s, total);
+            s.phase = Phase::Done;
+            let mut rt = Runtime::new(
+                s,
+                view,
+                size,
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.frame(0.0);
+            rt
+        }
+
+        let wide = complete_at((1240.0, 820.0));
+        let (gen_b, src) = (
+            bounds_of(&wide, "generated-pane"),
+            bounds_of(&wide, "source-pane"),
+        );
+        assert!(
+            src[0] > gen_b[0],
+            "wide: source right of generated (gen={gen_b:?} src={src:?})"
+        );
+        assert!(
+            (390.0..410.0).contains(&src[2]),
+            "wide: source pane ~400px wide: {src:?}"
+        );
+
+        let narrow_rt = complete_at((700.0, 820.0));
+        let (gen_b, src) = (
+            bounds_of(&narrow_rt, "generated-pane"),
+            bounds_of(&narrow_rt, "source-pane"),
+        );
+        assert!(
+            src[1] > gen_b[1],
+            "narrow: source below generated (gen={gen_b:?} src={src:?})"
+        );
+        assert!(src[2] > 600.0, "narrow: source pane full width: {src:?}");
+        assert!(
+            (220.0..240.0).contains(&src[3]),
+            "narrow: source pane fixed ~230px tall: {src:?}"
+        );
+    }
+
+    #[test]
     fn replay_completes_hands_off_without_any_input() {
         let mut rt = replay_runtime();
         rt.frame(0.0);
@@ -1291,6 +1690,60 @@ mod tests {
             assert!(rt.state.net_done, "stream reached its end marker");
             assert!(rt.state.ui.controller.finished());
             assert!(rt.next_wake().is_none(), "at rest after the stream ends");
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// The ops program streams over the same SSE path as travel:
+    /// `/ops/sse` deltas + edit + done complete hands-off and the
+    /// incremental edit lands.
+    #[test]
+    fn ops_sse_stream_completes_hands_off() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = init();
+            s.phase = Phase::Idle;
+            s.scene = DemoScene::Ops;
+            s.endpoint = TextEdit::new(format!("{base}/ops/sse"));
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.poll = Some(poll);
+            rt.frame(0.0);
+            rt.update(|st: &mut State, _: &mut Tx| connect(st));
+            let start = std::time::Instant::now();
+            while rt.state.transport.is_some() && start.elapsed().as_secs() < 20 {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                let wait = rt.next_wake().unwrap_or_default();
+                rt.frame(wait.as_secs_f64().max(0.001));
+            }
+            assert!(rt.state.transport.is_none(), "ops transport finished");
+            assert!(rt.state.net_done, "ops SSE reached done");
+            assert!(rt.state.net_error.is_none(), "clean ops SSE");
+            assert!(rt.state.ui.controller.finished());
+            assert!(
+                rt.state
+                    .ui
+                    .controller
+                    .source()
+                    .contains("Window guidance changed upstream"),
+                "ops edit event merged into the document"
+            );
+            assert!(
+                has_label(&rt, |n| n.contains("service health · updated")),
+                "ops edit heading rendered after SSE"
+            );
+            assert!(rt.next_wake().is_none(), "at rest after ops SSE");
         }));
         let _ = server.kill();
         let _ = server.wait();
@@ -2627,6 +3080,276 @@ mod tests {
         let _ = server.wait();
         if let Err(e) = result {
             std::panic::resume_unwind(e);
+        }
+    }
+
+    fn complete_runtime(scene: DemoScene, size: (f32, f32)) -> Runtime<State> {
+        let mut s = init();
+        s.scene = scene;
+        let total = s.source().len();
+        push_up_to(&mut s, total);
+        s.phase = Phase::Done;
+        let mut rt = Runtime::new(
+            s,
+            view,
+            size,
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+        rt
+    }
+
+    fn node_bounds(node: &serde_json::Value) -> Option<[f64; 4]> {
+        node.get("bounds")?.as_array().and_then(|a| {
+            let v: Vec<f64> = a.iter().filter_map(|x| x.as_f64()).collect();
+            if v.len() == 4 {
+                Some([v[0], v[1], v[2], v[3]])
+            } else {
+                None
+            }
+        })
+    }
+
+    fn find_by_key<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node.get("key").and_then(|v| v.as_str()) == Some(key) {
+            return Some(node);
+        }
+        node.get("children")?
+            .as_array()?
+            .iter()
+            .find_map(|c| find_by_key(c, key))
+    }
+
+    fn bounds_by_key(root: &serde_json::Value, key: &str) -> [f64; 4] {
+        let node = find_by_key(root, key).unwrap_or_else(|| panic!("a11y node with key {key}"));
+        node_bounds(node).unwrap_or_else(|| panic!("bounds for {key}"))
+    }
+
+    fn find_by_name<'a>(
+        node: &'a serde_json::Value,
+        pred: &dyn Fn(&str) -> bool,
+    ) -> Option<&'a serde_json::Value> {
+        if let Some(name) = node.get("name").and_then(|v| v.as_str())
+            && pred(name)
+        {
+            return Some(node);
+        }
+        node.get("children")?
+            .as_array()?
+            .iter()
+            .find_map(|c| find_by_name(c, pred))
+    }
+
+    /// Regression (PR #3 real-window check): the first source line
+    /// painted over the "N / N bytes received" header in both scenes.
+    /// The old justify_end column overflowed upward whenever the
+    /// rendered lines were taller than the pane. The lines now live
+    /// in a bottom-sticking scroll viewport below the headers, which
+    /// clips on both axes; assert the layout separation, the
+    /// viewport-inside-pane containment, and that the tail really
+    /// renders flush at the viewport bottom at wide, narrow and
+    /// short window sizes.
+    #[test]
+    fn source_pane_viewport_sits_below_header_and_sticks_to_bottom() {
+        for scene in [DemoScene::Travel, DemoScene::Ops] {
+            for size in [
+                (1240.0, 820.0),
+                (700.0, 820.0),
+                (1240.0, 600.0),
+                (700.0, 600.0),
+            ] {
+                let rt = complete_runtime(scene, size);
+                let tree = rt.accessibility_json();
+                let pane = bounds_by_key(&tree, "source-pane");
+                let viewport = bounds_by_key(&tree, "source-lines");
+                let bytes_node = find_by_name(&tree, &|n: &str| n.contains("bytes received"))
+                    .unwrap_or_else(|| panic!("bytes line {scene:?}@{size:?}"));
+                let bytes = node_bounds(bytes_node).expect("bytes bounds");
+                assert!(
+                    bytes[1] + bytes[3] <= viewport[1] + 1.0,
+                    "{scene:?}@{size:?}: bytes line (bottom {}) must end above the \
+                     source viewport (top {}); pane={pane:?}",
+                    bytes[1] + bytes[3],
+                    viewport[1]
+                );
+                assert!(
+                    viewport[1] >= pane[1] - 1.0
+                        && viewport[1] + viewport[3] <= pane[1] + pane[3] + 1.0
+                        && viewport[0] >= pane[0] - 1.0
+                        && viewport[0] + viewport[2] <= pane[0] + pane[2] + 1.0,
+                    "{scene:?}@{size:?}: viewport {viewport:?} inside pane {pane:?}"
+                );
+                // Every source line stays within the pane horizontally,
+                // and the last line renders flush at the viewport
+                // bottom (stick_bottom), inside the pane.
+                let mut lines: Vec<(usize, [f64; 4])> = Vec::new();
+                fn collect(node: &serde_json::Value, out: &mut Vec<(usize, [f64; 4])>) {
+                    if let Some(key) = node.get("key").and_then(|v| v.as_str())
+                        && let Some(idx) = key
+                            .strip_prefix("source-line#")
+                            .and_then(|s| s.parse::<usize>().ok())
+                        && let Some(b) = node_bounds(node)
+                    {
+                        out.push((idx, b));
+                    }
+                    if let Some(cs) = node.get("children").and_then(|c| c.as_array()) {
+                        for c in cs {
+                            collect(c, out);
+                        }
+                    }
+                }
+                collect(&tree, &mut lines);
+                assert!(
+                    lines.len() >= 100,
+                    "{scene:?}@{size:?}: source tail rendered ({} lines)",
+                    lines.len()
+                );
+                for (idx, b) in &lines {
+                    assert!(
+                        b[0] >= pane[0] - 1.0 && b[0] + b[2] <= pane[0] + pane[2] + 1.0,
+                        "{scene:?}@{size:?}: source-line#{idx} {b:?} escapes pane {pane:?} horizontally"
+                    );
+                }
+                let last_idx = lines.iter().map(|(i, _)| *i).max().expect("last line");
+                let last = lines
+                    .iter()
+                    .find(|(i, _)| *i == last_idx)
+                    .map(|(_, b)| *b)
+                    .expect("last bounds");
+                let vp_bottom = viewport[1] + viewport[3];
+                assert!(
+                    last[1] >= viewport[1] - 1.0
+                        && last[1] + last[3] <= vp_bottom + 1.0
+                        && last[1] + last[3] >= vp_bottom - 20.0,
+                    "{scene:?}@{size:?}: last source line {last:?} flush inside \
+                     viewport bottom {vp_bottom} (top {})",
+                    viewport[1]
+                );
+                // Scrolling is actually engaged: content is taller
+                // than the viewport, so the clip (not layout luck) is
+                // what keeps lines off the header.
+                let content = bounds_by_key(&tree, "source-content");
+                assert!(
+                    content[3] > viewport[3] + 100.0,
+                    "{scene:?}@{size:?}: scroll content {} taller than viewport {}",
+                    content[3],
+                    viewport[3]
+                );
+            }
+        }
+    }
+
+    /// Regression (PR #3 real-window check): the ops "Key indicators"
+    /// card painted stray clipped fragments ("30-", "210") at its
+    /// right edge, and the DatePicker Clear button and switch labels
+    /// escaped the generated pane at narrow widths. Every generated
+    /// node's box must stay inside the pane horizontally (vertical
+    /// overflow is the pane's scroll viewport's job) at the default
+    /// window size and below the 900px stacking breakpoint, in both
+    /// scenes.
+    #[test]
+    fn generated_content_fits_pane_horizontally_wide_and_narrow() {
+        fn scan(
+            node: &serde_json::Value,
+            pane: Option<[f64; 4]>,
+            label: &str,
+            out: &mut Vec<String>,
+        ) {
+            let key = node.get("key").and_then(|v| v.as_str()).unwrap_or("");
+            let name = node.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let b = node_bounds(node);
+            let next_pane = if key == "generated-pane" { b } else { pane };
+            if let (Some(p), Some(b)) = (next_pane, b) {
+                // The pane node itself trivially fits; check descendants.
+                if key != "generated-pane" && (b[0] < p[0] - 1.0 || b[0] + b[2] > p[0] + p[2] + 1.0)
+                {
+                    out.push(format!(
+                        "{label}: key={key} name={name:?} bounds={b:?} pane={p:?}"
+                    ));
+                }
+            }
+            if let Some(cs) = node.get("children").and_then(|c| c.as_array()) {
+                for c in cs {
+                    scan(c, next_pane, label, out);
+                }
+            }
+        }
+        for scene in [DemoScene::Travel, DemoScene::Ops] {
+            for size in [(1240.0, 820.0), (700.0, 820.0)] {
+                let rt = complete_runtime(scene, size);
+                let tree = rt.accessibility_json();
+                let mut escapes = Vec::new();
+                scan(&tree, None, &format!("{scene:?}@{size:?}"), &mut escapes);
+                assert!(
+                    escapes.is_empty(),
+                    "{scene:?}@{size:?}: {} nodes escape the generated pane horizontally:\n{}",
+                    escapes.len(),
+                    escapes.join("\n")
+                );
+                if scene == DemoScene::Ops {
+                    // The exact reported fragments now sit inside
+                    // their metric row/card.
+                    let metric = find_by_key(
+                        &tree,
+                        "root/Card@metricsCard#0/MetricIndicatorWithStrikethrough@latencyMetric#0",
+                    )
+                    .unwrap_or_else(|| panic!("latency metric node"));
+                    let mb = node_bounds(metric).expect("metric bounds");
+                    for frag in ["210ms", "p95 latency across services"] {
+                        let n = find_by_name(&tree, &|x: &str| x == frag)
+                            .unwrap_or_else(|| panic!("metric fragment {frag} rendered"));
+                        let fb = node_bounds(n).expect("fragment bounds");
+                        assert!(
+                            fb[0] + fb[2] <= mb[0] + mb[2] + 1.0,
+                            "{frag} {fb:?} inside metric row {mb:?}"
+                        );
+                    }
+                    assert!(
+                        has_label(&rt, |n| n.contains("99.95%")),
+                        "availability metric value rendered"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Regression (PR #3 real-window check): the ops footer still
+    /// said press "Save preferences" (travel wording). The idle
+    /// footer hint must name the active scene's save button.
+    #[test]
+    fn footer_hint_names_active_scene_save_button() {
+        for (scene, want, other) in [
+            (DemoScene::Travel, "Save preferences", "Save alerts"),
+            (DemoScene::Ops, "Save alerts", "Save preferences"),
+        ] {
+            let rt = complete_runtime(scene, (1240.0, 820.0));
+            let tree = rt.accessibility_json();
+            let footer = find_by_key(&tree, "demo-footer")
+                .unwrap_or_else(|| panic!("demo-footer {scene:?}"));
+            fn names(node: &serde_json::Value, out: &mut String) {
+                if let Some(n) = node.get("name").and_then(|v| v.as_str()) {
+                    out.push_str(n);
+                    out.push(' ');
+                }
+                if let Some(cs) = node.get("children").and_then(|c| c.as_array()) {
+                    for c in cs {
+                        names(c, out);
+                    }
+                }
+            }
+            let mut text = String::new();
+            names(footer, &mut text);
+            assert!(
+                text.contains(&format!("press \u{201c}{want}\u{201d}")),
+                "{scene:?}: footer hint names {want:?}: {text:?}"
+            );
+            assert!(
+                !text.contains(other),
+                "{scene:?}: footer must not name {other:?}: {text:?}"
+            );
         }
     }
 }

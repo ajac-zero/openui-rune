@@ -72,8 +72,8 @@ pub const INFO: &[ComponentInfo] = &[
     ComponentInfo {
         name: "MarkDownRenderer",
         support: Partial,
-        props: &["textMarkdown"],
-        notes: "parsed and rendered by the Rune kit Markdown widget; variant styling not applied; links inert (host navigation is never triggered by model output)",
+        props: &["textMarkdown", "variant"],
+        notes: "parsed and rendered by the Rune kit Markdown widget; variant compact/small/large sets the body text size (other variants use the kit default); links inert (host navigation is never triggered by model output)",
     },
     ComponentInfo {
         name: "Callout",
@@ -89,21 +89,21 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "Image",
-        support: Partial,
+        support: Native,
         props: &["alt", "src"],
-        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded)",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded)",
     },
     ComponentInfo {
         name: "ImageBlock",
-        support: Partial,
+        support: Native,
         props: &["src", "alt"],
-        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded)",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded)",
     },
     ComponentInfo {
         name: "ImageGallery",
-        support: Partial,
+        support: Native,
         props: &["images"],
-        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); thumbnails in a wrapping row",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); thumbnails in a wrapping row",
     },
     ComponentInfo {
         name: "CodeBlock",
@@ -119,9 +119,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "Table",
-        support: Partial,
+        support: Native,
         props: &["columns"],
-        notes: "header + data rows rendered natively; Col.type=number right-aligns scalar cells; other type formatting (currency/percent/date) not applied",
+        notes: "header + data rows; Col.type number/currency/percent right-align with grouped formatting (currency $ with 2 decimals, percent formats a fraction as ×100), date trims ISO timestamps to YYYY-MM-DD; non-numeric scalar values pass through unformatted",
     },
     ComponentInfo {
         name: "Col",
@@ -133,7 +133,7 @@ pub const INFO: &[ComponentInfo] = &[
         name: "EditableTable",
         support: Partial,
         props: &["name", "columns", "data"],
-        notes: "cell edits write the full rows value back into runtime form state (submissions carry them); same-(form,name) instances converge on canonical runtime rows; row-id-keyed drafts survive model edits per dirty-cell policy; type=number columns parse and validate numeric input; select/date column editors are not implemented (no pinned schema evidence for editor types)",
+        notes: "cell edits write the full rows value back into runtime form state (submissions carry them); same-(form,name) instances converge on canonical runtime rows; row-id-keyed drafts survive model edits per dirty-cell policy; type=number columns parse and validate numeric input and type=date columns validate ISO YYYY-MM-DD (invalid cells show a field error and block submission); select column editors are not implemented — column options are not part of the pinned schema, so select columns edit as plain text",
     },
     ComponentInfo {
         name: "BarChart",
@@ -175,13 +175,13 @@ pub const INFO: &[ComponentInfo] = &[
         name: "PieChart",
         support: Partial,
         props: &["labels", "values", "variant"],
-        notes: "appearance prop ignored",
+        notes: "variant=donut renders a center hole; appearance prop ignored (the pinned schema gives no enum evidence for its values)",
     },
     ComponentInfo {
         name: "RadialChart",
-        support: Partial,
+        support: Native,
         props: &["labels", "values"],
-        notes: "spoke rendering; variant/appearance ignored",
+        notes: "spokes sized by value relative to the maximum, round caps; legend shows label with value",
     },
     ComponentInfo {
         name: "SingleStackedBarChart",
@@ -303,9 +303,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "SwitchGroup",
-        support: Partial,
-        props: &["name", "items", "value"],
-        notes: "variant styling ignored",
+        support: Native,
+        props: &["name", "items", "variant", "value"],
+        notes: "variant sm/lg/xl selects the switch track size; unset uses the default track",
     },
     ComponentInfo {
         name: "SwitchItem",
@@ -351,9 +351,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "IconButton",
-        support: Partial,
+        support: Native,
         props: &["name", "icon", "action", "variant", "size", "shape"],
-        notes: "native lucide glyph button; shape maps circle/square/rounded approximately (no pinned upstream enum evidence); unknown icon falls back to a labelled text button naming the icon",
+        notes: "native lucide glyph button; shape circle/square/rounded (and any other value) sets the corner radius; unknown icon falls back to a labelled text button naming the icon",
     },
     ComponentInfo {
         name: "Tabs",
@@ -393,9 +393,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "Carousel",
-        support: Partial,
-        props: &["children"],
-        notes: "one page at a time with prev/next and indicators, page retained per scoped key; variant presentation approximated (arrows/dots keywords)",
+        support: Native,
+        props: &["children", "variant"],
+        notes: "one page at a time with prev/next and numbered dot indicators, page retained per scoped key; variant keywords arrow/dot select which controls show (both by default)",
     },
     ComponentInfo {
         name: "Separator",
@@ -429,15 +429,15 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "ListBlock",
-        support: Partial,
-        props: &["items", "variant"],
-        notes: "default variant numbers items; variant=image shows each item's thumbnail (ListItem image) without numbers; size ignored",
+        support: Native,
+        props: &["items", "variant", "size"],
+        notes: "default variant numbers items; variant=image shows each item's thumbnail (ListItem image) without numbers; size sm/md/lg/xl sets the item gap and marker text size",
     },
     ComponentInfo {
         name: "ListItem",
         support: Partial,
         props: &["title", "subtitle", "image", "actionLabel", "action"],
-        notes: "image thumbnail loaded under the same host policy as Image; blocked/failed thumbs show an honest panel",
+        notes: "image thumbnail loaded and decoded (raster or SVG) under the same host policy as Image; blocked/failed thumbs show an honest panel; an action without an actionLabel renders no button (there is no label to show)",
     },
     ComponentInfo {
         name: "Text",
@@ -453,25 +453,33 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "IconText",
-        support: Partial,
-        props: &["icon", "iconSize", "title", "subtitle", "bold", "layout"],
-        notes: "lucide glyph rendered; iconSize and layout (row/column) applied; iconVariant styling ignored",
+        support: Native,
+        props: &[
+            "icon",
+            "iconVariant",
+            "iconSize",
+            "title",
+            "subtitle",
+            "bold",
+            "layout",
+        ],
+        notes: "lucide glyph rendered; iconVariant muted/success/danger/warning map to palette colors (anything else uses the primary accent); iconSize and layout (row/column) applied",
     },
     ComponentInfo {
         name: "MetricIndicatorInline",
         support: Native,
         props: &["value", "subtext", "trend"],
-        notes: "trend arrow + color",
+        notes: "trend arrow + color; direction read from the trend object the schema declares",
     },
     ComponentInfo {
         name: "MetricIndicatorWithStrikethrough",
         support: Native,
         props: &["value", "subtext", "previousValue", "trend"],
-        notes: "trend arrow + color",
+        notes: "trend arrow + color; direction read from the trend object the schema declares",
     },
     ComponentInfo {
         name: "ImageText",
-        support: Partial,
+        support: Native,
         props: &[
             "src",
             "alt",
@@ -481,19 +489,19 @@ pub const INFO: &[ComponentInfo] = &[
             "layout",
             "imageSize",
         ],
-        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); layout row/column and imageSize applied",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); layout row/column and imageSize applied",
     },
     ComponentInfo {
         name: "ImageTextLarge",
-        support: Partial,
+        support: Native,
         props: &["src", "alt", "title", "subtitle", "bold"],
-        notes: "raster pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG sources show a failed state (not decoded); large contained image above title/subtitle",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); large contained image above title/subtitle",
     },
     ComponentInfo {
         name: "SnippetCardBlock",
-        support: Partial,
-        props: &["items", "layout", "gap"],
-        notes: "responsive+action props ignored; layout row wraps items",
+        support: Native,
+        props: &["items", "layout", "responsive", "action", "gap"],
+        notes: "layout row wraps items unless responsive is false; gap spacing; a block action plan runs on card press through the same gated submit path as buttons (nested card buttons keep their own handlers)",
     },
     ComponentInfo {
         name: "SnippetCardItem",
@@ -503,9 +511,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "OverviewCardBlock",
-        support: Partial,
-        props: &["items", "layout", "gap"],
-        notes: "responsive+action props ignored; layout row wraps items",
+        support: Native,
+        props: &["items", "layout", "responsive", "action", "gap"],
+        notes: "layout row wraps items unless responsive is false; gap spacing; a block action plan runs on card press through the same gated submit path as buttons (nested card buttons keep their own handlers)",
     },
     ComponentInfo {
         name: "OverviewCardItem",
@@ -515,9 +523,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "ContextCardBlock",
-        support: Partial,
-        props: &["items", "layout", "gap"],
-        notes: "responsive+action props ignored; layout row wraps items",
+        support: Native,
+        props: &["items", "layout", "responsive", "action", "gap"],
+        notes: "layout row wraps items unless responsive is false; gap spacing; a block action plan runs on card press through the same gated submit path as buttons (nested card buttons keep their own handlers)",
     },
     ComponentInfo {
         name: "ContextCardItem",
@@ -527,9 +535,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "CompositeCardBlock",
-        support: Partial,
-        props: &["items", "layout", "gap"],
-        notes: "responsive+action props ignored; layout row wraps items",
+        support: Native,
+        props: &["items", "layout", "responsive", "action", "gap"],
+        notes: "layout row wraps items unless responsive is false; gap spacing; a block action plan runs on card press through the same gated submit path as buttons (nested card buttons keep their own handlers)",
     },
     ComponentInfo {
         name: "CompositeCardItem",
@@ -539,9 +547,9 @@ pub const INFO: &[ComponentInfo] = &[
     },
     ComponentInfo {
         name: "VisualCardBlock",
-        support: Partial,
-        props: &["items", "layout", "gap"],
-        notes: "responsive+action props ignored; layout row wraps items",
+        support: Native,
+        props: &["items", "layout", "responsive", "action", "gap"],
+        notes: "layout row wraps items unless responsive is false; gap spacing; a block action plan runs on card press through the same gated submit path as buttons (nested card buttons keep their own handlers)",
     },
     ComponentInfo {
         name: "VisualCardItem",
@@ -643,6 +651,55 @@ pub const CATALOG: &[&str] = &[
     "Modal",
 ];
 
+/// The README support-matrix block, generated from [`INFO`] + [`CATALOG`]
+/// so the published table can never drift from the audited code. The
+/// `coverage` binary prints exactly this; a test requires the README to
+/// contain it verbatim between its generated markers. Edit [`INFO`]
+/// notes/classifications, then regenerate — never hand-edit the block.
+pub fn coverage_markdown() -> String {
+    fn cell_names(support: Support) -> String {
+        let names: Vec<&str> = CATALOG
+            .iter()
+            .filter(|n| info(n).is_some_and(|i| i.support == support))
+            .copied()
+            .collect();
+        if names.is_empty() {
+            "— none".to_string()
+        } else {
+            names.join(", ")
+        }
+    }
+    let count = |support: Support| {
+        CATALOG
+            .iter()
+            .filter(|n| info(n).is_some_and(|i| i.support == support))
+            .count()
+    };
+    let mut out = String::new();
+    out.push_str("| Class | Count | Components |\n");
+    out.push_str("|---|---|---|\n");
+    for (label, support) in [
+        ("Native", Support::Native),
+        ("Partial", Support::Partial),
+        ("Diagnostic", Support::Diagnostic),
+        ("Via parent", Support::ViaParent),
+    ] {
+        out.push_str(&format!(
+            "| {label} | {} | {} |\n",
+            count(support),
+            cell_names(support)
+        ));
+    }
+    out.push_str("\nPartial gaps (verbatim from `registry.rs` notes):\n\n");
+    for name in CATALOG {
+        let i = info(name).expect("catalog covered by INFO");
+        if i.support == Support::Partial {
+            out.push_str(&format!("- {name}: {}\n", i.notes.replace('|', "\\|")));
+        }
+    }
+    out
+}
+
 pub fn info(name: &str) -> Option<&'static ComponentInfo> {
     INFO.iter().find(|i| i.name == name)
 }
@@ -687,6 +744,30 @@ mod tests {
         let infos: HashSet<&str> = INFO.iter().map(|i| i.name).collect();
         assert_eq!(infos.len(), 82, "duplicate INFO entry");
         assert_eq!(catalog, infos, "INFO must cover exactly the catalog");
+    }
+
+    /// The README support matrix must be the generated block, byte for
+    /// byte, between its markers — regenerate with
+    /// `cargo run -p openui-rune --bin coverage` after classification
+    /// changes. This keeps the published counts honest by construction.
+    #[test]
+    fn readme_coverage_block_matches_generated() {
+        let readme_path = format!("{}/../../README.md", env!("CARGO_MANIFEST_DIR"));
+        let readme = std::fs::read_to_string(&readme_path)
+            .unwrap_or_else(|e| panic!("read {readme_path}: {e}"));
+        let start = "<!-- coverage:generated:start -->";
+        let end = "<!-- coverage:generated:end -->";
+        let block = readme
+            .split_once(start)
+            .and_then(|(_, rest)| rest.split_once(end).map(|(b, _)| b))
+            .unwrap_or_else(|| panic!("README missing coverage markers:\n{readme_path}"));
+        assert_eq!(
+            block.trim(),
+            coverage_markdown().trim(),
+            "README coverage block is stale; regenerate with \
+             `cargo run -q -p openui-rune --bin coverage` and splice \
+             between the coverage markers"
+        );
     }
 
     #[test]

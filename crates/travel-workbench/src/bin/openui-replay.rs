@@ -63,16 +63,19 @@ fn main() {
     if text.is_empty() {
         c.push_chunk("", true);
     }
-    c.resolve_fetches(&mut |tool, _| {
-        if tool == "trip_data" {
-            Some(openui_lang::Value::from_json(&serde_json::json!({
-                "days": ["Day 1"], "lodging": [120], "food": [80], "transit": [22],
-                "hotels": {"name": ["Hotel Sakura Inn"], "nightly": [128], "walk": ["6 min"], "breakfast": ["Included"]},
-                "itin": [{"day": "Day 1", "title": "Arrive", "detail": "Train in."}]
-            })))
-        } else {
-            None
-        }
+    c.resolve_fetches(&mut |tool, _| match tool {
+        "trip_data" => Some(openui_lang::Value::from_json(&serde_json::json!({
+            "days": ["Day 1"], "lodging": [120], "food": [80], "transit": [22],
+            "hotels": {"name": ["Hotel Sakura Inn"], "nightly": [128], "walk": ["6 min"], "breakfast": ["Included"]},
+            "itin": [{"day": "Day 1", "title": "Arrive", "detail": "Train in."}]
+        }))),
+        "ops_metrics" => Some(openui_lang::Value::from_json(&serde_json::json!({
+            "minutes": ["14:05"], "latency": [182],
+            "serviceNames": ["api-gateway"], "errors": [12], "warnings": [30],
+            "incidents": {"title": ["Elevated 5xx"], "service": ["api-gateway"], "errors": [12], "opened": ["2026-12-11"]},
+            "services": {"rows": [{"id": "svc-api", "values": ["api-gateway", 6, 182, "2026-12-10"]}]}
+        }))),
+        _ => None,
     });
     if let Some(path) = &edit_file {
         let patch = std::fs::read_to_string(path).expect("read edit file");

@@ -10,6 +10,8 @@
 //!   deliberately inside a multibyte character).
 //! - `GET /sse`       SSE JSON-envelope deltas, heartbeat comments,
 //!   then an `edit` event, then `done`.
+//! - `GET /ops/raw`, `/ops/sse`  the ops-dashboard program in the
+//!   same raw/SSE shapes (for `--program ops` network streaming).
 //! - `GET /sse-lines` SSE named events with CRLF and multi-line data.
 //! - `GET /img.png`   the fixture photo (`fixtures/test-photo.png`).
 //! - `GET /img-redirect` 302 to `/img.png`.
@@ -29,6 +31,10 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
+
+mod ops_program {
+    include!("../ops_program.rs");
+}
 
 mod program {
     include!("../program.rs");
@@ -97,8 +103,10 @@ fn handle(mut stream: TcpStream) {
         .unwrap_or("/")
         .to_string();
     match path.as_str() {
-        "/raw" => serve_raw(&mut stream),
+        "/raw" => serve_raw(&mut stream, program::PROGRAM),
+        "/ops/raw" => serve_raw(&mut stream, ops_program::OPS_PROGRAM),
         "/sse" => serve_sse(&mut stream),
+        "/ops/sse" => serve_sse_ops(&mut stream),
         "/sse-lines" => serve_sse_lines(&mut stream),
         "/sse-garbled" => serve_sse_garbled(&mut stream),
         "/img.png" => {
@@ -216,12 +224,12 @@ fn chunk(stream: &mut TcpStream, data: &[u8]) -> std::io::Result<()> {
     stream.flush()
 }
 
-fn serve_raw(stream: &mut TcpStream) {
+fn serve_raw(stream: &mut TcpStream, source: &str) {
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
     );
-    let bytes = program::PROGRAM.as_bytes();
+    let bytes = source.as_bytes();
     // Deliberate split inside the first multibyte '·' (2-byte UTF-8).
     let mb = bytes
         .iter()
@@ -248,10 +256,9 @@ fn serve_raw(stream: &mut TcpStream) {
     let _ = write!(stream, "0\r\n\r\n");
 }
 
-fn sse_events() -> Vec<String> {
+fn sse_events_for(src: &str, edit_patch: &str) -> Vec<String> {
     // 1) JSON-envelope deltas carrying the full program in pieces,
     // 2) a heartbeat comment, 3) an edit event, 4) named done.
-    let src = program::PROGRAM;
     let mut evs = Vec::new();
     let mut at = 0;
     while at < src.len() {
@@ -268,7 +275,7 @@ fn sse_events() -> Vec<String> {
     }
     evs.push(": heartbeat\n\n".to_string());
     let mut edit_ev = String::from("event: edit\n");
-    for line in program::EDIT_PATCH.trim_end().lines() {
+    for line in edit_patch.trim_end().lines() {
         edit_ev.push_str(&format!("data: {line}\n"));
     }
     edit_ev.push('\n');
@@ -277,18 +284,34 @@ fn sse_events() -> Vec<String> {
     evs
 }
 
-fn serve_sse(stream: &mut TcpStream) {
+fn sse_events() -> Vec<String> {
+    sse_events_for(program::PROGRAM, program::EDIT_PATCH)
+}
+
+fn serve_sse_events(stream: &mut TcpStream, evs: Vec<String>) {
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
     );
-    for ev in sse_events() {
+    for ev in evs {
         if chunk(stream, ev.as_bytes()).is_err() {
             return;
         }
         thread::sleep(Duration::from_millis(80));
     }
     let _ = write!(stream, "0\r\n\r\n");
+}
+
+fn serve_sse(stream: &mut TcpStream) {
+    serve_sse_events(stream, sse_events());
+}
+
+/// The ops program over the same SSE envelope shape as `/sse`.
+fn serve_sse_ops(stream: &mut TcpStream) {
+    serve_sse_events(
+        stream,
+        sse_events_for(ops_program::OPS_PROGRAM, ops_program::OPS_EDIT_PATCH),
+    );
 }
 
 /// SSE hostile to the framing: junk events interleaved with the real
