@@ -462,15 +462,29 @@ fn pump_network(state: &mut State) -> bool {
 /// the host asks the shell for a poll while any of them is live.
 const LIVE_POLL: std::time::Duration = std::time::Duration::from_millis(30);
 
+/// Floor for every scheduled wake: a zero or near-zero `wake_after`
+/// turns the shell loop at display rate for no benefit (each turn is a
+/// poll, a commit check and, uncovered, a redraw request). Deadlines
+/// closer than this simply fire at this cadence instead.
+const MIN_WAKE: std::time::Duration = LIVE_POLL;
+
 /// How long until `poll` next has work to do, or `None` when the app is
 /// fully at rest (the shell may then sleep indefinitely). Rune only runs
 /// `poll` on frames, and an idle window produces no frames, so every
-/// timer-driven state change MUST be backed by a `Tx::wake_after`.
+/// timer-driven state change MUST be backed by a `Tx::wake_after` —
+/// but at rest (`Done`/`Idle`/`Held`, nothing loading) nothing is
+/// scheduled: a paused or finished app must cost 0% CPU, not a
+/// perpetual timer.
 fn next_poll_in(state: &State, t: f64) -> Option<std::time::Duration> {
     let until = |at: f64| std::time::Duration::from_secs_f64((at - t).max(0.0));
     let mut wake: Option<std::time::Duration> = None;
-    let mut want = |d: std::time::Duration| wake = Some(wake.map_or(d, |w| w.min(d)));
-    if state.ui.controller.assets_loading() {
+    let mut want = |d: std::time::Duration| {
+        let d = d.max(MIN_WAKE);
+        wake = Some(wake.map_or(d, |w| w.min(d)));
+    };
+    // Paused means paused: no asset polling either (fetches still land
+    // on the next frame from input or resume).
+    if state.phase != Phase::Held && state.ui.controller.assets_loading() {
         want(LIVE_POLL);
     }
     if state.mode == Mode::Network {
@@ -1569,6 +1583,119 @@ mod tests {
             rt.state.phase,
             Phase::Done,
             "model edit applied after stepping to the end"
+        );
+    }
+
+    /// Steady-state CPU guard, unit level: `next_poll_in` is the ONLY
+    /// source of `wake_after` calls, so it must return `None` in every
+    /// at-rest phase (Done/Idle/Held with nothing loading) and must
+    /// never return a zero/near-zero delay while work is pending. A
+    /// perpetual wake here is a perpetual timer in the windowed shell:
+    /// every wake is a poll turn and, uncovered, a redraw request.
+    #[test]
+    fn next_poll_in_is_none_at_rest_and_floored_while_streaming() {
+        use std::time::Duration;
+        let t = 10.0;
+        let mut s = init();
+        for phase in [Phase::Done, Phase::Idle, Phase::Held] {
+            s.phase = phase;
+            assert_eq!(
+                next_poll_in(&s, t),
+                None,
+                "{phase:?} at rest must schedule no wake"
+            );
+        }
+        // Streaming: the 50 ms chunk cadence, and past-due deadlines
+        // floor at MIN_WAKE instead of collapsing to zero.
+        s.phase = Phase::Streaming;
+        s.next_at = t + 0.05;
+        assert_eq!(next_poll_in(&s, t), Some(Duration::from_millis(50)));
+        s.next_at = t - 5.0;
+        assert_eq!(
+            next_poll_in(&s, t),
+            Some(MIN_WAKE),
+            "past-due streaming deadline floors, never zero"
+        );
+        s.next_at = t + 0.001;
+        assert_eq!(
+            next_poll_in(&s, t),
+            Some(MIN_WAKE),
+            "near-due streaming deadline floors, never near-zero"
+        );
+        // EditPending: remaining time when far, floored when due.
+        s.phase = Phase::EditPending(t + 2.5);
+        assert_eq!(next_poll_in(&s, t), Some(Duration::from_millis(2500)));
+        s.phase = Phase::EditPending(t - 1.0);
+        assert_eq!(
+            next_poll_in(&s, t),
+            Some(MIN_WAKE),
+            "past-due edit deadline floors, never zero"
+        );
+        assert!(MIN_WAKE >= Duration::from_millis(30));
+    }
+
+    /// Steady-state CPU guard, runtime level: after the replay reaches
+    /// Done hands-off and framework animations settle, the runtime
+    /// must hold no pending wake at all — and producing further frames
+    /// by hand must not schedule one. Same for the Idle start state.
+    /// (Animations schedule their own short wakes while settling;
+    /// once settled, our poll must add none.)
+    #[test]
+    fn done_and_idle_steady_states_schedule_no_wake() {
+        fn settle(rt: &mut Runtime<State>) {
+            for _ in 0..2000 {
+                match rt.next_wake() {
+                    Some(w) => {
+                        rt.frame(w.as_secs_f64().max(1.0 / 60.0));
+                    }
+                    None => break,
+                }
+            }
+        }
+        let mut rt = replay_runtime();
+        rt.frame(0.0);
+        run_hands_off(&mut rt, 5000);
+        assert_eq!(rt.state.phase, Phase::Done);
+        settle(&mut rt);
+        assert!(
+            rt.next_wake().is_none(),
+            "Done at steady state holds no wake: {:?}",
+            rt.next_wake()
+        );
+        rt.frame(5.0);
+        rt.frame(5.0);
+        assert!(
+            rt.next_wake().is_none(),
+            "extra Done frames schedule no wake: {:?}",
+            rt.next_wake()
+        );
+        assert_eq!(rt.state.phase, Phase::Done);
+
+        let s = State {
+            phase: Phase::Idle,
+            ..Default::default()
+        };
+        let mut rt = Runtime::new(
+            s,
+            view,
+            (1240.0, 820.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        settle(&mut rt);
+        assert!(
+            rt.next_wake().is_none(),
+            "Idle at steady state holds no wake: {:?}",
+            rt.next_wake()
+        );
+        rt.frame(5.0);
+        assert!(
+            rt.next_wake().is_none(),
+            "extra Idle frames schedule no wake"
         );
     }
 

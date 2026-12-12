@@ -304,6 +304,17 @@ Regression tests drive a headless `Runtime` **only by its own
 the real macOS event loop itself; the headless runtime models the wake
 contract, it is not the Cocoa loop.
 
+The same tests pin the other side of the contract — steady-state CPU:
+at rest (`Done`/`Idle`/paused, nothing loading) `poll` schedules **no**
+wake, every scheduled delay is floored at 30 ms (never zero), and a
+paused stream does not poll for images either
+(`next_poll_in_is_none_at_rest_and_floored_while_streaming`,
+`done_and_idle_steady_states_schedule_no_wake`). A release build once
+spun a core with the screen locked; pinned Rune paces covered windows
+internally (timer floor, stall bound, occluded backoff), and with no
+app wake pending at steady state the loop has nothing to turn on —
+locked-vs-unlocked CPU on a real Mac is still the deciding check.
+
 While the replay streams, **Space** pauses/resumes it and **→** steps one
 chunk (also a Pause/Resume button) — only for keys the focused control
 does not handle: typing Space into a text field still types a space
