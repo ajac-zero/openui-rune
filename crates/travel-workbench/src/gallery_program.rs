@@ -2,17 +2,29 @@
 // It exercises, in one deterministic keyless replay, the renderer
 // features the travel and ops scenes do not show — Markdown links
 // through the host allowlist, an EditableTable select column, radar
-// and pie charts, an unlabeled ListItem action, loopback raster and
+// and pie charts, an unlabeled ListItem action, embedded raster and
 // SVG images, and the remaining chart/control/card components.
 // Plain model-style output only, streamed through the same replay
-// and SSE paths as the other scenes. Image URLs point at the
-// loopback fixture server; with no server running they show honest
-// loading/blocked panels with their alt text.
+// and SSE paths as the other scenes. The replay program embeds its
+// PNG and SVG as data URIs, so the media renders with no server
+// running; the fixture server's SSE variant swaps those two URIs
+// for loopback URLs (see `gallery_fixture_url_program`).
+
+/// Base64 payload of the fixture photo (`fixtures/test-photo.png`),
+/// embedded in the replay program as a data URI.
+#[allow(dead_code)]
+pub const PHOTO_B64: &str = include_str!("gallery_photo_b64.txt");
+
+/// Base64 payload of `gallery_vector.svg` (shapes only), embedded in
+/// the replay program as a data URI.
+#[allow(dead_code)]
+pub const VECTOR_B64: &str = include_str!("gallery_vector_b64.txt");
 
 /// Main streamed program for the gallery scene (chunked by the
 /// replay clock, selected with the header button, key `3`, or
 /// `--program gallery`).
-pub const GALLERY_PROGRAM: &str = r##"
+pub const GALLERY_PROGRAM: &str = concat!(
+    r##"
 $gallerySaved = false
 $itemOpened = false
 $showGalleryHelp = false
@@ -65,11 +77,18 @@ tabRadial = TabItem("radial", "Radial", [radialChart])
 radialChart = RadialChart(["CPU", "RAM", "Disk"], [70, 40, 55])
 tabStack = TabItem("stack", "Stacked", [stackedChart])
 stackedChart = SingleStackedBarChart(["2026"], [120, 80, 40])
-mediaCard = Card([CardHeader("Media and icons", "Loopback raster and SVG from the fixture server; honest panels offline"), mediaIntroLine, photoImg, svgBlock, photoText])
-mediaIntroLine = IconText(Icon("mountain"), null, "sm", "Fixture media", "PNG photo and SVG shapes, fetched under host image policy", false)
-photoImg = Image("Fixture photo PNG", "http://127.0.0.1:18765/img.png")
-svgBlock = ImageBlock("http://127.0.0.1:18765/vec.svg", "Vector shapes SVG")
-photoText = ImageText("http://127.0.0.1:18765/img.png", "tiny", "ImageText row", "Raster thumbnail beside text", false)
+mediaCard = Card([CardHeader("Media and icons", "Embedded raster and SVG work offline; one deliberate failure shows the panel"), mediaIntroLine, photoImg, svgBlock, photoText, failedText])
+mediaIntroLine = IconText(Icon("mountain"), null, "sm", "Embedded media", "PNG photo and SVG shapes embedded in the stream, decoded under host caps", false)
+photoImg = Image("Fixture photo PNG (embedded)", "data:image/png;base64,"##,
+    include_str!("gallery_photo_b64.txt"),
+    r##"")
+svgBlock = ImageBlock("data:image/svg+xml;base64,"##,
+    include_str!("gallery_vector_b64.txt"),
+    r##"", "Vector shapes SVG (embedded)")
+photoText = ImageText("data:image/png;base64,"##,
+    include_str!("gallery_photo_b64.txt"),
+    r##"", "tiny", "ImageText row", "Embedded raster thumbnail beside text", false)
+failedText = ImageText("http://127.0.0.1:18765/img-missing.png", "missing", "Failed-image demo", "Deliberately unavailable: honest failed panel, alt text kept", false)
 controlsCard = Card([CardHeader("More controls", "Radio, chips, option cards, a text area and an icon button"), layoutLabel, layoutRadio, extrasChips, planCards, noteArea, starBtn])
 layoutLabel = Label("Layout")
 layoutRadio = RadioGroup("layout", [radioGrid, radioList], "grid", null, $layout)
@@ -105,7 +124,25 @@ infoCallout = Callout("info", "Gallery note", "Callout variants render in succes
 galleryModal = Modal("Gallery help", $showGalleryHelp, [TextContent("This modal, the table, the charts and the markdown links all arrived as one streamed OpenUI document. Links never auto-open: the host allowlist records the click in the footer.", "default"), galleryModalButtons])
 galleryModalButtons = Buttons([galleryModalClose])
 galleryModalClose = Button("Close", Action([@Set($showGalleryHelp, false)]), "secondary")
-"##;
+"##
+);
+
+/// The gallery program with its embedded media swapped for fixture
+/// URLs. Only the fixture server's SSE route serves this variant;
+/// the replay, the raw route and the bundled app all stream the
+/// embedded-data-URI program above so media works with no server.
+#[allow(dead_code)]
+pub fn gallery_fixture_url_program() -> String {
+    GALLERY_PROGRAM
+        .replace(
+            &format!("data:image/png;base64,{PHOTO_B64}"),
+            "http://127.0.0.1:18765/img.png",
+        )
+        .replace(
+            &format!("data:image/svg+xml;base64,{VECTOR_B64}"),
+            "http://127.0.0.1:18765/vec.svg",
+        )
+}
 
 /// Incremental model-style edit applied after the gallery stream
 /// completes (changed statements only, merged by the runtime).

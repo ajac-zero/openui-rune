@@ -13,7 +13,8 @@
 //! - `GET /ops/raw`, `/ops/sse`  the ops-dashboard program in the
 //!   same raw/SSE shapes (for `--program ops` network streaming).
 //! - `GET /gallery/raw`, `/gallery/sse`  the gallery program in the
-//!   same shapes (for `--program gallery` network streaming).
+//!   same shapes (for `--program gallery` network streaming); only
+//!   `/gallery/sse` swaps the embedded media URIs for loopback URLs.
 //! - `GET /vec.svg`   a small inline SVG (shapes only) for Image.
 //! - `GET /sse-lines` SSE named events with CRLF and multi-line data.
 //! - `GET /img.png`   the fixture photo (`fixtures/test-photo.png`).
@@ -326,11 +327,14 @@ fn serve_sse(stream: &mut TcpStream) {
 }
 
 /// The gallery program over the same SSE envelope shape as `/sse`.
+/// This route alone serves the fixture-URL variant (embedded media
+/// swapped for loopback URLs); `/gallery/raw` and the in-app replay
+/// stream the embedded-data-URI program, which needs no server.
 fn serve_sse_gallery(stream: &mut TcpStream) {
     serve_sse_events(
         stream,
         sse_events_for(
-            gallery_program::GALLERY_PROGRAM,
+            &gallery_program::gallery_fixture_url_program(),
             gallery_program::GALLERY_EDIT_PATCH,
         ),
     );

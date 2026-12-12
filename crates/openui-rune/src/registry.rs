@@ -91,19 +91,19 @@ pub const INFO: &[ComponentInfo] = &[
         name: "Image",
         support: Native,
         props: &["alt", "src"],
-        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded)",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, loopback http when the host opts in, or embedded data: URIs under the same caps); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded)",
     },
     ComponentInfo {
         name: "ImageBlock",
         support: Native,
         props: &["src", "alt"],
-        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded)",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, loopback http when the host opts in, or embedded data: URIs under the same caps); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded)",
     },
     ComponentInfo {
         name: "ImageGallery",
         support: Native,
         props: &["images"],
-        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); thumbnails in a wrapping row",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, loopback http when the host opts in, or embedded data: URIs under the same caps); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); thumbnails in a wrapping row",
     },
     ComponentInfo {
         name: "CodeBlock",
@@ -437,7 +437,7 @@ pub const INFO: &[ComponentInfo] = &[
         name: "ListItem",
         support: Native,
         props: &["title", "subtitle", "image", "actionLabel", "action"],
-        notes: "image thumbnail loaded and decoded (raster or SVG) under the same host policy as Image; blocked/failed thumbs show an honest panel; an action without an actionLabel makes the whole item the press target with a chevron affordance",
+        notes: "image thumbnail loaded and decoded (raster or SVG) under the same host policy as Image (embedded data: URIs included); blocked/failed thumbs show an honest panel; an action without an actionLabel makes the whole item the press target with a chevron affordance",
     },
     ComponentInfo {
         name: "Text",
@@ -489,13 +489,13 @@ pub const INFO: &[ComponentInfo] = &[
             "layout",
             "imageSize",
         ],
-        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); layout row/column and imageSize applied",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, loopback http when the host opts in, or embedded data: URIs under the same caps); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); layout row/column and imageSize applied",
     },
     ComponentInfo {
         name: "ImageTextLarge",
         support: Native,
         props: &["src", "alt", "title", "subtitle", "bold"],
-        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, or loopback http when the host opts in); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); large contained image above title/subtitle",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, loopback http when the host opts in, or embedded data: URIs under the same caps); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); large contained image above title/subtitle",
     },
     ComponentInfo {
         name: "SnippetCardBlock",

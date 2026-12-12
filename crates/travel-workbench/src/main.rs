@@ -669,7 +669,13 @@ fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
 }
 
 fn poll(state: &mut State, t: f64, tx: &mut Tx) -> bool {
-    let changed = poll_step(state, t) || drain_host_events(state);
+    // Both halves always run: short-circuiting the drain behind a
+    // true poll_step (e.g. an image landing on the very frame a link
+    // was clicked) could strand a host event in the queue with no
+    // further frame scheduled to drain it at steady state.
+    let stepped = poll_step(state, t);
+    let drained = drain_host_events(state);
+    let changed = stepped || drained;
     if let Some(d) = next_poll_in(state, t) {
         tx.wake_after(d);
     }
@@ -1325,6 +1331,26 @@ mod tests {
                 .is_some_and(|cs| cs.iter().any(|c| walk(c, pred)))
         }
         walk(&rt.accessibility_json(), &pred)
+    }
+    /// Text actually rendered inside the demo footer node (the
+    /// user-visible line), as opposed to controller state.
+    fn footer_text(rt: &Runtime<State>) -> String {
+        fn names(node: &serde_json::Value, out: &mut String) {
+            if let Some(n) = node.get("name").and_then(|v| v.as_str()) {
+                out.push_str(n);
+                out.push(' ');
+            }
+            if let Some(cs) = node.get("children").and_then(|c| c.as_array()) {
+                for c in cs {
+                    names(c, out);
+                }
+            }
+        }
+        let tree = rt.accessibility_json();
+        let footer = find_by_key(&tree, "demo-footer").expect("demo-footer rendered");
+        let mut text = String::new();
+        names(footer, &mut text);
+        text
     }
     fn tap(rt: &mut Runtime<State>, frag: &str) {
         let a11y = rt.accessibility_json();
@@ -3613,6 +3639,13 @@ mod tests {
             "allowed URL shown: {:?}",
             rt.state.last_event
         );
+        // The rendered footer line itself carries the host event
+        // (regression: the real window kept showing the idle hint).
+        assert!(
+            footer_text(&rt).contains("link allowed by host policy (not auto-opened)"),
+            "footer renders allowed host event: {:?}",
+            footer_text(&rt)
+        );
         let links = rt.find_all_by_role("link", "the blocked link");
         assert_eq!(links.len(), 1, "one blocked link: {links:?}");
         let link_key = links[0].key.clone().expect("blocked link key");
@@ -3627,6 +3660,11 @@ mod tests {
             rt.state.last_event.contains("https://example.com/steal"),
             "blocked URL shown: {:?}",
             rt.state.last_event
+        );
+        assert!(
+            footer_text(&rt).contains("Blocked open_url / link"),
+            "footer renders blocked host event: {:?}",
+            footer_text(&rt)
         );
     }
 
@@ -3672,6 +3710,11 @@ mod tests {
             rt.state.last_event.contains("gallery list item opened"),
             "list action reached the host footer: {:?}",
             rt.state.last_event
+        );
+        assert!(
+            footer_text(&rt).contains("gallery list item opened"),
+            "rendered footer shows the list host event: {:?}",
+            footer_text(&rt)
         );
         // Select column: open the tier dropdown, pick Plus.
         let rows_key = rt
@@ -3757,6 +3800,107 @@ mod tests {
         assert!(
             readme.contains("## Gallery scene"),
             "README has a Gallery scene section"
+        );
+        // The replay program embeds its media; the fixture-URL
+        // variant exists only for the /gallery/sse route.
+        assert!(
+            src.contains("data:image/png;base64,"),
+            "replay program embeds the PNG"
+        );
+        assert!(
+            src.contains("data:image/svg+xml;base64,"),
+            "replay embeds SVG"
+        );
+        let url_variant = gallery_program::gallery_fixture_url_program();
+        assert!(
+            url_variant.contains("http://127.0.0.1:18765/img.png"),
+            "SSE variant carries the fixture photo URL"
+        );
+        assert!(
+            !url_variant.contains("data:image"),
+            "SSE variant has no embedded media left: {}",
+            &url_variant[..url_variant.len().min(200)]
+        );
+    }
+
+    /// Regression (M1 real-window check): pies rendered as ellipses
+    /// wider than tall. Both gallery pie plots (and their canvases)
+    /// must be square at wide and narrow pane widths.
+    #[test]
+    fn gallery_pie_plots_are_square_at_wide_and_narrow_widths() {
+        fn bounds_with_suffix(
+            node: &serde_json::Value,
+            needle: &str,
+            suffix: &str,
+        ) -> Option<[f64; 4]> {
+            if let Some(k) = node.get("key").and_then(|v| v.as_str())
+                && k.contains(needle)
+                && k.ends_with(suffix)
+            {
+                return node_bounds(node);
+            }
+            node.get("children")?
+                .as_array()?
+                .iter()
+                .find_map(|c| bounds_with_suffix(c, needle, suffix))
+        }
+        for size in [(1240.0, 820.0), (700.0, 820.0)] {
+            let rt = complete_runtime(DemoScene::Gallery, size);
+            let tree = rt.accessibility_json();
+            for stmt in ["plainPie", "donutPie"] {
+                let plot = bounds_with_suffix(&tree, &format!("PieChart@{stmt}"), "/pie-plot")
+                    .unwrap_or_else(|| panic!("{stmt} pie-plot at {size:?}"));
+                assert!(
+                    (plot[2] - plot[3]).abs() <= 1.0,
+                    "{stmt} pie-plot square at {size:?}: {plot:?}"
+                );
+                assert!(plot[2] > 50.0, "{stmt} pie-plot sized: {plot:?}");
+                let canvas = bounds_with_suffix(&tree, &format!("PieChart@{stmt}"), "/canvas")
+                    .unwrap_or_else(|| panic!("{stmt} canvas at {size:?}"));
+                assert!(
+                    (canvas[2] - canvas[3]).abs() <= 1.0,
+                    "{stmt} canvas square at {size:?}: {canvas:?}"
+                );
+            }
+        }
+    }
+
+    /// Regression (M1 real-window check): with only the app running
+    /// (no fixture server), the gallery replay's embedded PNG and
+    /// SVG decode to real pixels offline; only the deliberate
+    /// failed-image demo reports failure.
+    #[test]
+    fn gallery_embedded_media_decodes_offline() {
+        let mut rt = complete_runtime(DemoScene::Gallery, (1240.0, 820.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        // Drive by the app's own wakes until every asset settles.
+        let _ = run_hands_off(&mut rt, 2000);
+        let png = format!("data:image/png;base64,{}", gallery_program::PHOTO_B64);
+        let svg = format!("data:image/svg+xml;base64,{}", gallery_program::VECTOR_B64);
+        let missing = "http://127.0.0.1:18765/img-missing.png";
+        for (label, url) in [
+            ("embedded PNG", png.as_str()),
+            ("embedded SVG", svg.as_str()),
+        ] {
+            assert!(
+                matches!(
+                    rt.state.ui.controller.asset_view(url),
+                    openui_rune::assets::AssetView::Ready(_)
+                ),
+                "{label} must decode offline"
+            );
+        }
+        assert!(
+            matches!(
+                rt.state.ui.controller.asset_view(missing),
+                openui_rune::assets::AssetView::Failed(_)
+            ),
+            "deliberate failure demo must fail"
+        );
+        assert!(
+            !rt.state.ui.controller.assets_loading(),
+            "all gallery assets settled"
         );
     }
 }

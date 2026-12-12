@@ -79,9 +79,11 @@ incremental-edit ending). It groups, in titled scrollable sections:
 - **Charts**: a `RadarChart` with vertex labels, a plain `PieChart`
   and a donut `PieChart`, plus area, horizontal-bar, scatter, radial
   and single-stacked charts one tab at a time.
-- **Media**: a loopback PNG (`Image`, `ImageText`), an SVG
-  (`ImageBlock`, fixture route `/vec.svg`) and Lucide `Icon` glyphs.
-  With no fixture server running these show their alt-text panels.
+- **Media**: an embedded PNG (`Image`, `ImageText`) and an embedded
+  SVG (`ImageBlock`) as `data:` URIs, so they render with no server
+  running, plus Lucide `Icon` glyphs and one small deliberate
+  failed-image demo. Only the `/gallery/sse` fixture variant swaps
+  the embedded URIs for loopback URLs (`/img.png`, `/vec.svg`).
 - **The rest of the registry in one page**: radio group, chips,
   option cards, text area, icon button, tabs, accordion, carousel,
   steps, modal, tags, callout variants, code block, headings, text
@@ -319,7 +321,10 @@ open/close and model edits (covered by native tests).
 Images and icons: image components load real raster pixels (PNG/JPEG/
 GIF/WebP/BMP) off-thread under host policy — `Policy::image_hosts`
 (https, exact hosts) or loopback http only when the host opts in
-(`allow_loopback_images`, as the demo does for its fixture). No
+(`allow_loopback_images`, as the demo does for its fixture). Embedded
+`data:` image URIs (fixed mediatype list, base64 only) fetch nothing
+and decode under the same caps, so bundled/demo media works offline.
+No
 credentials are ever sent, `file://` and credential-bearing or
 malformed URLs are refused (fail closed), redirects are re-validated
 with `Url::join` and https downgrades refused, and downloads/decodes
