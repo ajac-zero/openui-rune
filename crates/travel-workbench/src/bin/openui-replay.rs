@@ -63,24 +63,53 @@ fn main() {
     if text.is_empty() {
         c.push_chunk("", true);
     }
-    c.resolve_fetches(&mut |tool, _| match tool {
-        "trip_data" => Some(openui_lang::Value::from_json(&serde_json::json!({
-            "days": ["Day 1"], "lodging": [120], "food": [80], "transit": [22],
-            "hotels": {"name": ["Hotel Sakura Inn"], "nightly": [128], "walk": ["6 min"], "breakfast": ["Included"]},
-            "itin": [{"day": "Day 1", "title": "Arrive", "detail": "Train in."}]
-        }))),
-        "ops_metrics" => Some(openui_lang::Value::from_json(&serde_json::json!({
-            "minutes": ["14:05"], "latency": [182],
-            "serviceNames": ["api-gateway"], "errors": [12], "warnings": [30],
-            "incidents": {"title": ["Elevated 5xx"], "service": ["api-gateway"], "errors": [12], "opened": ["2026-12-11"]},
-            "services": {"rows": [{"id": "svc-api", "values": ["api-gateway", 6, 182, "2026-12-10"]}]}
-        }))),
+    let available: Vec<String> = [
+        "trip_data",
+        "checkout_metrics",
+        "contract_review",
+        "issue_refund",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let answer = |tool: &str, _args: &openui_lang::Value| -> Option<openui_rune::FetchOutcome> {
+        let v = |j: serde_json::Value| {
+            Some(openui_rune::FetchOutcome::Value(
+                openui_lang::Value::from_json(&j),
+            ))
+        };
+        match tool {
+            "trip_data" => v(serde_json::json!({
+                "days": ["Day 1"], "lodging": [120], "food": [80], "transit": [22],
+                "hotels": {"name": ["Hotel Sakura Inn"], "nightly": [128], "walk": ["6 min"], "breakfast": ["Included"]},
+                "itin": [{"day": "Day 1", "title": "Arrive", "detail": "Train in."}]
+            })),
+            "checkout_metrics" => v(serde_json::json!({
+                "minutes": ["14:05"], "latency": [182], "budget": [250],
+                "errorRate": [0.4], "services": ["checkout-web"], "errors": [41],
+                "incidents": {"title": ["Elevated"], "service": ["checkout-web"], "errors": [12], "opened": ["2026-12-12"]},
+                "deploys": {"version": ["v2.14.0"], "service": ["checkout-web"], "at": ["14:32"]}
+            })),
+            "contract_review" => v(serde_json::json!({
+                "rows": [{"id": "f1", "values": ["§4 Liability cap", "high", "Cap at 24 months of fees"]}]
+            })),
+            "issue_refund" => v(serde_json::json!({
+                "receipt": "RF-4821-001", "order": "4821", "amountUsd": 84.5,
+                "status": "issued", "rail": "original payment method (simulated)"
+            })),
+            _ => Some(openui_rune::FetchOutcome::NotFound),
+        }
+    };
+    c.resolve_pending(&available, &mut |fx| match fx {
+        openui_lang::runtime::Effect::Fetch { tool, args, .. } => answer(tool, args),
         _ => None,
     });
     if let Some(path) = &edit_file {
         let patch = std::fs::read_to_string(path).expect("read edit file");
         c.apply_edit(&patch);
-        c.resolve_fetches(&mut |_, _| None);
+        c.resolve_pending(&available, &mut |_| {
+            Some(openui_rune::FetchOutcome::NotFound)
+        });
         println!("edit applied: {} bytes now", c.source().len());
     }
     let events: Vec<String> = c.drain_events().iter().map(|e| format!("{e:?}")).collect();
@@ -91,6 +120,7 @@ fn main() {
         "finished": c.finished(),
         "root": c.tree().map(|t| t.name.clone()),
         "problems": c.problems().len(),
+        "reportable_problems": c.reportable_problems().len(),
         "pending_fetches": c.pending_fetch_count(),
         "events": events,
         "fields": c.collect_field_keys(),

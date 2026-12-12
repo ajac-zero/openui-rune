@@ -1,11 +1,15 @@
 # openui-rune
 
 A reusable, Rune-native renderer for streaming [OpenUI Lang](https://github.com/thesysdev/openui),
-plus three bundled demo scenes (a Kyoto travel plan, a production
-ops dashboard and a component gallery) streamed through the same paths. AI answers with a native interface, not a wall of
-text: model output streams in as OpenUI source, is parsed/evaluated by a pinned Rust
-runtime, and is drawn as a real Rune element tree you can type into, tab through and
-submit — while the stream is still arriving.
+plus five bundled demo scenes streamed through the same paths: three
+headline use cases (an analyst answering “Why did checkout latency
+spike?”, a pedantic reviewer on a fictional vendor contract, and an
+operator refunding order #4821 through a real `@Run` mutation), the
+component Gallery showcase, and the retained Kyoto travel plan.
+AI answers with a native interface, not a wall of text: model output
+streams in as OpenUI source, is parsed/evaluated by a pinned Rust
+runtime, and is drawn as a real Rune element tree you can type into,
+tab through and submit — while the stream is still arriving.
 
 This is an independent Rust/Rune implementation for
 [Burn the Chat](https://www.burnthechat.com). It is not affiliated with Thesys or
@@ -13,27 +17,83 @@ Anomaly. Third-party pins and licences: [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## What you see on first launch
 
-- Left: the generated native UI (itinerary cards, a budget bar chart, a hotel
-  comparison table, an editable preferences form).
-- Right: the exact OpenUI source received so far, byte count included.
+- The generated native UI fills the window: the Analyst scene's KPI
+  cards, latency-versus-budget chart, incident/deploy tables, an
+  actionable conclusion, and editable alert thresholds at the bottom.
+  The header carries the scene prompt (“Why did checkout latency
+  spike?”), and the status line says exactly what is happening.
+- The OpenUI source pane is **collapsed by default** — the generated
+  UI is the product. Press **Source** (or `s`) any time to open the
+  exact source received so far, byte count included, as technical
+  proof; press it again to hide it.
 - One **Play / Replay** button, an unmistakable streaming status line
-  (`● Streaming… 42% — try typing in the form now`), and after the stream a
-  host-tool query answer followed by an incremental model-style edit.
-- A **Travel plan / Ops dashboard / Gallery** toggle (or keys `1` / `2` / `3`):
-  the second scene is a service-health dashboard — metric indicators,
-  latency/error charts in tabs, a typed incidents table, an editable
-  service fleet and an alert-preferences form; the third is a component
-  gallery (see [Gallery scene](#gallery-scene)) — both streamed through
-  the identical replay/SSE machinery. `r` restarts the current scene;
-  `Space`/`→` pause/step.
+  (`● Streaming… 42% — try typing in the form now`), and after the
+  stream a host-tool query answer followed by an incremental
+  follow-up edit that refines the conclusion without wiping your
+  threshold edits.
+- Scene buttons (or keys `1`–`5`): **Analyst** (`1`), **Contract
+  review** (`2`), **Refund operator** (`3`), **Gallery** (`4`,
+  developer showcase), **Travel plan** (`5`). Each headline scene is
+  a prompt → useful answer → your interaction → incremental update
+  arc (see [Headline scenes](#headline-scenes)); `r` restarts the
+  current scene and `Space`/`→` pause/step the stream.
+- The footer names the active scene's primary action, shows the last
+  host event or validated submission, and counts **reportable**
+  runtime problems (0 throughout a healthy stream — see
+  [Problem reporting](#problem-reporting-spec-83)); **Problem
+  details** expands the list on demand.
 
-The replay is deterministic and keyless: no model API, no network. The
-`trip_data` query is answered by a fixed host tool in the demo (the ops
-scene's `ops_metrics` query likewise). First launch always opens on the
-travel replay, hands-off, with no docs needed. A header
-endpoint field plus **Connect / Stop** switches the same window to real
-HTTP streaming (see below); the status line always says which mode is
-live — deterministic replay is never dressed up as a live model.
+The replay is deterministic and keyless: no model API, no network.
+Each scene's query (`checkout_metrics`, `contract_review`,
+`trip_data`) is answered by a fixed host tool in the demo, and the
+refund scene's `issue_refund` mutation is answered by the host after
+a short delay so its `loading` state visibly renders. First launch
+always opens on the Analyst replay, hands-off, with no docs needed.
+A header endpoint field (under **Network**) plus **Connect / Stop**
+switches the same window to real HTTP streaming (see below); the
+status line always says which mode is live — deterministic replay is
+never dressed up as a live model.
+
+## Headline scenes
+
+### Analyst — “Why did checkout latency spike?” (key `1`)
+
+KPI cards (peak p95, error rate, the 14:32 deploy tag), a latency
+chart plotted against the 250 ms budget (plus an errors-by-service
+tab), incident and deploy tables, and a conclusion callout: roll
+back checkout-web v2.14 and cap payment retries. The thresholds card
+at the bottom is a validated form (latency slider, email, severity)
+— edit it, then watch the follow-up incremental edit refine the
+conclusion (“Refined conclusion: … synchronous fraud check …”)
+without overwriting a single value you set.
+
+### Contract review — “Review this vendor contract.” (key `2`)
+
+A pedantic review of the **fictional** Northwind Analytics LLP
+contract (synthetic clauses, invented for this demo — the scene says
+so on screen; **not legal advice**). A clause accordion carries
+severity tags (liability high, auto-renewal and data-processing
+medium), an editable redline table (clause, severity select, proposed
+redline text — your wording writes back to state) holds the proposed
+fixes, and a validated sign-off form (reviewer name, decision,
+attestation checkbox) records the verdict. The follow-up edit
+self-corrects one finding (§7 downgraded to low) and fixes the
+verdict note, again without touching your redline or sign-off edits.
+There is deliberately no malformed-content error noise in this flow.
+
+### Refund operator — “Refund order #4821.” (key `3`)
+
+A simulated operator action, locally only — no real refunds, no
+external network. The order card states why USD 84.50 is due; the
+action card shows live mutation status. Nothing runs on load:
+pressing **Approve refund** runs `@Run(refund)` (spec §6.2), the
+host holds the fetch briefly so `loading` visibly renders, then the
+simulated gateway answers — success shows receipt RF-4821-001 and
+the plan's confirmation reaches the host footer. Flip the on-screen
+**Simulate failure** demo switch and approve again to drive the
+failure path: the error (with the tool's message) renders, the
+confirmation is *not* sent (a failed mutation stops the rest of the
+action plan, §6.3), and pressing Approve again retries.
 
 ## Run it in 30 seconds (macOS)
 
@@ -44,7 +104,7 @@ it automatically inside this directory):
 cargo run -p travel-workbench --bin travel-workbench
 ```
 
-That opens a window on the travel-plan replay, hands-off and
+That opens a window on the Analyst replay, hands-off and
 keyless: no API keys, no network, nothing to configure. Or build
 the app bundle the way the playtest does:
 `scripts/package-macos.sh` writes `dist/TravelWorkbench.app`
@@ -52,18 +112,20 @@ the app bundle the way the playtest does:
 
 ## Scenes and keyboard
 
-- **Travel plan / Ops dashboard / Gallery** header buttons (the live
-  scene carries a ✓) or keys **1** / **2** / **3** switch scene and
-  restart its replay; **r** restarts the current scene.
+- **Analyst / Contract review / Refund operator / Gallery / Travel
+  plan** header buttons (the live scene carries a ✓) or keys
+  **1** / **2** / **3** / **4** / **5** switch scene and restart its
+  replay; **r** restarts the current scene; **s** toggles the
+  (collapsed-by-default) source pane.
 - **Space** pauses/resumes the replay and **→** steps one chunk
   while it streams — except when a text field has focus, where
-  Space types a space and `1`/`2`/`3`/`r` type too.
+  Space types a space and `1`–`5`/`s`/`r` type too.
 
 ## Gallery scene
 
-The third scene (**Gallery** button, key `3`, or
-`--program gallery`) is a deterministic, keyless component tour
-streamed through the same replay/SSE paths as travel and ops
+The fourth scene (**Gallery** button, key `4`, or
+`--program gallery`) is a secondary, deterministic, keyless component tour
+streamed through the same replay/SSE paths as the other scenes
 (fixture routes `/gallery/raw` and `/gallery/sse`, with the same
 incremental-edit ending). It groups, in titled scrollable sections:
 
@@ -128,22 +190,29 @@ Components exercised by the gallery scene (generated from `gallery_program.rs`):
 ## Run
 
 ```sh
-cargo run -p travel-workbench --bin travel-workbench          # windowed demo (auto-starts the travel replay)
-cargo run -p travel-workbench --bin travel-workbench -- --program ops        # ops dashboard scene instead
+cargo run -p travel-workbench --bin travel-workbench          # windowed demo (auto-starts the Analyst replay)
+cargo run -p travel-workbench --bin travel-workbench -- --program contract   # contract-review scene instead
+cargo run -p travel-workbench --bin travel-workbench -- --program refund     # refund-operator scene instead
 cargo run -p travel-workbench --bin travel-workbench -- --program gallery    # component gallery scene instead
+cargo run -p travel-workbench --bin travel-workbench -- --program travel     # Kyoto travel scene instead
 cargo run -p travel-workbench --bin travel-workbench -- --scene start     # intro + Play button only
 cargo run -p travel-workbench --bin travel-workbench -- --scene streaming # held mid-stream state
 cargo run -p travel-workbench --bin travel-workbench -- --scene complete  # finished stream + query data
 cargo run -p travel-workbench --bin travel-workbench -- --scene edited    # + incremental model edit
-cargo run -p travel-workbench --bin travel-workbench -- --scene ops-edited --snap /tmp/ops.png  # ops, after its model edit
+cargo run -p travel-workbench --bin travel-workbench -- --scene analyst-edited --snap /tmp/analyst.png  # analyst, after its model edit
 cargo run -p travel-workbench --bin travel-workbench -- --theme light --scene complete --snap /tmp/shot.png
 ```
 
-Capture-only scenes for the ops program: `ops-streaming`, `ops-complete`,
-`ops-edited`; for the gallery program: `gallery-streaming`,
-`gallery-complete`, `gallery-edited`. In the window, narrow (<900px) windows stack the source
-pane below the generated UI instead of beside it (headless bounds test
-at 1240px vs 700px).
+Capture-only scenes for the headline programs: `analyst-streaming`,
+`analyst-complete`, `analyst-edited`, `contract-streaming`,
+`contract-complete`, `contract-edited`, `refund-streaming`,
+`refund-complete`, `refund-edited` (the legacy `ops-*` names remain
+as aliases of the analyst scenes); for the gallery program:
+`gallery-streaming`, `gallery-complete`, `gallery-edited`. In the
+window, narrow (<900px) windows stack the source pane below the
+generated UI instead of beside it when the pane is open (headless
+bounds test at 1240px vs 700px); collapsed, the generated UI simply
+takes the full width at every size.
 
 Headless evidence (SwiftShader Vulkan, Linux): `--snap` PNGs and `--tree`
 JSON under `evidence/` in this repo were captured from the scenes above.
@@ -163,13 +232,16 @@ windowed demo to it.
 ```sh
 cargo run -p travel-workbench --bin fixture_server -- --port 18765
 cargo run -p travel-workbench --bin travel-workbench -- --url http://127.0.0.1:18765/sse
-cargo run -p travel-workbench --bin travel-workbench -- --program ops --url http://127.0.0.1:18765/ops/sse
+cargo run -p travel-workbench --bin travel-workbench -- --program analyst --url http://127.0.0.1:18765/analyst/sse
 ```
 
 `--url` (or `OPENUI_STREAM_URL`, or typing in the header field and
 pressing Connect) selects the endpoint; model output never chooses URLs.
 Routes: `/raw` chunked UTF-8, `/sse` JSON-envelope deltas + heartbeat +
-edit + done, `/ops/raw` and `/ops/sse` (the ops program, same shapes),
+edit + done, `/analyst/raw` and `/analyst/sse`, `/contract/raw` and
+`/contract/sse`, `/refund/raw` and `/refund/sse` (the three headline
+programs, same shapes; `/ops/raw` and `/ops/sse` remain as aliases of
+the analyst program),
 `/gallery/raw` and `/gallery/sse` (the gallery program, same shapes),
 `/vec.svg` (inline SVG shapes),
 `/sse-lines` named events with CRLF/multi-line data,
@@ -236,11 +308,20 @@ auto-opened), ListItem actions without a label, RadarChart vertex
 labels and PieChart appearance tokens, typed Table formatting, card-block press
 actions, and a windowed-path network test (typing during `/raw`
 transport on the real Runtime, cancel fencing, `/fail` keeps prior UI).
-Demo-level tests add all three scenes' hands-off replays, the ops and
-gallery programs over SSE, mid-stream `1`/`2`/`3`/`r` scene shortcuts
-(with the focused-field typing guard), gallery link/table/list
-interactions, generated README-claim checks, and the narrow-window
-stacked layout.
+Demo-level tests add all five scenes' hands-off replays, the analyst
+and gallery programs over SSE, mid-stream `1`–`5`/`s`/`r` scene
+shortcuts (with the focused-field typing guard), gallery
+link/table/list interactions, generated README-claim checks, and the
+narrow-window stacked layout. `tests/host_runtime.rs` pins the
+host-integration contract: mutations never run on load, `loading`
+renders until the host completes a deferred fetch, a failed mutation
+stops the rest of the action plan and can be retried,
+`tool-not-found` hints list the host's *available* tools,
+stale-generation completions are refused, custom library actions
+reach the host as events, and the §8.3 problem report emits only on
+change (with an empty list on recovery). A scene-stream regression
+streams every bundled program in replay-size chunks asserting zero
+reportable problems at every step (see below).
 
 ## Architecture
 
@@ -263,10 +344,72 @@ model chunks ─► openui-lang Stream ─► Runtime (state/forms/queries/actio
   dispatch to native Rune widgets, canvas charts, table, forms wired to
   `Runtime::set_field`/`act`), `registry` (honest support classification).
 - `crates/travel-workbench` — demo app (host chrome + replay clock + scenes)
-  and the `openui-replay` CLI. All three demo scenes are 100% OpenUI Lang
-  (`src/program.rs` travel, `src/ops_program.rs` ops,
-  `src/gallery_program.rs` gallery) streamed through the same
-  replay/SSE paths; there is no hand-built parallel dashboard.
+  and the `openui-replay` CLI. All five demo scenes are 100% OpenUI Lang
+  (`src/analyst_program.rs`, `src/contract_program.rs`,
+  `src/refund_program.rs`, `src/gallery_program.rs`, `src/program.rs`
+  travel) streamed through the same replay/SSE paths; there is no
+  hand-built parallel dashboard.
+
+### Host fetch completion (spec §6.2–§6.4)
+
+`Controller` queues every runtime `Effect::Fetch` (queries *and*
+mutations, in issue order, bounded) instead of forcing an immediate
+answer. A host completes them when it can:
+
+- [`Controller::resolve_pending`]: synchronous pass — the handler
+  sees each full `Effect::Fetch` (tool, args, `mutation` flag,
+  statement) and returns a [`FetchOutcome`] (`Value` / `NotFound` /
+  `Failed(msg)`), or `None` to defer. Deferred fetches stay pending
+  and stop the pass (FIFO): a mutation meanwhile reads `loading` in
+  the tree, which is how progress visibly renders.
+- [`Controller::complete_fetch`]: complete one fetch later (async
+  host, timer, worker thread). It is generation-fenced — a
+  completion carrying an older document generation, or an unknown /
+  already-completed id, is refused (`false`, no state change) — so a
+  slow answer can never land in a restarted or re-sent document.
+- `NotFound` delivers spec §6.4's `tool-not-found` with the hint
+  listing the host's **available** tool names (passed to the
+  completion call), never the requested name. `Failed` delivers
+  `tool-error` with the host's message; on a mutation it also lands
+  in the result's `error` field and stops any waiting action plan.
+- [`Controller::resolve_fetches`] is retained as the easy replay
+  path (`FnMut(tool, args) -> Option<Value>`); its legacy signature
+  cannot name available tools, so its `tool-not-found` hint lists
+  none — prefer `resolve_pending` when the hint matters. (It
+  previously listed the *requested* name; that was wrong per §6.4.)
+
+Custom library actions (`@Name(args)` from a host LibrarySpec) reach
+the host as `HostEvent::Custom` with params by name (spec §6.3), via
+[`Controller::with_library`] for host-supplied libraries. Custom
+library *functions* are a documented dependency gap (see
+Limitations).
+
+### Problem reporting (spec §8.3)
+
+`Controller::problems()` remains the raw runtime list. Two reporting
+APIs implement §8.3 on top of it:
+
+- [`Controller::reportable_problems`]: the list a host should show.
+  While streaming it withholds only provably transient classes —
+  `no-root` (§2.2: a missing entry is not an error while streaming;
+  §8.2 waits for stream end) and `missing-required`/`null-required`
+  on statements that (transitively) reference a still-unresolved
+  name (§2.3: unresolved references are parse metadata, and clients
+  SHOULD NOT report required-prop errors caused only by them) or the
+  trailing in-progress statement. Everything else — scalar
+  `type-mismatch`, unknown components, tool errors, runtime errors,
+  and every problem once finished — reports verbatim. This replaced
+  a footer counter that showed 1–2 transient "problems" mid-stream
+  (forward references to not-yet-arrived statements) before settling
+  at 0; a regression streams every bundled scene chunk-by-chunk
+  asserting the reportable list stays empty throughout, while a
+  genuine-error test proves real errors still surface.
+- [`Controller::take_problem_report`]: spec §8.3 change-only
+  emission — `Some(list)` only when the reportable list changed
+  since the last call (an empty list signals recovery), `None` when
+  unchanged, so hosts never re-emit an identical list. The demo
+  footer counts reportable problems and expands the full list only
+  on demand (**Problem details**).
 - `transport` — host-configured HTTP streaming (`StreamConfig`,
   worker thread, bounded channels, generation fencing); hosts pump it
   and feed `Controller::{push_chunk,set_source,apply_edit}`.
@@ -302,12 +445,12 @@ classification change; a registry test fails when the block is stale.
 <!-- coverage:generated:start -->
 | Class | Count | Components |
 |---|---|---|
-| Native | 63 | Card(T/O/G), CardHeader(T/O/G), TextContent(T/O/G), MarkDownRenderer(G), Callout(T/O/G), TextCallout(G), Image(G), ImageBlock(G), ImageGallery, CodeBlock(G), InlineHeader(G), Table(T/O), EditableTable(O/G), BarChart(T/O), LineChart(O), AreaChart(G), RadarChart(G), HorizontalBarChart(G), PieChart(G), RadialChart(G), SingleStackedBarChart(G), ScatterChart(G), Form(T/O/G), FormControl(T/O), Label(G), Input(T/O), TextArea(G), Select(T/O), DatePicker(O), Slider(T/O), CheckBoxGroup(T/O), RadioGroup(G), SwitchGroup(T/O), Chips(G), OptionCards(G), Button(T/O/G), Buttons(T/O/G), IconButton(G), Stack(T/O/G), Tabs(O/G), Accordion(O/G), Steps(G), Carousel(G), Separator(G), TagBlock(O/G), Tag(O/G), Icon(O/G), EntityList, ListBlock(G), ListItem(G), Text(G), BoldText(G), IconText(O/G), ImageText(G), ImageTextLarge, MetricIndicatorInline(O), MetricIndicatorWithStrikethrough(O), SnippetCardBlock(G), OverviewCardBlock, ContextCardBlock(G), CompositeCardBlock, VisualCardBlock, Modal(T/G) |
+| Native | 63 | Card(T/A/G/C/R), CardHeader(T/A/G/C/R), TextContent(T/A/G/C/R), MarkDownRenderer(G), Callout(T/A/G/C/R), TextCallout(G), Image(G), ImageBlock(G), ImageGallery, CodeBlock(G), InlineHeader(G), Table(T/A/R), EditableTable(G/C), BarChart(T/A), LineChart(A), AreaChart(G), RadarChart(G), HorizontalBarChart(G), PieChart(G), RadialChart(G), SingleStackedBarChart(G), ScatterChart(G), Form(T/A/G/C), FormControl(T/A/C/R), Label(G), Input(T/A/C), TextArea(G), Select(T/A/C/R), DatePicker, Slider(T/A), CheckBoxGroup(T/C), RadioGroup(G), SwitchGroup(T/R), Chips(G), OptionCards(G), Button(T/A/G/C/R), Buttons(T/A/G/C/R), IconButton(G), Stack(T/A/G/C/R), Tabs(A/G), Accordion(G/C), Steps(G), Carousel(G), Separator(G), TagBlock(A/G), Tag(A/G/C/R), Icon(A/G/C/R), EntityList, ListBlock(G), ListItem(G), Text(G), BoldText(G), IconText(G), ImageText(G), ImageTextLarge, MetricIndicatorInline(A), MetricIndicatorWithStrikethrough(A), SnippetCardBlock(G), OverviewCardBlock, ContextCardBlock(G), CompositeCardBlock, VisualCardBlock, Modal(T/G) |
 | Partial | 0 | — none |
 | Diagnostic | 0 | — none |
-| Via parent | 19 | Col(T/O), Series(T/O/G), Slice, ScatterSeries(G), Point(G), SelectItem(T/O), CheckBoxItem(T/O), RadioItem(G), SwitchItem(T/O), ChipItem(G), OptionCard(G), TabItem(O/G), AccordionItem(O/G), StepsItem(G), SnippetCardItem(G), OverviewCardItem, ContextCardItem(G), CompositeCardItem, VisualCardItem |
+| Via parent | 19 | Col(T/A/R), Series(T/A/G), Slice, ScatterSeries(G), Point(G), SelectItem(T/A/C/R), CheckBoxItem(T/C), RadioItem(G), SwitchItem(T/R), ChipItem(G), OptionCard(G), TabItem(A/G), AccordionItem(G/C), StepsItem(G), SnippetCardItem(G), OverviewCardItem, ContextCardItem(G), CompositeCardItem, VisualCardItem |
 
-Scene suffixes (generated by scanning the demo program sources): (T) travel scene, (O) ops scene, (G) gallery scene. No suffix means the component appears in no demo scene.
+Scene suffixes (generated by scanning the demo program sources): (A) analyst scene, (C) contract scene, (R) refund scene, (G) gallery scene, (T) travel scene. No suffix means the component appears in no demo scene.
 
 Partial gaps (verbatim from `registry.rs` notes):
 <!-- coverage:generated:end -->
@@ -357,12 +500,16 @@ Language/runtime conformance is the pinned runtime's (59 vendored
 fixture cases, counted and asserted in `tests/conformance.rs` and
 green here) and is separate from the component classes above.
 
-## macOS playtest packaging (prepared, not yet run on a Mac)
+## macOS packaging
 
 These scripts were prepared and fixture-tested on Linux (including the
-toolchain version gate in `scripts/preflight-test.sh`); the actual
-macOS build and windowed playtest run on the Mac itself. Linux work
-here makes no macOS binary claim. `xcrun metal` is not required for
+toolchain version gate in `scripts/preflight-test.sh`). For this
+round they were also run end-to-end on an M1 Mac: the locked release
+build, `.app` bundling and ad-hoc signing succeed, and the packaged
+binary renders the scenes offscreen (`--snap`). An interactive
+windowed session on that Mac is still the deciding check for the
+Cocoa event loop itself (the headless Runtime models the wake
+contract; it is not the Cocoa loop). `xcrun metal` is not required for
 the app build — Rune embeds committed `.metallib` files (its build
 script only warns when they are stale); the offline Metal compiler
 is only needed to regenerate Rune shader libraries.
@@ -378,14 +525,27 @@ with the offline demo program, notices and fixture photo, and mirrors
 the Info.plist shape Rune's own `scripts/mac-app` writes
 (LSMinimumSystemVersion 13.0). The bundle is ad-hoc signed, **not**
 notarized (no credentials, no paid services): first launch needs
-right-click → Open or `xattr -dr com.apple.quarantine`. Actual
-macOS windowed/GPU acceptance remains pending real Mac execution.
+right-click → Open or `xattr -dr com.apple.quarantine`.
 
 ## Limitations / not yet
 
 - No live model endpoint is bundled (any host-configured OpenAI-style
   SSE endpoint that speaks the documented envelope can be used via
   `--url`); prompt generation and `dataSources` are upstream runtime gaps.
+- **Custom library functions have no host hook in the pinned runtime.**
+  The dependency evaluates `@functions` through its internal
+  `Host::function`, which its public `Runtime` does not expose (the
+  default implementation errors), so a custom function currently
+  evaluates to null with a `runtime-error` problem — pinned by a test
+  in `tests/host_runtime.rs` rather than hidden. Custom library
+  *actions* do work end-to-end (`HostEvent::Custom`, spec section 6.3)
+  for hosts that supply their own LibrarySpec via
+  `Controller::with_library`; the bundled library defines none.
+  Fixing custom functions needs a dependency change (expose the host
+  hook on `Runtime`).
+- The legacy `Controller::resolve_fetches` signature cannot name the
+  host's available tools, so its `tool-not-found` hint is empty;
+  `resolve_pending`/`complete_fetch` carry the real list.
 - No component is classified Partial in the generated matrix above.
   Two honest caveats sit behind that: EditableTable `select` options
   and PieChart `appearance` values are not defined by the pinned
@@ -393,8 +553,9 @@ macOS windowed/GPU acceptance remains pending real Mac execution.
   from documented shapes and tokens — see their registry notes; and
   Markdown links never auto-open (a click is recorded for the host
   through the URL allowlist). SVG `<text>` does not render (see above).
-- Linux software-Vulkan (SwiftShader) captures only; macOS/Windows/GPU
-  windows not verified from this environment.
+- macOS/Windows/GPU windows: exercised on an M1 Mac for this round
+  (packaged build + headless `--snap` captures); other platforms
+  rely on the headless Runtime tests.
 
 ### Wake-ups, hands-off streaming, and pause/step
 
@@ -427,7 +588,7 @@ app wake pending at steady state the loop has nothing to turn on —
 locked-vs-unlocked CPU on a real Mac is still the deciding check.
 
 While the replay streams, **Space** pauses/resumes it, **→** steps one
-chunk, **`1`/`2`/`3`** switch scene (travel/ops/gallery) and **`r`** restarts the
+chunk, **`1`-`5`** switch scene (analyst/contract/refund/gallery/travel), **`s`** toggles the source pane, and **`r`** restarts the
 current replay (also header buttons) — only for keys the focused control
 does not handle: typing Space into a text field still types a space
 (`space_types_in_focused_field_and_only_pauses_when_unfocused`).
