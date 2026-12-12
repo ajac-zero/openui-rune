@@ -305,8 +305,11 @@ the real macOS event loop itself; the headless runtime models the wake
 contract, it is not the Cocoa loop.
 
 While the replay streams, **Space** pauses/resumes it and **→** steps one
-chunk (also a Pause/Resume button). The half-built native form stays
-fully usable while paused
+chunk (also a Pause/Resume button) — only for keys the focused control
+does not handle: typing Space into a text field still types a space
+(`space_types_in_focused_field_and_only_pauses_when_unfocused`).
+Stepping onto the final chunk hands over to the timed model edit. The
+half-built native form stays fully usable while paused
 (`space_pauses_steps_and_resumes_stream_midstream`).
 `midstream_form_state_survives_stream_edit_and_resend` toggles a
 checkbox, moves the slider and types while the stream is still arriving,

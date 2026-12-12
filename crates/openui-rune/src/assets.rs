@@ -219,9 +219,12 @@ impl AssetStore {
     /// True while any image fetch is still in flight, so a host with no
     /// other work can keep scheduling polls until it lands.
     pub fn loading(&self) -> bool {
+        // Only fetches the current tree still needs count: a Loading
+        // entry for a URL nothing references any more is pruned by
+        // the next `observe`, and must not keep a host polling.
         self.states
-            .values()
-            .any(|s| matches!(s, AssetState::Loading))
+            .iter()
+            .any(|(url, s)| matches!(s, AssetState::Loading) && self.needed.contains(url))
     }
 
     /// Drain finished worker results into the cache (non-blocking).
