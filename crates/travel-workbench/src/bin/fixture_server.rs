@@ -100,6 +100,7 @@ fn handle(mut stream: TcpStream) {
         "/raw" => serve_raw(&mut stream),
         "/sse" => serve_sse(&mut stream),
         "/sse-lines" => serve_sse_lines(&mut stream),
+        "/sse-garbled" => serve_sse_garbled(&mut stream),
         "/img.png" => {
             let _ = write!(
                 stream,
@@ -286,6 +287,38 @@ fn serve_sse(stream: &mut TcpStream) {
             return;
         }
         thread::sleep(Duration::from_millis(80));
+    }
+    let _ = write!(stream, "0\r\n\r\n");
+}
+
+/// SSE hostile to the framing: junk events interleaved with the real
+/// ones (comment, unknown named event, truncated/malformed JSON
+/// envelope, envelope of unknown type, empty event), written in tiny
+/// TCP chunks that split lines and multi-byte characters.
+fn serve_sse_garbled(stream: &mut TcpStream) {
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+    );
+    let mut wire = String::new();
+    let junk = [
+        ": keep-alive\n\n",
+        "event: ping\ndata: {\"x\":1}\n\n",
+        "data: {\"type\":\"delta\",\"text\":\"truncated envelope\n\n",
+        "data: {\"type\":\"telemetry\",\"text\":\"not source\"}\n\n",
+        "data:\n\n",
+        "retry: 1000\n\n",
+    ];
+    for (i, ev) in sse_events().into_iter().enumerate() {
+        wire.push_str(junk[i % junk.len()]);
+        wire.push_str(&ev);
+    }
+    let bytes = wire.as_bytes();
+    for piece in bytes.chunks(13) {
+        if chunk(stream, piece).is_err() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(2));
     }
     let _ = write!(stream, "0\r\n\r\n");
 }

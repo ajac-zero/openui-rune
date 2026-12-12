@@ -426,6 +426,14 @@ fn classify_sse((event, data): (String, String)) -> SseAction {
             _ => SseAction::Ignore,
         };
     }
+    // A default event that is shaped like a JSON envelope but does not
+    // parse is a truncated/malformed envelope, never program text:
+    // appending it would corrupt the source.
+    if data.trim_start().starts_with("{\"type\"")
+        && serde_json::from_str::<serde_json::Value>(&data).is_err()
+    {
+        return SseAction::Ignore;
+    }
     // Default event: JSON envelope if it parses as one, else raw delta.
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&data) {
         let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
@@ -568,6 +576,20 @@ impl IncrementalUtf8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_envelope_is_ignored_not_appended_as_source() {
+        let bad = (
+            "".to_string(),
+            "{\"type\":\"delta\",\"text\":\"oops".to_string(),
+        );
+        assert!(matches!(classify_sse(bad), SseAction::Ignore));
+        let ok = ("".to_string(), "root = Stack([])".to_string());
+        assert!(matches!(
+            classify_sse(ok),
+            SseAction::Event(TransportEvent::Text(_))
+        ));
+    }
 
     #[test]
     fn utf8_split_at_every_boundary() {

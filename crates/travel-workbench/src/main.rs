@@ -1301,6 +1301,84 @@ mod tests {
         assert_eq!(rt.state.ui.edits[&name_key].text, format!("{typed}?"));
     }
 
+    /// Real-network reconnect, hands-off: a dropped SSE stream keeps the
+    /// prior document and reports failure; pressing Connect again to a
+    /// hostile (junk + tiny TCP splits) SSE stream completes by itself
+    /// and the user's typing survives the adoption.
+    #[test]
+    fn sse_reconnect_after_drop_and_garbled_stream_complete_hands_off() {
+        let (base, mut server) = spawn_fixture();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = init();
+            s.phase = Phase::Held;
+            push_up_to(&mut s, program::PROGRAM.len());
+            let mut rt = Runtime::new(
+                s,
+                view,
+                (1240.0, 820.0),
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.poll = Some(poll);
+            rt.frame(0.0);
+            let name_key = draft_of(&rt, "name");
+            tap_scrolled(&mut rt, "Input@nameInput");
+            type_text(&mut rt, "Zed");
+            let typed = rt.state.ui.edits[&name_key].text.clone();
+
+            let drive = |rt: &mut Runtime<State>| {
+                let start = std::time::Instant::now();
+                while rt.state.transport.is_some() && start.elapsed().as_secs() < 30 {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    let wait = rt.next_wake().unwrap_or_default();
+                    rt.frame(wait.as_secs_f64().max(0.001));
+                }
+                assert!(rt.state.transport.is_none(), "transport ended");
+            };
+            // 1. Drop: SSE EOF without done.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/drop"));
+                connect(st);
+            });
+            rt.frame(0.0);
+            drive(&mut rt);
+            assert!(rt.state.net_error.is_some(), "drop reported as failure");
+            assert!(rt.state.ui.controller.tree().is_some(), "prior UI retained");
+            assert_eq!(rt.state.ui.edits[&name_key].text, typed);
+            // 2. Reconnect to the hostile stream.
+            rt.update(|st: &mut State, _: &mut Tx| {
+                st.endpoint = TextEdit::new(format!("{base}/sse-garbled"));
+                connect(st);
+            });
+            rt.frame(0.0);
+            assert!(rt.state.net_error.is_none(), "reconnect clears the error");
+            drive(&mut rt);
+            assert!(rt.state.net_done, "garbled stream reached done");
+            assert!(rt.state.net_error.is_none(), "{:?}", rt.state.net_error);
+            assert!(!rt.state.net_incomplete);
+            assert!(rt.state.ui.controller.finished());
+            assert!(
+                !rt.state
+                    .ui
+                    .controller
+                    .source()
+                    .contains("truncated envelope"),
+                "junk never reached the source"
+            );
+            assert_eq!(
+                rt.state.ui.edits[&name_key].text, typed,
+                "typed text survives reconnect adoption"
+            );
+        }));
+        let _ = server.kill();
+        let _ = server.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
     #[test]
     fn headless_midstream_typing_survives_stream_and_edit() {
         let mut s = State {
