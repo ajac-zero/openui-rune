@@ -355,6 +355,29 @@ fn finish_document(state: &mut State) {
     resolve(state);
 }
 
+/// Adopt a complete final document (network `final` event or a model
+/// re-send): subject to the adoption policy, user-edited values are
+/// transplanted into it so typing/sliders/checkboxes survive.
+fn apply_final(state: &mut State, t: &str) {
+    let mut fresh = openui_rune::Controller::new();
+    *fresh.policy_mut() = state.ui.controller.policy().clone();
+    fresh.set_source(t, true);
+    state.staged = None;
+    if adoption_acceptable(&fresh, true) {
+        transplant_user_values(&state.ui.controller, &mut fresh, &state.ui.edited_fields);
+        state.net_incomplete = fresh.parse_incomplete();
+        state.ui.controller = fresh;
+        state.net_prior_retained = false;
+        state.ui.sync_edits();
+        resolve(state);
+    } else {
+        state.net_incomplete = true;
+        state.net_prior_retained = true;
+        state.net_error =
+            Some("final document was malformed or incomplete — previous UI retained".to_string());
+    }
+}
+
 /// Drain transport events into the controller. Returns true when UI
 /// state changed. Generation fencing lives in the handle: after a
 /// restart/stop, stale events are dropped by generation mismatch.
@@ -393,29 +416,7 @@ fn pump_network(state: &mut State) -> bool {
                 // atomically, fully finished, with user values
                 // transplanted before sync/queries.
                 text_buf.clear();
-                let mut fresh = openui_rune::Controller::new();
-                *fresh.policy_mut() = state.ui.controller.policy().clone();
-                fresh.set_source(&t, true);
-                state.staged = None;
-                if adoption_acceptable(&fresh, true) {
-                    transplant_user_values(
-                        &state.ui.controller,
-                        &mut fresh,
-                        &state.ui.edited_fields,
-                    );
-                    state.net_incomplete = fresh.parse_incomplete();
-                    state.ui.controller = fresh;
-                    state.net_prior_retained = false;
-                    state.ui.sync_edits();
-                    resolve(state);
-                } else {
-                    state.net_incomplete = true;
-                    state.net_prior_retained = true;
-                    state.net_error = Some(
-                        "final document was malformed or incomplete — previous UI retained"
-                            .to_string(),
-                    );
-                }
+                apply_final(state, &t);
                 state.net_done = true;
                 terminal = true;
                 changed = true;
@@ -1187,7 +1188,10 @@ mod tests {
             rt.frame(0.0);
             rt.update(|st: &mut State, _: &mut Tx| connect(st));
             rt.frame(0.0);
-            assert!(rt.next_wake().is_some(), "live transport keeps a wake pending");
+            assert!(
+                rt.next_wake().is_some(),
+                "live transport keeps a wake pending"
+            );
             let start = std::time::Instant::now();
             while rt.state.transport.is_some() && start.elapsed().as_secs() < 20 {
                 // Real time passes between frames (the thread streams).
@@ -1205,6 +1209,96 @@ mod tests {
         if let Err(e) = result {
             std::panic::resume_unwind(e);
         }
+    }
+
+    /// Priority 2: while the replay is still arriving, type, toggle a
+    /// checkbox and move the slider; the rest of the stream (driven by its
+    /// own wakes), the model edit and a full model re-send of the same
+    /// form must neither erase values nor steal focus.
+    #[test]
+    fn midstream_form_state_survives_stream_edit_and_resend() {
+        use openui_lang::Value;
+        let mut s = init();
+        s.phase = Phase::Held;
+        push_up_to(&mut s, program::PROGRAM.len() * 93 / 100);
+        let mut rt = Runtime::new(
+            s,
+            view,
+            (1240.0, 820.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        let name_key = draft_of(&rt, "name");
+
+        tap_scrolled(&mut rt, "interestsCheck#0/item#1");
+        let interests = rt.state.ui.controller.state_value("$interests");
+        assert!(
+            format!("{interests:?}").contains("food"),
+            "checkbox toggled mid-stream: {interests:?}"
+        );
+        scroll_to(&mut rt, "Slider@budgetSlider");
+        let slider_key = rt
+            .find_all_by_role("slider", "Total budget")
+            .into_iter()
+            .next()
+            .and_then(|i| i.key)
+            .expect("budget slider");
+        rt.update(|_, tx| tx.focus(&slider_key, true));
+        rt.frame(0.0);
+        press(&mut rt, rune::Key::Right);
+        press(&mut rt, rune::Key::Right);
+        assert_eq!(
+            rt.state.ui.controller.state_value("$budget"),
+            Value::List(vec![Value::Num(2000.0)])
+        );
+        tap_scrolled(&mut rt, "Input@nameInput");
+        let base = rt.state.ui.edits[&name_key].text.clone();
+        type_text(&mut rt, "Ann");
+        let typed = format!("{base}Ann");
+        assert_eq!(rt.state.ui.edits[&name_key].text, typed);
+
+        // Resume the stream hands-off through finish + model edit.
+        rt.update(|st: &mut State, _: &mut Tx| {
+            st.phase = Phase::Streaming;
+            st.next_at = 0.0;
+        });
+        rt.frame(0.0);
+        run_hands_off(&mut rt, 5000);
+        assert_eq!(rt.state.phase, Phase::Done);
+        let check = |rt: &Runtime<State>, text: &str, when: &str| {
+            assert_eq!(
+                rt.state.ui.controller.state_value("$budget"),
+                Value::List(vec![Value::Num(2000.0)]),
+                "slider value kept {when}"
+            );
+            let i = rt.state.ui.controller.state_value("$interests");
+            assert!(
+                format!("{i:?}").contains("food"),
+                "checkbox kept {when}: {i:?}"
+            );
+            assert_eq!(rt.state.ui.edits[&name_key].text, text, "text kept {when}");
+            assert!(
+                focused(rt).contains("Input@nameInput"),
+                "focus kept {when}: {}",
+                focused(rt)
+            );
+        };
+        check(&rt, &typed, "after stream end + model edit");
+        type_text(&mut rt, "!");
+        let typed = format!("{typed}!");
+        assert_eq!(rt.state.ui.edits[&name_key].text, typed);
+
+        // Model re-sends the whole same form.
+        rt.update(|st: &mut State, _: &mut Tx| apply_final(st, program::PROGRAM));
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        check(&rt, &typed, "after full re-send");
+        type_text(&mut rt, "?");
+        assert_eq!(rt.state.ui.edits[&name_key].text, format!("{typed}?"));
     }
 
     #[test]
