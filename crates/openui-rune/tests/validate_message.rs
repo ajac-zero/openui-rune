@@ -197,3 +197,144 @@ fn message_write_matches_spec_example_shape() {
     let msg = read(&written, false);
     assert!(!msg.content.contains("]]>openui:"), "{msg:?}");
 }
+
+// ─── Independent-review regressions: raw-spec (lossy) validation ──────────
+
+fn errors_for(spec: &str) -> Vec<String> {
+    validate_library(&Library::from_text(spec).unwrap())
+}
+
+const BASE_DEFS: &str = r#""$defs":{"Stack":{"type":"object","properties":{"children":{"type":"array","items":{}}},"required":["children"]}}"#;
+
+#[test]
+fn non_string_root_is_invalid_shape_not_normalized_away() {
+    // Library::from_ordered maps root:123 to None; the raw spec must
+    // still be rejected (upstream validateChatLibrary checks typeof).
+    let spec = format!(
+        r##"{{"id":"x","root":123,"schema":{{"properties":{{"Stack":{{"$ref":"#/$defs/Stack"}}}},{BASE_DEFS}}},"components":{{"Stack":{{"signature":"Stack(children: any[])","description":"c"}}}}}}"##
+    );
+    let errors = errors_for(&spec);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.starts_with("invalid-shape: chatLibrary.root")),
+        "{errors:?}"
+    );
+    let empty = format!(
+        r##"{{"id":"x","root":"","schema":{{"properties":{{"Stack":{{"$ref":"#/$defs/Stack"}}}},{BASE_DEFS}}},"components":{{"Stack":{{"signature":"Stack(children: any[])","description":"c"}}}}}}"##
+    );
+    assert!(
+        errors_for(&empty)
+            .iter()
+            .any(|e| e.starts_with("invalid-shape: chatLibrary.root"))
+    );
+}
+
+#[test]
+fn malformed_component_groups_are_invalid_shape() {
+    let mk = |groups: &str| {
+        format!(
+            r##"{{"id":"x","root":"Stack","schema":{{"properties":{{"Stack":{{"$ref":"#/$defs/Stack"}}}},{BASE_DEFS}}},"components":{{"Stack":{{"signature":"Stack(children: any[])","description":"c"}}}},"componentGroups":{groups}}}"##
+        )
+    };
+    // Non-array groups value must not be ignored.
+    let errors = errors_for(&mk(r#""bad""#));
+    assert!(
+        errors.iter().any(|e| e.starts_with("invalid-shape:")),
+        "{errors:?}"
+    );
+    // Group without a string name.
+    let errors = errors_for(&mk(r#"[{"components":["Stack"]}]"#));
+    assert!(
+        errors.iter().any(|e| e.starts_with("invalid-shape:")),
+        "{errors:?}"
+    );
+    // Group with non-string member → unknown-group-component.
+    let errors = errors_for(&mk(r#"[{"name":"G","components":[7]}]"#));
+    assert!(
+        errors.iter().any(|e| e.contains("unknown-group-component")),
+        "{errors:?}"
+    );
+    // Group with malformed notes.
+    let errors = errors_for(&mk(
+        r#"[{"name":"G","components":["Stack"],"notes":"nope"}]"#,
+    ));
+    assert!(
+        errors.iter().any(|e| e.starts_with("invalid-shape:")),
+        "{errors:?}"
+    );
+    // Well-formed groups stay clean.
+    let errors = errors_for(&mk(
+        r#"[{"name":"G","components":["Stack"],"notes":["ok"]}]"#,
+    ));
+    assert_eq!(errors, Vec::<String>::new());
+}
+
+#[test]
+fn same_name_as_function_and_action_is_duplicate_despite_compiled_calls() {
+    // Compiled lib.calls holds only one "Copy" (the later insert
+    // overwrites), so the duplicate is only visible in the raw maps.
+    let spec = format!(
+        r##"{{"id":"x","root":"Stack","schema":{{"properties":{{"Stack":{{"$ref":"#/$defs/Stack"}}}},{BASE_DEFS},"functions":{{"Copy":{{"params":{{"type":"object","properties":{{"text":{{"type":"string"}}}},"required":["text"]}},"returns":{{"type":"string"}}}}}},"actions":{{"Copy":{{"params":{{"type":"object","properties":{{"text":{{"type":"string"}}}},"required":["text"]}}}}}}}},"components":{{"Stack":{{"signature":"Stack(children: any[])","description":"c"}}}}}}"##
+    );
+    let errors = errors_for(&spec);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("duplicate-name") && e.contains("\"Copy\"")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn bad_refs_outside_properties_and_bad_call_shapes_are_reported() {
+    // Unresolved $ref in additionalProperties (not properties).
+    let spec = r##"{"id":"x","root":"Stack","schema":{"properties":{"Stack":{"$ref":"#/$defs/Stack"}},"$defs":{"Stack":{"type":"object","properties":{"children":{"type":"array","items":{}}},"additionalProperties":{"$ref":"#/$defs/Ghost"}},"required":["children"]}},"components":{"Stack":{"signature":"Stack(children: any[])","description":"c"}}}"##;
+    let errors = errors_for(spec);
+    assert!(
+        errors.iter().any(|e| e.starts_with("unresolved-ref:")),
+        "{errors:?}"
+    );
+
+    // Unresolved $ref inside a function returns.
+    let spec = format!(
+        r##"{{"id":"x","root":"Stack","schema":{{"properties":{{"Stack":{{"$ref":"#/$defs/Stack"}}}},{BASE_DEFS},"functions":{{"F":{{"params":{{"type":"object","properties":{{}}}},"returns":{{"$ref":"#/$defs/Ghost"}}}}}}}},"components":{{"Stack":{{"signature":"Stack(children: any[])","description":"c"}}}}}}"##
+    );
+    let errors = errors_for(&spec);
+    assert!(
+        errors.iter().any(|e| e.starts_with("unresolved-ref:")),
+        "{errors:?}"
+    );
+
+    // functions not an object; entry not an object; params not an object.
+    let spec = format!(
+        r##"{{"id":"x","root":"Stack","schema":{{"properties":{{"Stack":{{"$ref":"#/$defs/Stack"}}}},{BASE_DEFS},"functions":"nope"}},"components":{{"Stack":{{"signature":"Stack(children: any[])","description":"c"}}}}}}"##
+    );
+    assert!(
+        errors_for(&spec)
+            .iter()
+            .any(|e| e.contains("schema.functions must be an object")),
+        "{:?}",
+        errors_for(&spec)
+    );
+    let spec = format!(
+        r##"{{"id":"x","root":"Stack","schema":{{"properties":{{"Stack":{{"$ref":"#/$defs/Stack"}}}},{BASE_DEFS},"functions":{{"F":7}}}},"components":{{"Stack":{{"signature":"Stack(children: any[])","description":"c"}}}}}}"##
+    );
+    assert!(
+        errors_for(&spec)
+            .iter()
+            .any(|e| e.contains("schema.functions.F must be an object")),
+        "{:?}",
+        errors_for(&spec)
+    );
+    let spec = format!(
+        r##"{{"id":"x","root":"Stack","schema":{{"properties":{{"Stack":{{"$ref":"#/$defs/Stack"}}}},{BASE_DEFS},"functions":{{"F":{{"params":7}}}}}},"components":{{"Stack":{{"signature":"Stack(children: any[])","description":"c"}}}}}}"##
+    );
+    assert!(
+        errors_for(&spec)
+            .iter()
+            .any(|e| e.contains("params must be an object")),
+        "{:?}",
+        errors_for(&spec)
+    );
+}
