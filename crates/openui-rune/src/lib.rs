@@ -14,6 +14,7 @@ pub mod prompt;
 pub mod registry;
 pub mod render;
 pub mod transport;
+pub mod validate;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -313,6 +314,19 @@ impl Controller {
         // was already empty (unchanged lists are never re-emitted).
         // Resetting it here would re-emit an unchanged empty list on
         // every restart.
+    }
+
+    /// Like [`Controller::with_library`], but the LibrarySpec is first
+    /// validated against prompt.md §3 (`validate::library_from_text_checked`
+    /// semantics on an already-compiled library): on any violation the
+    /// constructor refuses and returns the §3 errors instead.
+    pub fn with_library_checked(lib: Arc<Library>) -> Result<Controller, Vec<String>> {
+        let errors = validate::validate_library(&lib);
+        if errors.is_empty() {
+            Ok(Controller::with_library(lib))
+        } else {
+            Err(errors)
+        }
     }
 
     pub fn with_policy(policy: Policy) -> Controller {

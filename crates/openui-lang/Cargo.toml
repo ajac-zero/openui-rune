@@ -11,9 +11,9 @@ categories = ["parser-implementations", "gui"]
 # Vendored verbatim from wenod/openui-lang@ae21983c2754a44d7ef02f576227cadeedf58559
 # (MIT, Vinod Ponmanadiyil; see LICENSE), itself a port of OpenUI's
 # `@openuidev/lang-core` (MIT, Copyright Thesys Inc.): its licence is
-# LICENSE-openui. One local patch: `Runtime::register_function` exposes the
-# evaluator's Host::function hook (spec §3.6) — see src/runtime.rs. No UI
-# toolkit, no async, no C code.
+# LICENSE-openui. One local patch (src/runtime.rs only): `Runtime::
+# register_function` exposes the evaluator's Host::function hook (spec
+# §3.6) with §1.3/§3.1 name protection. No UI toolkit, no async, no C code.
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

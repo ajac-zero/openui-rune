@@ -24,7 +24,8 @@
   `unregister_function` / `has_function` expose the evaluator's
   `Host::function` hook (spec §3.6) through the runtime's `Page` host,
   with spec §1.3/§3.6 name protection (built-in, reserved, component,
-  action, and undeclared names refused). Everything else is verbatim
+  action, undeclared, and non-uppercase-identifier names refused).
+  Everything else is verbatim
   upstream: the evaluator already checked arguments against the schema
   before dispatch and reported throws as attributed `runtime-error`.
   Vendoring (rather than a git fork) keeps the build locked and offline

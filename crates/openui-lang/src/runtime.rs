@@ -197,6 +197,13 @@ impl Runtime {
     /// with the evaluator (it runs before dispatch); this only changes
     /// what a valid call does. Takes effect on the next evaluation.
     pub fn register_function(&mut self, name: &str, f: HostFunction) -> Result<(), String> {
+        // Vendored patch addition: prompt.md §3.1 names for custom
+        // functions MUST start uppercase and match the identifier rule.
+        let valid_name = name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid_name {
+            return Err(format!("@{name} is not a valid uppercase function name (§3.1)"));
+        }
         if crate::library::is_reserved(name) || crate::library::is_builtin(name) {
             return Err(format!("@{name} is a reserved or built-in name and cannot be redefined"));
         }
