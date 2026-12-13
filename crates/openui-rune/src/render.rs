@@ -12,7 +12,10 @@ use std::rc::Rc;
 
 use openui_lang::{Element, Plan, Value};
 use rune::tok::{self, type_};
-use rune::{Color, El, Shape, TextEdit, canvas, col, el as rune_el, row, text, text_input};
+use rune::{
+    Color, El, Shape, Spring, SpringPair, TextEdit, Transition, canvas, col, el as rune_el, row,
+    text, text_input,
+};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, RangeHandle, RangeSlider, Slider as KitSlider,
 };
@@ -215,7 +218,11 @@ pub fn render_with<S: HostState + 'static>(
         width,
     };
     let base = match ui.controller.tree() {
-        Some(root) => render_node::<S>(root, pal, ui, "root", &mut vp),
+        // Retarget from the current position and velocity if another
+        // chunk lands mid-flight. Leave app chrome and input events alone.
+        Some(root) => {
+            render_node::<S>(root, pal, ui, "root", &mut vp).motion(Spring::new(0.25, 0.0))
+        }
         None => rune_el().size(1.0, 1.0),
     };
     let drained = std::mem::take(&mut *layer.borrow_mut());
@@ -313,7 +320,13 @@ fn stack(kids: Vec<El>, fill_height: &[bool], direction_row: bool, gap: f32, key
             } else {
                 k
             };
-            base.child(col().grow(1.0).shrink().min_w(0.0).child(k))
+            // Keep the flex slot with its component, not its index. A
+            // streamed sibling can be inserted ahead of a focused field.
+            let mut slot = col().grow(1.0).shrink().min_w(0.0);
+            if let Some(id) = k.key_ref() {
+                slot = slot.key(format!("slot:{id}"));
+            }
+            base.child(slot.child(k))
         } else {
             base.child(k)
         };
@@ -646,12 +659,42 @@ fn note_panel(pal: &Palette, msg: &str, key: &str) -> El {
         .child(txt(pal, msg.to_string(), type_::LABEL, pal.t.text))
 }
 
+// Animate presence on the component's stable key, never on the byte
+// offset or its current text. A new chunk can retarget the layout
+// without replaying the entrance of everything that came before it.
 fn render_named<S: HostState + 'static>(
     el: &Element,
     pal: &Palette,
     ui: &crate::OpenUiState,
     key: &str,
     _index: usize,
+    vp: &mut Viewport,
+) -> El {
+    let node = component::<S>(el, pal, ui, key, vp);
+    let fade = Transition::opacity();
+    let mut enter = match el.name.as_str() {
+        "Card" | "Callout" | "TextCallout" => fade.combined(Transition::offset(0., 6.)),
+        "FormControl" | "Slider" | "Button" | "Tabs" | "EditableTable" => {
+            fade.combined(Transition::offset(0., 4.))
+        }
+        _ => fade,
+    };
+    // Give existing controls a head start moving out of the way.
+    // This is a window on the same spring, not a queue of delays.
+    if matches!(el.name.as_str(), "Button" | "FormControl") {
+        enter.insertion.opacity_window = (0.42, 1.);
+    }
+    node.transition(Transition::asymmetric(enter, fade).springs(SpringPair::new(
+        Spring::new(0.34, 0.),
+        Spring::new(0.14, 0.),
+    )))
+}
+
+fn component<S: HostState + 'static>(
+    el: &Element,
+    pal: &Palette,
+    ui: &crate::OpenUiState,
+    key: &str,
     vp: &mut Viewport,
 ) -> El {
     match el.name.as_str() {
@@ -692,7 +735,8 @@ fn render_named<S: HostState + 'static>(
                 .w_full()
                 .padding(16.0)
                 .gap(gap_of(el))
-                .radius(12.0);
+                .radius(12.0)
+                .clip_fade(0., 0., 0., 12.);
             c = c.fill(if s(el, "variant") == "clear" {
                 Color::TRANSPARENT
             } else {
@@ -733,7 +777,10 @@ fn render_named<S: HostState + 'static>(
             } else {
                 type_::BODY
             };
-            txt(pal, s(el, "text"), style, pal.t.text).key(key.to_string())
+            txt(pal, s(el, "text"), style, pal.t.text)
+                .key(key.to_string())
+                .wrap_greedy()
+                .reveal(0.12)
         }
         "Text" | "BoldText" => {
             let big = s(el, "size") == "lg";
@@ -1490,7 +1537,11 @@ fn render_rest<S: HostState + 'static>(
             } else {
                 row()
             };
-            r = r.key(key.to_string()).w_full().gap(8.0);
+            r = r
+                .key(key.to_string())
+                .w_full()
+                .gap(8.0)
+                .motion(Spring::new(0.19, 0.));
             let buttons = elems(el, "buttons");
             let bkeys = sibling_keys(key, &buttons);
             for (i, b) in buttons.into_iter().enumerate() {

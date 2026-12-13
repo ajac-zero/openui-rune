@@ -1017,9 +1017,17 @@ fn poll(state: &mut State, t: f64, tx: &mut Tx) -> bool {
     // true poll_step (e.g. an image landing on the very frame a link
     // was clicked) could strand a host event in the queue with no
     // further frame scheduled to drain it at steady state.
+    let current = state.scene;
     let mutated = complete_due_mutation(state, t);
     let stepped = poll_step(state, t);
     let drained = drain_host_events(state) || mutated;
+    // Poll commits have no input event, so Rune normally snaps even
+    // explicitly authored transitions. Opt in only on document work:
+    // replay, HTTP/SSE, patches, asset arrivals, tool results and handoffs.
+    // The display clock takes it from here. No extra polls or input delay.
+    if stepped || mutated || current != state.scene {
+        tx.animated();
+    }
     let copied = state.studio.poll_copy(state.net_gen, tx);
     // The local Reset action clears its saved state without emitting
     // another @ToAssistant. Don't leave a stale check on the case route.
@@ -2011,6 +2019,7 @@ mod tests {
     use rune::{Env, Runtime};
 
     mod side_a;
+    mod stream_motion;
 
     #[test]
     fn program_parses_and_renders_complete() {
@@ -2161,16 +2170,18 @@ mod tests {
         tap(rt, frag);
     }
 
-    /// Drive a runtime like the OS shell does when there is no input:
-    /// frames happen ONLY when the app asked for a wake (`next_wake`),
-    /// and the clock jumps straight to that deadline. Returns the number
-    /// of frames produced; stops when the app is at rest (no wake
-    /// pending) or after `max_frames`.
+    /// Advance by requested wakes only, then finish any display frames
+    /// still in flight. The last poll may have started a transition:
+    /// next_wake() alone does not mean the window is at rest.
     fn run_hands_off(rt: &mut Runtime<State>, max_frames: usize) -> usize {
         let mut frames = 0;
         while frames < max_frames {
-            let Some(wait) = rt.next_wake() else { break };
-            rt.frame(wait.as_secs_f64());
+            let dt = match rt.next_wake() {
+                Some(wait) => wait.as_secs_f64(),
+                None if rt.animating() => 1. / 60.,
+                None => break,
+            };
+            rt.frame(dt);
             frames += 1;
         }
         frames
@@ -4934,7 +4945,7 @@ mod tests {
         let frames = run_hands_off(&mut rt, 2000);
         assert!(frames > 0, "mutation completion woke the app by itself");
         assert!(
-            has_label(&rt, |n| n.contains("Refund issued")),
+            has_label(&rt, |n| n == "Refund issued"),
             "success callout rendered"
         );
         assert!(
@@ -4961,7 +4972,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         let _ = run_hands_off(&mut rt, 2000);
         assert!(
-            has_label(&rt, |n| n.contains("Refund failed")),
+            has_label(&rt, |n| n == "Refund failed"),
             "failure callout rendered when the simulation switch is on"
         );
         assert!(
@@ -4979,7 +4990,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         let _ = run_hands_off(&mut rt, 2000);
         assert!(
-            has_label(&rt, |n| n.contains("Refund issued")),
+            has_label(&rt, |n| n == "Refund issued"),
             "retry succeeds after the switch is turned off"
         );
         assert!(
