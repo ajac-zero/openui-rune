@@ -10,21 +10,36 @@
   is committed.
 - License: MIT (see upstream repo).
 
-## OpenUI Lang runtime — wenod/openui-lang (MIT, pinned)
+## OpenUI Lang runtime — vendored wenod/openui-lang (MIT) + one patch
 
-- Repo: https://github.com/wenod/openui-lang, rev
-  `ae21983c2754a44d7ef02f576227cadeedf58559` (`0.1.1`), MIT.
-- It is a Rust port of Thesys' `@openuidev/lang-core` (MIT, Copyright
-  Thesys Inc.; upstream licence in its `LICENSE-openui`).
-- Independently verified in this repo (not borrowed claims): `cargo test`
-  on the pinned wenod checkout passes its full suite (conformance harness
-  over upstream `spec/fixtures/1.0`, hostile-input tests, runtime tests,
-  1.1 tests). The fixtures and harness are vendored under
-  `crates/openui-rune/tests/fixtures/` + `conformance.rs`/`interactions.rs`
-  (see file headers) and pass here: 59 program/validation cases
-  (streamed and whole) plus 12 interaction cases.
-- Known gaps per its README: no prompt generation from a library, no
-  `dataSources`/provenance (lang-core 1.2.0). The runtime is UI-free,
+- Source: https://github.com/wenod/openui-lang, rev
+  `ae21983c2754a44d7ef02f576227cadeedf58559` (`0.1.1`), MIT (see
+  `crates/openui-lang/LICENSE`), vendored at `crates/openui-lang/` as a
+  path dependency (its `tests/`/`examples/` are not copied; this repo's
+  harnesses cover the same corpus). It is a Rust port of Thesys'
+  `@openuidev/lang-core` (MIT, Copyright Thesys Inc.; upstream licence
+  in `crates/openui-lang/LICENSE-openui`). Files are `cargo fmt`-clean.
+- **One local patch** (`crates/openui-lang/src/runtime.rs`, marked
+  "Vendored patch (openui-rune)"): `Runtime::register_function` /
+  `unregister_function` / `has_function` expose the evaluator's
+  `Host::function` hook (spec §3.6) through the runtime's `Page` host,
+  with spec §1.3/§3.6 name protection (built-in, reserved, component,
+  action, and undeclared names refused). Everything else is verbatim
+  upstream: the evaluator already checked arguments against the schema
+  before dispatch and reported throws as attributed `runtime-error`.
+  Vendoring (rather than a git fork) keeps the build locked and offline
+  and the patch auditable in-tree.
+- The fixtures and harness are vendored under
+  `crates/openui-rune/tests/fixtures/` + `conformance.rs`/
+  `interactions.rs` (see file headers) and pass here against the exact
+  upstream corpus at thesysdev/openui@d347e54: 59 level-1 cases
+  (58 program + 1 validation, streamed and whole) plus 12 interaction
+  cases, counted and asserted (no case skipped). `tests/spec_1_1.rs`
+  supplements the 1.0 fixtures for the 1.1 additions (fences, list
+  maths, expression defaults, query order/cycles, named prop types).
+- Prompt generation (prompt.md §4/§5) and `dataSources` provenance are
+  implemented in this repo (`crates/openui-rune/src/prompt.rs`,
+  `datasources.rs`) rather than in the runtime. The runtime is UI-free,
   synchronous, and effect-based; model output is untrusted and bounded
   (nesting/size/evaluation limits upstream, plus our source bound).
 

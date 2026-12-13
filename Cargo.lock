@@ -2168,7 +2168,6 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "openui-lang"
 version = "0.1.1"
-source = "git+https://github.com/wenod/openui-lang?rev=ae21983c2754a44d7ef02f576227cadeedf58559#ae21983c2754a44d7ef02f576227cadeedf58559"
 dependencies = [
  "icu_collator",
  "indexmap",
@@ -2183,6 +2182,7 @@ name = "openui-rune"
 version = "0.1.0"
 dependencies = [
  "image",
+ "indexmap",
  "openui-lang",
  "regex",
  "resvg",

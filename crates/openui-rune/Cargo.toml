@@ -10,6 +10,7 @@ rune = { workspace = true }
 rune-kit = { workspace = true }
 openui-lang = { workspace = true }
 serde_json = "1"
+indexmap = "2"
 # Bounded blocking HTTP on worker threads (rustls: no native-tls dependency).
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 # Raster decode for model-referenced images on worker threads.

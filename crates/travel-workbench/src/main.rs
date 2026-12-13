@@ -9,6 +9,7 @@
 
 mod analyst_program;
 mod contract_program;
+mod functions_program;
 mod gallery_program;
 mod program;
 mod refund_program;
@@ -16,7 +17,7 @@ mod refund_program;
 use openui_rune::transport::{
     StreamConfig, StreamFormat, TransportEvent, TransportHandle, start_stream,
 };
-use openui_rune::{Controller, HostState, OpenUiState};
+use openui_rune::{Controller, HostState, OpenUiState, Policy};
 use rune::tok::{self, type_};
 use rune::{AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
@@ -36,11 +37,12 @@ enum Mode {
     Network,
 }
 
-/// The five bundled demo programs. All stream through the
-/// identical replay/network paths; only the OpenUI source (and its
-/// host tools) differs. Keys 1–3 are the headline use cases
-/// (Analyst / Contract review / Refund operator), key 4 is the
-/// Gallery developer showcase, key 5 the retained Travel scene.
+/// The six bundled demo programs. All stream through the identical
+/// replay path; only the OpenUI source (and its host tools) differs.
+/// Keys 1–3 are the headline use cases (Analyst / Contract review /
+/// Refund operator), key 4 is the Gallery developer showcase, key 5
+/// the retained Travel scene, key 6 the small custom-functions
+/// example (extended library + host registrations, replay-only).
 /// Analyst is the first-launch default. (The former Ops dashboard
 /// scene is superseded by Analyst; `--program ops` and the
 /// `/ops/raw` + `/ops/sse` fixture routes remain as aliases.)
@@ -52,16 +54,18 @@ enum DemoScene {
     Refund,
     Gallery,
     Travel,
+    Functions,
 }
 
 impl DemoScene {
-    fn all() -> [DemoScene; 5] {
+    fn all() -> [DemoScene; 6] {
         [
             DemoScene::Analyst,
             DemoScene::Contract,
             DemoScene::Refund,
             DemoScene::Gallery,
             DemoScene::Travel,
+            DemoScene::Functions,
         ]
     }
     fn program(self) -> &'static str {
@@ -71,6 +75,7 @@ impl DemoScene {
             DemoScene::Refund => refund_program::REFUND_PROGRAM,
             DemoScene::Gallery => gallery_program::GALLERY_PROGRAM,
             DemoScene::Travel => program::PROGRAM,
+            DemoScene::Functions => functions_program::FUNCTIONS_PROGRAM,
         }
     }
     fn edit_patch(self) -> &'static str {
@@ -80,6 +85,7 @@ impl DemoScene {
             DemoScene::Refund => refund_program::REFUND_EDIT_PATCH,
             DemoScene::Gallery => gallery_program::GALLERY_EDIT_PATCH,
             DemoScene::Travel => program::EDIT_PATCH,
+            DemoScene::Functions => functions_program::FUNCTIONS_EDIT_PATCH,
         }
     }
     fn label(self) -> &'static str {
@@ -89,6 +95,7 @@ impl DemoScene {
             DemoScene::Refund => "Refund operator",
             DemoScene::Gallery => "Gallery",
             DemoScene::Travel => "Travel plan",
+            DemoScene::Functions => "Host functions",
         }
     }
     fn key(self) -> &'static str {
@@ -98,6 +105,7 @@ impl DemoScene {
             DemoScene::Refund => "scene-refund",
             DemoScene::Gallery => "scene-gallery",
             DemoScene::Travel => "scene-travel",
+            DemoScene::Functions => "scene-functions",
         }
     }
     /// The user prompt this scene answers, shown in the header so the
@@ -109,6 +117,7 @@ impl DemoScene {
             DemoScene::Refund => "\u{201c}Refund order #4821.\u{201d}",
             DemoScene::Gallery => "Component gallery \u{2014} developer showcase",
             DemoScene::Travel => "\u{201c}Plan five nights in Kyoto.\u{201d}",
+            DemoScene::Functions => "Custom functions registered by the host app",
         }
     }
     /// Label of this scene's primary save/action button, for the
@@ -120,6 +129,7 @@ impl DemoScene {
             DemoScene::Refund => "Approve refund",
             DemoScene::Gallery => "Save gallery picks",
             DemoScene::Travel => "Save preferences",
+            DemoScene::Functions => "Save preferences",
         }
     }
     /// Host tool names offered while this scene is live (the
@@ -131,6 +141,7 @@ impl DemoScene {
             DemoScene::Refund => refund_program::REFUND_TOOLS,
             DemoScene::Gallery => &[],
             DemoScene::Travel => &["trip_data"],
+            DemoScene::Functions => &[],
         }
     }
     /// Default fixture endpoint path for this scene (loopback demo).
@@ -141,6 +152,8 @@ impl DemoScene {
             DemoScene::Refund => "/refund/sse",
             DemoScene::Gallery => "/gallery/sse",
             DemoScene::Travel => "/sse",
+            // Replay-only scene: no fixture-server route.
+            DemoScene::Functions => "/sse",
         }
     }
 }
@@ -385,6 +398,19 @@ fn push_up_to(state: &mut State, target: usize) {
     }
 }
 
+/// The controller for a scene: the bundled library for every scene
+/// except Functions, which extends it with host-registered custom
+/// functions (spec §3.6). `policy` is host configuration and applies
+/// to either.
+fn scene_controller(scene: DemoScene, policy: Policy) -> Controller {
+    let mut c = match scene {
+        DemoScene::Functions => functions_program::controller(),
+        _ => Controller::new(),
+    };
+    *c.policy_mut() = policy;
+    c
+}
+
 fn restart(state: &mut State) {
     if let Some(h) = state.transport.take() {
         h.cancel();
@@ -400,7 +426,7 @@ fn restart(state: &mut State) {
     // restarts: it is host configuration, not document state.
     let policy = state.ui.controller.policy().clone();
     state.ui = OpenUiState {
-        controller: Controller::with_policy(policy),
+        controller: scene_controller(state.scene, policy),
         ..OpenUiState::new()
     };
     state.sent = 0;
@@ -808,8 +834,8 @@ fn step_once(state: &mut State) -> bool {
 }
 
 /// Keyboard-first stream control, all mid-stream safe: `Space`
-/// pause/resume, `→` step one chunk, `1`–`5` switch scene (Analyst /
-/// Contract / Refund / Gallery / Travel, restarting that program's
+/// pause/resume, `→` step one chunk, `1`–`6` switch scene (Analyst /
+/// Contract / Refund / Gallery / Travel / Functions, restarting that program's
 /// keyless replay), `s` toggles the source pane, `r` restart the
 /// current replay. App-level keys only arrive here when no focused
 /// control consumed them (a focused text field eats printable keys
@@ -840,6 +866,10 @@ fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
         }
         rune::Key::Text(t) if t == "5" => {
             switch_scene(state, DemoScene::Travel);
+            true
+        }
+        rune::Key::Text(t) if t == "6" => {
+            switch_scene(state, DemoScene::Functions);
             true
         }
         rune::Key::Text(t) if t == "s" || t == "S" => {
@@ -942,12 +972,12 @@ fn status_line(state: &State) -> String {
     let pct = (state.sent * 100).checked_div(total).unwrap_or(0);
     match state.phase {
         Phase::Idle => {
-            "Press Play — deterministic replay, no model or network · keys: 1 analyst, 2 contract, 3 refund, 4 gallery, 5 travel, s source, r replay"
+            "Press Play — deterministic replay, no model or network · keys: 1 analyst, 2 contract, 3 refund, 4 gallery, 5 travel, 6 functions, s source, r replay"
                 .to_string()
         }
         Phase::Held if state.sent < total => {
             format!(
-                "⏸ Replay paused at {pct}% ({}) — Space resumes, → steps, 1–5 switch scene · the form below stays fully usable",
+                "⏸ Replay paused at {pct}% ({}) — Space resumes, → steps, 1–6 switch scene · the form below stays fully usable",
                 state.sent
             )
         }
@@ -1157,7 +1187,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         );
     if state.show_help {
         header = header.child(
-            text("Keys: 1\u{2013}5 scenes \u{b7} s source \u{b7} r replay \u{b7} Space/\u{2192} stream control. Open Source (s) to inspect the exact OpenUI source. Contract scene: fictional clauses, not legal advice. Refund scene: simulated, local only.")
+            text("Keys: 1\u{2013}6 scenes \u{b7} s source \u{b7} r replay \u{b7} Space/\u{2192} stream control. Open Source (s) to inspect the exact OpenUI source. Contract scene: fictional clauses, not legal advice. Refund scene: simulated, local only.")
                 .font(type_::LABEL).color(t.text_secondary).w_full().wrap().key("help-line"),
         );
     }
@@ -1474,12 +1504,19 @@ fn init() -> State {
                 "contract" => DemoScene::Contract,
                 "refund" => DemoScene::Refund,
                 "gallery" => DemoScene::Gallery,
+                "functions" => DemoScene::Functions,
                 _ => DemoScene::Travel,
             };
             i += 2;
         } else {
             i += 1;
         }
+    }
+    if st.scene == DemoScene::Functions {
+        // CLI-selected functions scene: swap in its extended-library
+        // controller (registrations included) before the first frame.
+        let policy = st.ui.controller.policy().clone();
+        st.ui.controller = scene_controller(st.scene, policy);
     }
     if let Ok(url) = std::env::var("OPENUI_STREAM_URL")
         && !url.is_empty()
@@ -4374,7 +4411,7 @@ mod tests {
     fn scene_streams_report_zero_problems_throughout() {
         for scene in DemoScene::all() {
             let src = scene.program();
-            let mut c = openui_rune::Controller::new();
+            let mut c = scene_controller(scene, Policy::default());
             let mut at = 0usize;
             while at < src.len() {
                 let end = next_boundary(src, at);
