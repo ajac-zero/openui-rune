@@ -19,7 +19,7 @@ use openui_rune::transport::{
 };
 use openui_rune::{Controller, HostState, OpenUiState, Policy};
 use rune::tok::{self, type_};
-use rune::{AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{AppSpec, Color, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1220,20 +1220,19 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 _ => String::new(),
             },
         };
-        let mut block = col().w_full().gap(1.0).child(
-            Button::new(title_line)
-                .variant(if active {
-                    ButtonVariant::Submit
-                } else {
-                    ButtonVariant::Neutral
-                })
-                .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut State, _tx: &mut Tx| switch_scene(s, scene))
-                .build(&kit)
-                .key(scene.key()),
+        // One left-aligned clickable row (title + subtitle share
+        // the same left edge), with an active fill — the kit
+        // Button centers its label, which misaligns against the
+        // left-aligned subtitle in a native sidebar.
+        let mut texts = col().gap(1.0).child(
+            text(title_line.clone())
+                .font(type_::LABEL)
+                .color(t.text)
+                .w_full()
+                .wrap(),
         );
         if !subtitle.is_empty() {
-            block = block.child(
+            texts = texts.child(
                 text(subtitle)
                     .font(type_::MONO_CAPTION)
                     .color(t.text_secondary)
@@ -1241,7 +1240,21 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     .wrap(),
             );
         }
-        block
+        el().key(scene.key())
+            .role("button")
+            .label(title_line)
+            .focusable(true)
+            .w_full()
+            .px(10.0)
+            .py(7.0)
+            .radius(8.0)
+            .fill(if active {
+                tok::accent(0, dark).alpha(0.18)
+            } else {
+                Color::TRANSPARENT
+            })
+            .on_press(move |s: &mut State| switch_scene(s, scene))
+            .child(texts)
     };
     let net_row_btn = if rail {
         Button::new("\u{21c4}")
@@ -1257,20 +1270,30 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .build(&kit)
             .key("toggle-network")
     } else {
-        col().w_full().gap(1.0).child(
-            Button::new("Live HTTP / SSE")
-                .variant(if net_active {
-                    ButtonVariant::Submit
-                } else {
-                    ButtonVariant::Neutral
-                })
-                .control_size(ControlSize::Regular)
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    s.net_open = !s.net_open;
-                })
-                .build(&kit)
-                .key("toggle-network"),
-        )
+        // Same left-aligned sidebar row as the scene items.
+        el().key("toggle-network")
+            .role("button")
+            .label("Live HTTP / SSE")
+            .focusable(true)
+            .w_full()
+            .px(10.0)
+            .py(7.0)
+            .radius(8.0)
+            .fill(if net_active {
+                tok::accent(0, dark).alpha(0.18)
+            } else {
+                Color::TRANSPARENT
+            })
+            .on_press(|s: &mut State| {
+                s.net_open = !s.net_open;
+            })
+            .child(
+                text("Live HTTP / SSE")
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .w_full()
+                    .wrap(),
+            )
     };
     let sidebar = if rail {
         col()
@@ -5097,10 +5120,29 @@ mod tests {
             rt.frame(0.0);
             rt
         }
-        for (scene, left, right) in [
-            (DemoScene::Analyst, "Stack@evidenceCol", "Stack@actionCol"),
-            (DemoScene::Refund, "Stack@orderCol", "Stack@operatorCol"),
-            (DemoScene::Contract, "Stack@reviewCol", "Stack@signoffCol"),
+        for (scene, left, right, kpis) in [
+            (
+                DemoScene::Analyst,
+                "Stack@evidenceCol",
+                "Stack@actionCol",
+                ["Card@kpi1", "Card@kpi2", "Card@kpi3"],
+            ),
+            (
+                DemoScene::Refund,
+                "Stack@orderCol",
+                "Stack@operatorCol",
+                ["Card@kpi1", "Card@kpi2", "Card@kpi3"],
+            ),
+            (
+                DemoScene::Contract,
+                "Stack@reviewCol",
+                "Stack@signoffCol",
+                [
+                    "Card@vendorCard",
+                    "Card@verdictChipCard",
+                    "Card@flaggedCard",
+                ],
+            ),
         ] {
             let wide = complete_no_source(scene, (1280.0, 800.0));
             let l = bounds_frag(&wide, left);
@@ -5108,6 +5150,11 @@ mod tests {
             assert!(
                 r[0] >= l[0] + l[2] - 1.0,
                 "{scene:?} wide: right column beside left: L={l:?} R={r:?}"
+            );
+            let kh: Vec<f64> = kpis.iter().map(|k| bounds_frag(&wide, k)[3]).collect();
+            assert!(
+                (kh[0] - kh[1]).abs() <= 1.0 && (kh[0] - kh[2]).abs() <= 1.0,
+                "{scene:?} wide: KPI strip cards equal height: {kh:?}"
             );
             let esc = escapes(&wide, &format!("{scene:?}@1280"));
             assert!(
@@ -5128,7 +5175,8 @@ mod tests {
     }
 
     /// Mid-stream user edits survive the incremental follow-up
-    /// patch in all three acts (edited at ~70% streamed, patch
+    /// patch in all three acts (edited before the stream completes
+    /// — Act 1's panel now streams after its evidence — patch
     /// applied after the stream completes).
     #[test]
     fn midstream_edits_survive_patches_in_all_acts() {
@@ -5138,7 +5186,10 @@ mod tests {
             phase: Phase::Held,
             ..Default::default()
         };
-        push_up_to(&mut s, analyst_program::ANALYST_PROGRAM.len() * 70 / 100);
+        // 90%: evidence streamed first and the whole form has
+        // arrived, but the stream is still incomplete (handoff
+        // button not yet streamed) — genuinely mid-stream.
+        push_up_to(&mut s, analyst_program::ANALYST_PROGRAM.len() * 90 / 100);
         let slider_key = draft_of_state(&s, "threshold");
         s.ui.on_field_chosen(
             Some("thresholds"),

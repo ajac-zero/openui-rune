@@ -280,16 +280,24 @@ fn render_children<S: HostState + 'static>(
         .collect()
 }
 
-fn stack(kids: Vec<El>, direction_row: bool, gap: f32, key: &str) -> El {
+fn stack(kids: Vec<El>, fill_height: &[bool], direction_row: bool, gap: f32, key: &str) -> El {
     let mut base = if direction_row { row() } else { col() };
     base = base.key(key.to_string()).gap(gap).w_full();
-    for k in kids {
+    for (i, k) in kids.into_iter().enumerate() {
         base = if direction_row {
             // Flex child: share the row's width equally instead of
             // letting a `w_full()` child (Card, charts, tables…)
             // claim the whole row width and push siblings off-edge.
             // The wrapper shrinks to `min_w(0)`; the child keeps its
-            // own width inside the wrapper.
+            // own width inside the wrapper. Card/Stack children also
+            // fill the wrapper's stretched height, so side-by-side
+            // KPI cards align on both edges (only in the horizontal
+            // layout — a flipped vertical stack never marks fill).
+            let k = if fill_height.get(i).copied().unwrap_or(false) {
+                k.h_full()
+            } else {
+                k
+            };
             base.child(col().grow(1.0).shrink().min_w(0.0).child(k))
         } else {
             base.child(k)
@@ -633,14 +641,29 @@ fn render_named<S: HostState + 'static>(
 ) -> El {
     match el.name.as_str() {
         "Stack" => {
-            let kids = render_children::<S>(&children(el), pal, ui, key, vp);
+            let child_elems = children(el);
+            // Direct Card/Stack children fill the stretched row
+            // height (equal-height KPI cards); deeper descendants
+            // keep auto height so column stacks never overflow.
+            let fill_height: Vec<bool> = child_elems
+                .iter()
+                .map(|c| c.name == "Card" || c.name == "Stack")
+                .collect();
+            let kids = render_children::<S>(&child_elems, pal, ui, key, vp);
             // Responsive horizontal stack: a row stack on a narrow
             // pane lays out vertically (children keep full width),
             // so side-by-side content never clips horizontally.
             // Width `0` (legacy hosts) keeps the plain row.
             let row =
                 s(el, "direction") == "row" && (vp.width <= 0.0 || vp.width >= ROW_STACK_MIN_WIDTH);
-            apply_layout(stack(kids, row, gap_of(el), key), el)
+            let mut laid = apply_layout(stack(kids, &fill_height, row, gap_of(el), key), el);
+            // Wide row stacks stretch children to equal height by
+            // default (unless the program chose an explicit align),
+            // so side-by-side cards align on both edges.
+            if row && s(el, "align").is_empty() {
+                laid = laid.items_stretch();
+            }
+            laid
         }
         "Card" => {
             let kids = render_children::<S>(&children(el), pal, ui, key, vp);

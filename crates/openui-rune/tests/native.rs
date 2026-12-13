@@ -1705,7 +1705,7 @@ fn row_stack_shares_width_wide_and_stacks_narrow() {
 root = Stack([split], "column", "m")
 split = Stack([cardA, cardB], "row", "m")
 cardA = Card([CardHeader("Left card", "first column"), TextContent("Left body copy that wraps inside its own column.", "default")])
-cardB = Card([CardHeader("Right card", "second column"), TextContent("Right body copy that wraps inside its own column.", "default")])
+cardB = Card([CardHeader("Right card", "second column"), TextContent("Short.", "default")])
 "#;
     let at = |size: (f32, f32)| {
         let mut ui = OpenUiState::new();
@@ -1727,6 +1727,10 @@ cardB = Card([CardHeader("Right card", "second column"), TextContent("Right body
     assert!(
         (a[2] - b[2]).abs() <= 24.0,
         "wide: equal flex shares: {a:?} {b:?}"
+    );
+    assert!(
+        (a[3] - b[3]).abs() <= 1.0,
+        "wide: stretched to equal height despite shorter content: {a:?} {b:?}"
     );
     assert!(
         a[2] > 300.0 && a[2] < 560.0,
