@@ -58,6 +58,7 @@ enum DemoScene {
 }
 
 impl DemoScene {
+    #[allow(dead_code)] // exercised by the stream tests
     fn all() -> [DemoScene; 6] {
         [
             DemoScene::Analyst,
@@ -112,12 +113,50 @@ impl DemoScene {
     /// prompt → answer → interaction → update arc reads at a glance.
     fn prompt_line(self) -> &'static str {
         match self {
-            DemoScene::Analyst => "\u{201c}Why did checkout latency spike?\u{201d}",
-            DemoScene::Contract => "\u{201c}Review this vendor contract.\u{201d}",
-            DemoScene::Refund => "\u{201c}Refund order #4821.\u{201d}",
+            DemoScene::Analyst => "\u{201c}Why did checkout latency spike at 14:32?\u{201d}",
+            DemoScene::Contract => {
+                "\u{201c}Review Northwind Payments SLA for breach penalties.\u{201d}"
+            }
+            DemoScene::Refund => "\u{201c}Refund order #4821 from the 14:15 retry storm.\u{201d}",
             DemoScene::Gallery => "Component gallery \u{2014} developer showcase",
             DemoScene::Travel => "\u{201c}Plan five nights in Kyoto.\u{201d}",
             DemoScene::Functions => "Custom functions registered by the host app",
+        }
+    }
+    /// Sidebar story titles for the three INC-2048 acts.
+    fn act_title(self) -> &'static str {
+        match self {
+            DemoScene::Analyst => "Triage latency",
+            DemoScene::Refund => "Refund #4821",
+            DemoScene::Contract => "Vendor SLA",
+            _ => "",
+        }
+    }
+    fn act_subtitle(self) -> &'static str {
+        match self {
+            DemoScene::Analyst => "Checkout p95 & deploy",
+            DemoScene::Refund => "Retry-storm double charge",
+            DemoScene::Contract => "Northwind penalty redline",
+            _ => "",
+        }
+    }
+    /// 1-based story position for the three acts; `None` for the
+    /// developer scenes.
+    fn act_step(self) -> Option<usize> {
+        match self {
+            DemoScene::Analyst => Some(1),
+            DemoScene::Refund => Some(2),
+            DemoScene::Contract => Some(3),
+            _ => None,
+        }
+    }
+    /// Short glyph for the collapsed (narrow-window) rail.
+    fn rail_glyph(self) -> &'static str {
+        match self {
+            DemoScene::Analyst | DemoScene::Refund | DemoScene::Contract => "",
+            DemoScene::Gallery => "\u{25a6}",
+            DemoScene::Travel => "\u{2708}",
+            DemoScene::Functions => "\u{0192}",
         }
     }
     /// Label of this scene's primary save/action button, for the
@@ -125,8 +164,8 @@ impl DemoScene {
     fn save_label(self) -> &'static str {
         match self {
             DemoScene::Analyst => "Save thresholds",
-            DemoScene::Contract => "Sign off review",
-            DemoScene::Refund => "Approve refund",
+            DemoScene::Contract => "Sign off & close INC-2048",
+            DemoScene::Refund => "Approve $84.50 refund",
             DemoScene::Gallery => "Save gallery picks",
             DemoScene::Travel => "Save preferences",
             DemoScene::Functions => "Save preferences",
@@ -193,9 +232,15 @@ pub struct State {
     net_open: bool,
     /// Footer problem-detail list expanded (on-demand detail).
     show_problems: bool,
-    /// Compact help line expanded (details behind one toggle instead
-    /// of permanent tutorial text in the header).
-    show_help: bool,
+    /// Per-act completion for the sidebar timeline: set when the
+    /// user saves thresholds (Act 1), the refund mutation succeeds
+    /// (Act 2), or the SLA review is signed off (Act 3).
+    act1_done: bool,
+    act2_done: bool,
+    act3_done: bool,
+    /// The scene's incremental follow-up edit has landed (cue
+    /// strip beat 2: "Edits preserved").
+    edit_applied: bool,
     /// Pending mutation completion: (generation, fetch id, poll-clock
     /// seconds at which the host answers). Mutations are deferred so
     /// `loading` visibly renders; queries answer immediately.
@@ -226,7 +271,10 @@ impl Default for State {
             source_open: false,
             net_open: false,
             show_problems: false,
-            show_help: false,
+            act1_done: false,
+            act2_done: false,
+            act3_done: false,
+            edit_applied: false,
             mutation_due: None,
         }
     }
@@ -342,6 +390,7 @@ fn complete_due_mutation(state: &mut State, t: f64) -> bool {
         Ok(v) => openui_rune::FetchOutcome::Value(v),
         Err(msg) => openui_rune::FetchOutcome::Failed(msg),
     };
+    let succeeded = matches!(outcome, openui_rune::FetchOutcome::Value(_));
     let available = tool_names(state);
     let now_ms = (t * 1000.0) as u64;
     let done = state
@@ -349,6 +398,9 @@ fn complete_due_mutation(state: &mut State, t: f64) -> bool {
         .controller
         .complete_fetch(generation, id, outcome, &available, now_ms);
     if done {
+        if succeeded && state.scene == DemoScene::Refund {
+            state.act2_done = true;
+        }
         state.ui.sync_edits();
         drain_host_events(state);
     }
@@ -361,14 +413,49 @@ fn complete_due_mutation(state: &mut State, t: f64) -> bool {
 /// immediately. The demo never opens URLs itself: an allowlisted
 /// click is reported, not navigated to. Returns true when a new
 /// event line was set.
+/// Map an `@ToAssistant` message to a story action: completion
+/// flags for the three acts' primary actions, and scene handoffs
+/// for the in-UI "next act" buttons. Returns the scene to switch
+/// to, if the message is a handoff.
+fn story_action(state: &mut State, message: &str) -> Option<DemoScene> {
+    match message {
+        "Save checkout alert thresholds" => {
+            state.act1_done = true;
+            None
+        }
+        "Refund approved for order #4821" => {
+            state.act2_done = true;
+            None
+        }
+        "Sign off contract review" => {
+            state.act3_done = true;
+            None
+        }
+        "Inspect impacted order #4821" => Some(DemoScene::Refund),
+        "Review Northwind Payments SLA" => Some(DemoScene::Contract),
+        "Open component gallery" => Some(DemoScene::Gallery),
+        _ => None,
+    }
+}
+
 fn drain_host_events(state: &mut State) -> bool {
     let events = state.ui.controller.drain_events();
     if events.is_empty() {
         return false;
     }
+    let mut handoff: Option<DemoScene> = None;
     for e in events {
+        // Story handoffs/completions ride standard ToAssistant
+        // messages; intercept before surfacing the event line.
+        if let openui_rune::HostEvent::ToAssistant { message, .. } = &e
+            && let Some(scene) = story_action(state, message)
+        {
+            handoff = Some(scene);
+        }
         state.last_event = match e {
-            openui_rune::HostEvent::ToAssistant { message, .. } => format!("Host event: {message}"),
+            openui_rune::HostEvent::ToAssistant { message, .. } => {
+                format!("Host event: {message}")
+            }
             openui_rune::HostEvent::OpenUrlAllowed { url } => {
                 format!("Host event: link allowed by host policy (not auto-opened): {url}")
             }
@@ -377,6 +464,15 @@ fn drain_host_events(state: &mut State) -> bool {
             }
             openui_rune::HostEvent::Custom { name, .. } => format!("Host event: {name}"),
         };
+    }
+    if let Some(scene) = handoff
+        && state.scene != scene
+    {
+        // Switch & stream the next act; restart clears the event
+        // line, so restore it after the switch.
+        let line = state.last_event.clone();
+        switch_scene(state, scene);
+        state.last_event = line;
     }
     true
 }
@@ -434,6 +530,7 @@ fn restart(state: &mut State) {
     state.next_at = 0.0;
     state.last_event = String::new();
     state.mutation_due = None;
+    state.edit_applied = false;
 }
 
 /// Switch the bundled demo program (header toggle or `1`/`2`/`3` keys):
@@ -834,8 +931,8 @@ fn step_once(state: &mut State) -> bool {
 }
 
 /// Keyboard-first stream control, all mid-stream safe: `Space`
-/// pause/resume, `→` step one chunk, `1`–`6` switch scene (Analyst /
-/// Contract / Refund / Gallery / Travel / Functions, restarting that program's
+/// pause/resume, `→` step one chunk, `1`–`6` switch scene (Act 1 Analyst /
+/// Act 2 Refund / Act 3 Contract / Gallery / Travel / Functions, restarting that program's
 /// keyless replay), `s` toggles the source pane, `r` restart the
 /// current replay. App-level keys only arrive here when no focused
 /// control consumed them (a focused text field eats printable keys
@@ -853,11 +950,11 @@ fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
             true
         }
         rune::Key::Text(t) if t == "2" => {
-            switch_scene(state, DemoScene::Contract);
+            switch_scene(state, DemoScene::Refund);
             true
         }
         rune::Key::Text(t) if t == "3" => {
-            switch_scene(state, DemoScene::Refund);
+            switch_scene(state, DemoScene::Contract);
             true
         }
         rune::Key::Text(t) if t == "4" => {
@@ -927,6 +1024,7 @@ fn poll_step(state: &mut State, t: f64) -> bool {
             }
             state.ui.controller.apply_edit(state.edit_patch());
             state.ui.sync_edits();
+            state.edit_applied = true;
             state.phase = Phase::Done;
             true
         }
@@ -937,65 +1035,36 @@ fn poll_step(state: &mut State, t: f64) -> bool {
 fn status_line(state: &State) -> String {
     if state.mode == Mode::Network {
         if let Some(err) = &state.net_error {
-            return if state.net_prior_retained {
-                format!(
-                    "⚠ Network stream failed: {err} — previous UI retained · press Connect to retry"
-                )
-            } else {
-                format!(
-                    "⚠ Network stream failed: {err} — current (partial) document retained · press Connect to retry"
-                )
-            };
+            return format!("Network stream failed: {err} \u{b7} press Connect to retry");
         }
         if state.transport.is_some() {
             return format!(
-                "● Network {} stream from {} — real HTTP transport of a synthetic fixture source, not a live model · try typing in the form now",
+                "Live HTTP {} stream from {} \u{b7} try typing in the form now",
                 state.net_format_label, state.net_origin
             );
         }
         if state.net_done && state.net_incomplete {
             return format!(
-                "⚠ Network stream from {} ended mid-document — last usable source retained; incomplete sources are not accepted as complete · try the form",
+                "Stream from {} ended mid-document \u{b7} last usable source retained",
                 state.net_origin
             );
         }
         if state.net_done {
             return format!(
-                "✓ Network stream complete from {} — synthetic fixture source over real HTTP, not live AI · try the form",
+                "Stream complete from {} \u{b7} try the form",
                 state.net_origin
             );
         }
-        return "Network mode — press Connect to stream from the endpoint (Play replay stays keyless and offline)"
-            .to_string();
+        return "Network mode \u{b7} press Connect".to_string();
     }
     let total = state.source().len();
     let pct = (state.sent * 100).checked_div(total).unwrap_or(0);
     match state.phase {
-        Phase::Idle => {
-            "Press Play — deterministic replay, no model or network · keys: 1 analyst, 2 contract, 3 refund, 4 gallery, 5 travel, 6 functions, s source, r replay"
-                .to_string()
-        }
-        Phase::Held if state.sent < total => {
-            format!(
-                "⏸ Replay paused at {pct}% ({}) — Space resumes, → steps, 1–6 switch scene · the form below stays fully usable",
-                state.sent
-            )
-        }
-        Phase::Streaming | Phase::Held => {
-            format!(
-                "● Deterministic replay streaming… {pct}% ({}) — not live AI · try typing in the form below now",
-                state.sent
-            )
-        }
-        Phase::EditPending(_) => {
-            format!(
-                "✓ Replay stream complete ({pct}%) — host tool answered the query · deterministic replay, not live AI · model edit in 2s"
-            )
-        }
-        Phase::Done => {
-            "✓ Replay + incremental model edit complete — deterministic replay, not live AI · try the form, tabs and buttons"
-                .to_string()
-        }
+        Phase::Idle => "Ready".to_string(),
+        Phase::Held if state.sent < total => format!("Paused at {pct}%"),
+        Phase::Streaming | Phase::Held => format!("Streaming\u{2026} {pct}%"),
+        Phase::EditPending(_) => "Streamed \u{b7} follow-up edit landing".to_string(),
+        Phase::Done => "Done".to_string(),
     }
 }
 
@@ -1050,47 +1119,26 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let kit = Kit::neutral(dark);
     let ui = state.openui_ref();
 
-    // Header: what this is, one clear Play/Replay, unmistakable status.
-    let play_label = if state.phase == Phase::Idle {
-        "▶ Play replay"
-    } else {
-        "↺ Replay"
-    };
-    let play = Button::new(play_label)
-        .variant(ButtonVariant::Submit)
+    let (win_w, _win_h) = cx.window_size();
+    // Narrow windows collapse the sidebar to a slim icon rail.
+    let rail = win_w > 0.0 && win_w < 860.0;
+    let sidebar_w: f32 = if rail { 56.0 } else { 224.0 };
+
+    // --- Prompt-bar controls: Pause (streaming only), Replay, Source.
+    let replay_btn = Button::new("\u{21ba} Replay")
+        .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Regular)
         .on_press(|s: &mut State, _tx: &mut Tx| restart(s))
         .build(&kit)
         .key("play-replay");
-    let scene_btn = |scene: DemoScene| {
-        // Active state must read at a glance, not by color alone:
-        // the live scene also carries a checkmark.
-        let label = if state.scene == scene {
-            format!("\u{2713} {}", scene.label())
-        } else {
-            scene.label().to_string()
-        };
-        Button::new(label)
-            .variant(if state.scene == scene {
-                ButtonVariant::Submit
-            } else {
-                ButtonVariant::Outline
-            })
-            .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut State, _tx: &mut Tx| {
-                switch_scene(s, scene);
-            })
-            .build(&kit)
-            .key(scene.key())
-    };
     let pause_btn = (state.mode == Mode::Replay
         && state.sent < state.source().len()
         && matches!(state.phase, Phase::Streaming | Phase::Held))
     .then(|| {
         let label = if state.phase == Phase::Held {
-            "▶ Resume (Space)"
+            "\u{25b6} Resume"
         } else {
-            "⏸ Pause (Space)"
+            "\u{23f8} Pause"
         };
         Button::new(label)
             .variant(ButtonVariant::Outline)
@@ -1101,138 +1149,313 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .build(&kit)
             .key("pause-replay")
     });
-    let source_btn = Button::new(if state.source_open {
-        "Hide source (s)"
-    } else {
-        "Source (s)"
-    })
-    .variant(ButtonVariant::Outline)
-    .control_size(ControlSize::Regular)
-    .on_press(|s: &mut State, _tx: &mut Tx| {
-        s.source_open = !s.source_open;
-    })
-    .build(&kit)
-    .key("toggle-source");
-    let net_btn = Button::new(if state.net_open || state.transport.is_some() {
-        "Hide network"
-    } else {
-        "Network"
-    })
-    .variant(ButtonVariant::Outline)
-    .control_size(ControlSize::Regular)
-    .on_press(|s: &mut State, _tx: &mut Tx| {
-        s.net_open = !s.net_open;
-    })
-    .build(&kit)
-    .key("toggle-network");
-    let help_btn = Button::new(if state.show_help { "Hide help" } else { "Help" })
-        .variant(ButtonVariant::Outline)
+    let source_btn = Button::new("<> Source")
+        .variant(if state.source_open {
+            ButtonVariant::Submit
+        } else {
+            ButtonVariant::Outline
+        })
         .control_size(ControlSize::Regular)
         .on_press(|s: &mut State, _tx: &mut Tx| {
-            s.show_help = !s.show_help;
+            s.source_open = !s.source_open;
         })
         .build(&kit)
-        .key("toggle-help");
-    let mut header = col()
-        .key("demo-header")
-        .w_full()
-        .gap(5.0)
-        .px(18.0)
-        .pt(14.0)
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .center_y()
-                .flex_wrap()
-                .child(
-                    text("Burn the Chat — OpenUI in Rune")
-                        .font(type_::TITLE)
-                        .color(t.text)
-                        .grow(1.0),
-                )
-                .children(
-                    DemoScene::all()
-                        .into_iter()
-                        .map(scene_btn)
-                        .collect::<Vec<_>>(),
-                )
-                .children(pause_btn)
-                .child(source_btn)
-                .child(net_btn)
-                .child(help_btn)
-                .child(play),
+        .key("toggle-source");
+
+    // --- Sidebar rows.
+    let net_active = state.net_open || state.transport.is_some();
+    let act_done = |scene: DemoScene| match scene {
+        DemoScene::Analyst => state.act1_done,
+        DemoScene::Refund => state.act2_done,
+        DemoScene::Contract => state.act3_done,
+        _ => false,
+    };
+    let scene_row = |scene: DemoScene| -> El {
+        let active = state.scene == scene;
+        if rail {
+            let step = scene.act_step().unwrap_or(0);
+            let glyph = if step > 0 {
+                step.to_string()
+            } else {
+                scene.rail_glyph().to_string()
+            };
+            let label = if active {
+                format!("\u{2713}{glyph}")
+            } else {
+                glyph
+            };
+            return Button::new(label)
+                .variant(if active {
+                    ButtonVariant::Submit
+                } else {
+                    ButtonVariant::Neutral
+                })
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut State, _tx: &mut Tx| switch_scene(s, scene))
+                .build(&kit)
+                .key(scene.key());
+        }
+        let done = act_done(scene);
+        let title_line = match scene.act_step() {
+            Some(step) => {
+                if done {
+                    format!("\u{2713} {step} \u{b7} {}", scene.act_title())
+                } else {
+                    format!("{step} \u{b7} {}", scene.act_title())
+                }
+            }
+            None => match scene {
+                DemoScene::Gallery => "Component Gallery".to_string(),
+                DemoScene::Functions => "Host Functions".to_string(),
+                DemoScene::Travel => "Travel Plan".to_string(),
+                _ => scene.label().to_string(),
+            },
+        };
+        let subtitle = match scene.act_step() {
+            Some(_) => scene.act_subtitle().to_string(),
+            None => match scene {
+                DemoScene::Gallery => "82/82 native components".to_string(),
+                DemoScene::Functions => "custom host functions demo".to_string(),
+                DemoScene::Travel => "legacy demo scene".to_string(),
+                _ => String::new(),
+            },
+        };
+        let mut block = col().w_full().gap(1.0).child(
+            Button::new(title_line)
+                .variant(if active {
+                    ButtonVariant::Submit
+                } else {
+                    ButtonVariant::Neutral
+                })
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut State, _tx: &mut Tx| switch_scene(s, scene))
+                .build(&kit)
+                .key(scene.key()),
+        );
+        if !subtitle.is_empty() {
+            block = block.child(
+                text(subtitle)
+                    .font(type_::MONO_CAPTION)
+                    .color(t.text_secondary)
+                    .w_full()
+                    .wrap(),
+            );
+        }
+        block
+    };
+    let net_row_btn = if rail {
+        Button::new("\u{21c4}")
+            .variant(if net_active {
+                ButtonVariant::Submit
+            } else {
+                ButtonVariant::Neutral
+            })
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut State, _tx: &mut Tx| {
+                s.net_open = !s.net_open;
+            })
+            .build(&kit)
+            .key("toggle-network")
+    } else {
+        col().w_full().gap(1.0).child(
+            Button::new("Live HTTP / SSE")
+                .variant(if net_active {
+                    ButtonVariant::Submit
+                } else {
+                    ButtonVariant::Neutral
+                })
+                .control_size(ControlSize::Regular)
+                .on_press(|s: &mut State, _tx: &mut Tx| {
+                    s.net_open = !s.net_open;
+                })
+                .build(&kit)
+                .key("toggle-network"),
         )
+    };
+    let sidebar = if rail {
+        col()
+            .key("sidebar")
+            .w(56.0)
+            .shrink()
+            .min_h(0.0)
+            .gap(6.0)
+            .px(6.0)
+            .py(14.0)
+            .fill(t.card)
+            .child(
+                text("R")
+                    .font(type_::TITLE)
+                    .color(t.text)
+                    .w_full()
+                    .key("sidebar-title"),
+            )
+            .child(scene_row(DemoScene::Analyst))
+            .child(scene_row(DemoScene::Refund))
+            .child(scene_row(DemoScene::Contract))
+            .child(el().w_full().h(1.0).fill(t.separator))
+            .child(scene_row(DemoScene::Gallery))
+            .child(scene_row(DemoScene::Functions))
+            .child(scene_row(DemoScene::Travel))
+            .child(net_row_btn)
+    } else {
+        col()
+            .key("sidebar")
+            .w(224.0)
+            .shrink()
+            .min_h(0.0)
+            .gap(8.0)
+            .px(14.0)
+            .py(16.0)
+            .fill(t.card)
+            .child(
+                text("Rune")
+                    .font(type_::TITLE)
+                    .color(t.text)
+                    .w_full()
+                    .key("sidebar-title"),
+            )
+            .child(
+                text("INC-2048 \u{b7} Checkout Spike")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .w_full()
+                    .wrap(),
+            )
+            .child(
+                text("INCIDENT TIMELINE")
+                    .font(type_::MONO_CAPTION)
+                    .color(t.text_secondary)
+                    .w_full()
+                    .pt(6.0),
+            )
+            .child(scene_row(DemoScene::Analyst))
+            .child(scene_row(DemoScene::Refund))
+            .child(scene_row(DemoScene::Contract))
+            .child(el().w_full().h(1.0).fill(t.separator).mt(6.0))
+            .child(
+                text("DEVELOPER")
+                    .font(type_::MONO_CAPTION)
+                    .color(t.text_secondary)
+                    .w_full()
+                    .pt(2.0),
+            )
+            .child(scene_row(DemoScene::Gallery))
+            .child(scene_row(DemoScene::Functions))
+            .child(scene_row(DemoScene::Travel))
+            .child(net_row_btn)
+    };
+
+    // --- Prompt bar: the active user prompt + compact controls.
+    let mut prompt_bar = row()
+        .key("prompt-bar")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .px(14.0)
+        .py(9.0)
+        .radius(12.0)
+        .fill(t.card)
         .child(
             text(state.scene.prompt_line())
                 .font(type_::BODY)
                 .color(t.text)
-                .w_full()
+                .grow(1.0)
                 .wrap()
                 .key("scene-prompt"),
-        )
-        .child(
-            text("Deterministic replay \u{b7} synthetic data \u{b7} not live AI")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .w_full()
-                .key("replay-badge"),
-        )
-        .child(
-            text(status_line(state))
-                .font(type_::LABEL)
-                .color(tok::accent(0, dark))
-                .w_full()
-                .key("stream-status"),
         );
-    if state.show_help {
-        header = header.child(
-            text("Keys: 1\u{2013}6 scenes \u{b7} s source \u{b7} r replay \u{b7} Space/\u{2192} stream control. Open Source (s) to inspect the exact OpenUI source. Contract scene: fictional clauses, not legal advice. Refund scene: simulated, local only.")
-                .font(type_::LABEL).color(t.text_secondary).w_full().wrap().key("help-line"),
-        );
+    if let Some(b) = pause_btn {
+        prompt_bar = prompt_bar.child(b);
     }
-    if state.net_open || state.transport.is_some() {
-        header = header.child(net_row(state, &kit, dark));
-    }
+    prompt_bar = prompt_bar.child(replay_btn).child(source_btn);
 
-    // Left: generated native UI. Modal dialogs mount into the overlay
-    // layer returned alongside the base tree.
+    // --- 3-beat guided cue strip (Acts 1-3 only).
+    let cue_strip = state.scene.act_step().map(|_| {
+        let streamed = state.sent >= state.source().len()
+            || matches!(state.phase, Phase::EditPending(_) | Phase::Done);
+        let beat1 = if streamed {
+            "\u{2713} 1. Stream"
+        } else {
+            "\u{25cf} 1. Stream"
+        };
+        let beat2 = if state.edit_applied {
+            "\u{2713} 2. Edits preserved"
+        } else {
+            "2. Interact \u{2014} edit the panel"
+        };
+        let beat3 = if act_done(state.scene) {
+            "\u{2713} 3. Done".to_string()
+        } else {
+            format!("3. Act \u{2014} {}", state.scene.save_label())
+        };
+        row()
+            .key("cue-strip")
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .px(4.0)
+            .child(
+                text(beat1)
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .grow(1.0)
+                    .wrap()
+                    .key("cue-beat-1"),
+            )
+            .child(
+                text(beat2)
+                    .font(type_::LABEL)
+                    .color(if state.edit_applied {
+                        t.text_secondary
+                    } else {
+                        t.text
+                    })
+                    .grow(1.0)
+                    .wrap()
+                    .key("cue-beat-2"),
+            )
+            .child(
+                text(beat3)
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .grow(1.0)
+                    .wrap()
+                    .key("cue-beat-3"),
+            )
+    });
+
+    // Generated native UI (modal layers mount at the app root).
+    // The renderer receives the pane's real width so horizontal
+    // Stacks share width on wide panes and stack on narrow ones.
+    let source_stacked = win_w > 0.0 && win_w < 900.0;
+    let source_w: f32 = if state.source_open && !source_stacked {
+        414.0
+    } else {
+        0.0
+    };
+    let pane_width = (win_w - sidebar_w - source_w - 64.0).max(280.0);
     let (generated, layer) = if ui.controller.tree().is_none() {
         (
             text(if state.mode == Mode::Network {
-                "Nothing streamed yet — press Connect and watch native UI appear here as the OpenUI source arrives over HTTP."
+                "Nothing streamed yet \u{2014} press Connect and watch native UI appear here as the OpenUI source arrives over HTTP."
             } else {
-                "Nothing streamed yet — press Play replay and watch native UI appear here as the OpenUI source arrives."
+                "Nothing streamed yet \u{2014} press Replay and watch native UI appear here as the OpenUI source arrives."
             })
                 .font(type_::BODY).color(t.text_secondary).w_full().wrap().key("empty-state"),
             Vec::new(),
         )
     } else {
-        openui_rune::render::render_root_layered::<State>(state, dark)
-    };
-    // Reading-width cap when the source pane is collapsed: on wide
-    // windows the generated cards center in a bounded column instead
-    // of stretching full-bleed (long lines, huge dead space). The
-    // cap never exceeds the pane, and with the source open the pane
-    // is narrow enough to use full width as before.
-    let (win_w0, _win_h0) = cx.window_size();
-    let capped_inner = if !state.source_open && win_w0 > 1080.0 {
-        row()
-            .w_full()
-            .justify_center()
-            .child(col().w(1020.0).padding(14.0).gap(14.0).child(generated))
-    } else {
-        col().w_full().padding(14.0).gap(14.0).child(generated)
+        openui_rune::render::render_root_layered_with_width::<State>(state, dark, pane_width)
     };
     let main_pane = col()
         .key("generated-pane")
         .grow(1.0)
         .shrink()
         .min_h(0.0)
+        .min_w(0.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(capped_inner);
+        .child(col().w_full().padding(14.0).gap(14.0).child(generated));
 
     // Right: arriving source. The lines live in a bottom-sticking
     // scroll viewport below the pane headers: the viewport clips on
@@ -1240,12 +1463,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     // re-wrapping, short windows) can never spill back over the
     // "bytes received" header the way a justify_end column did.
     let received = ui.controller.source();
-    let (win_w, _win_h) = cx.window_size();
     // Narrow windows stack the source pane under the generated UI
     // (full width, fixed height) instead of squeezing it beside it;
     // wide windows keep the side-by-side layout. The generated pane
     // stays the flexible one in both orientations.
-    let narrow = win_w > 0.0 && win_w < 900.0;
+    let narrow = source_stacked;
     // Rendered tail bound (node count), not a height estimate: the
     // scroll viewport decides what fits at any window/font size.
     const SOURCE_TAIL_LINES: usize = 160;
@@ -1347,9 +1569,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         )
         .child(source_view);
 
-    // Footer: host-observed effects (proves buttons/forms really ran).
+    // Footer: one quiet honesty pill, the latest host event, and
+    // the reportable-problem count (spec §8.3) with on-demand detail.
     let mut footer_text = format!(
-        "Host: no actions yet — press “{}” in the generated form.",
+        "{} \u{b7} press \u{201c}{}\u{201d}",
+        status_line(state),
         state.scene.save_label()
     );
     if let Some(last) = ui.submissions.last() {
@@ -1358,11 +1582,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     if !state.last_event.is_empty() {
         footer_text = state.last_event.clone();
     }
-    // Reportable problems only (spec §8.3): expected mid-stream
-    // states (unresolved forward references, missing entry while
-    // streaming) are withheld in the controller, so this counter is
-    // 0 throughout a healthy stream and counts only real errors.
-    // Detail is on demand: the toggle expands the serialized list.
     let reportable = ui.controller.reportable_problems();
     let n_problems = reportable.iter().filter(|p| !p.warning).count();
     let problems_btn = Button::new(if state.show_problems {
@@ -1377,38 +1596,50 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     })
     .build(&kit)
     .key("toggle-problems");
-    let mut footer_col = col()
-        .key("demo-footer")
-        .w_full()
-        .gap(4.0)
-        .px(18.0)
-        .py(8.0)
+    let mode_pill = el()
+        .key("mode-pill")
+        .radius(999.0)
+        .fill(t.control_off)
+        .px(10.0)
+        .py(4.0)
         .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .center_y()
-                .child(
-                    text(footer_text)
-                        .font(type_::MONO_CAPTION)
-                        .color(t.text_secondary)
-                        .grow(1.0),
-                )
-                .child(
-                    text(format!("runtime problems: {n_problems}"))
-                        .font(type_::MONO_CAPTION)
-                        .color(if n_problems == 0 {
-                            t.text_secondary
-                        } else {
-                            tok::accent(2, dark)
-                        })
-                        .key("problem-count"),
-                )
-                .child(problems_btn),
+            text(if state.mode == Mode::Network {
+                "Live HTTP stream"
+            } else {
+                "Local demo replay \u{b7} simulated host tools"
+            })
+            .font(type_::LABEL)
+            .color(t.text_secondary),
         );
+    let mut footer_col = col().key("demo-footer").w_full().gap(4.0).child(
+        row()
+            .w_full()
+            .gap(12.0)
+            .center_y()
+            .child(mode_pill)
+            .child(
+                text(footer_text)
+                    .font(type_::MONO_CAPTION)
+                    .color(t.text_secondary)
+                    .grow(1.0)
+                    .wrap()
+                    .key("footer-status"),
+            )
+            .child(
+                text(format!("{n_problems} runtime problems"))
+                    .font(type_::MONO_CAPTION)
+                    .color(if n_problems == 0 {
+                        t.text_secondary
+                    } else {
+                        tok::accent(2, dark)
+                    })
+                    .key("problem-count"),
+            )
+            .child(problems_btn),
+    );
     if state.show_problems {
         let detail = if reportable.is_empty() {
-            "No reportable problems. (Expected mid-stream states — unresolved forward references and a not-yet-arrived entry — are withheld per spec §2.3/§8.2; genuine errors still surface here.)".to_string()
+            "No reportable problems. (Expected mid-stream states \u{2014} unresolved forward references and a not-yet-arrived entry \u{2014} are withheld per spec \u{a7}2.3/\u{a7}8.2; genuine errors still surface here.)".to_string()
         } else {
             reportable
                 .iter()
@@ -1421,7 +1652,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                         p.message,
                         p.hint
                             .as_ref()
-                            .map(|h| format!(" — hint: {h}"))
+                            .map(|h| format!(" \u{2014} hint: {h}"))
                             .unwrap_or_default()
                     )
                 })
@@ -1439,45 +1670,60 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     let footer = footer_col;
 
+    // --- Assembly: sidebar | (prompt bar, cues, stage, footer).
+    let mut stage = col()
+        .key("stage-body")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .gap(14.0);
+    stage = if narrow {
+        let mut b = stage.child(main_pane);
+        if state.source_open {
+            b = b.child(source_pane);
+        }
+        b
+    } else {
+        let mut b = row()
+            .key("stage-body")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .gap(14.0)
+            .child(main_pane);
+        if state.source_open {
+            b = b.child(source_pane);
+        }
+        b
+    };
+    let mut main_stage = col()
+        .key("main-stage")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .px(16.0)
+        .py(12.0)
+        .child(prompt_bar);
+    if let Some(cue) = cue_strip {
+        main_stage = main_stage.child(cue);
+    }
+    if state.net_open || state.transport.is_some() {
+        main_stage = main_stage.child(net_row(state, &kit, dark));
+    }
+    main_stage = main_stage.child(stage).child(footer);
+
     rune_kit::root(
-        col()
+        row()
             .key("travel-workbench")
             .w_full()
             .h_full()
             .fill(t.bg)
-            .gap(10.0)
-            .child(header)
-            .child(if narrow {
-                let mut b = col()
-                    .key("demo-body")
-                    .w_full()
-                    .grow(1.0)
-                    .shrink()
-                    .min_h(0.0)
-                    .px(18.0)
-                    .gap(14.0)
-                    .child(main_pane);
-                if state.source_open {
-                    b = b.child(source_pane);
-                }
-                b
-            } else {
-                let mut b = row()
-                    .key("demo-body")
-                    .w_full()
-                    .grow(1.0)
-                    .shrink()
-                    .min_h(0.0)
-                    .px(18.0)
-                    .gap(14.0)
-                    .child(main_pane);
-                if state.source_open {
-                    b = b.child(source_pane);
-                }
-                b
-            })
-            .child(footer)
-            .child(el().size(1.0, 1.0)),
+            .child(sidebar)
+            .child(main_stage),
         layer,
     )
 }
@@ -1578,6 +1824,7 @@ fn scene_analyst_edited(s: &mut State) {
     scene_analyst_complete(s);
     s.ui.controller.apply_edit(s.edit_patch());
     s.ui.sync_edits();
+    s.edit_applied = true;
 }
 fn scene_contract_streaming(s: &mut State) {
     s.scene = DemoScene::Contract;
@@ -1595,6 +1842,7 @@ fn scene_contract_edited(s: &mut State) {
     scene_contract_complete(s);
     s.ui.controller.apply_edit(s.edit_patch());
     s.ui.sync_edits();
+    s.edit_applied = true;
 }
 fn scene_refund_streaming(s: &mut State) {
     s.scene = DemoScene::Refund;
@@ -1612,6 +1860,7 @@ fn scene_refund_edited(s: &mut State) {
     scene_refund_complete(s);
     s.ui.controller.apply_edit(s.edit_patch());
     s.ui.sync_edits();
+    s.edit_applied = true;
 }
 
 /// Evidence scenes for the gallery program (capture-only, like ops).
@@ -1631,6 +1880,7 @@ fn scene_gallery_edited(s: &mut State) {
     scene_gallery_complete(s);
     s.ui.controller.apply_edit(s.edit_patch());
     s.ui.sync_edits();
+    s.edit_applied = true;
 }
 /// Evidence scene: connect to the fixture endpoint (set by --url /
 /// OPENUI_STREAM_URL in init) so captures can show the real
@@ -1714,12 +1964,7 @@ fn main() {
         ],
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new(
-            "OpenUI Rune — Travel Workbench",
-            (1240.0, 820.0),
-            init,
-            view,
-        )
+        ..AppSpec::new("Rune — Incident Desk", (1280.0, 800.0), init, view)
     });
 }
 
@@ -2081,8 +2326,8 @@ mod tests {
         press(&mut rt, rune::Key::Text("2".into()));
         assert_eq!(
             rt.state.scene,
-            DemoScene::Contract,
-            "unfocused `2` switches scene"
+            DemoScene::Refund,
+            "unfocused `2` switches to Act 2 (refund)"
         );
     }
 
@@ -2172,7 +2417,7 @@ mod tests {
             );
         }
         assert!(
-            has_label(&narrow_rt, |n| n == "\u{2713} Travel plan"),
+            has_label(&narrow_rt, |n| n == "\u{2713}\u{2708}"),
             "active scene button marked with a checkmark"
         );
     }
@@ -2315,7 +2560,7 @@ mod tests {
                     .ui
                     .controller
                     .source()
-                    .contains("not resent by this edit"),
+                    .contains("double-charged order #4821"),
                 "ops edit event merged into the document"
             );
             assert!(
@@ -2537,7 +2782,7 @@ mod tests {
         );
         rt.frame(5.0);
         assert_eq!(rt.state.sent, at, "no progress while paused");
-        assert!(status_line(&rt.state).contains("paused"));
+        assert!(status_line(&rt.state).contains("Paused"));
         press(&mut rt, rune::Key::Right);
         assert!(
             rt.state.sent > at && rt.state.sent - at <= 40,
@@ -3890,16 +4135,12 @@ mod tests {
                 if scene == DemoScene::Analyst {
                     // The exact reported fragments now sit inside
                     // their metric row/card.
-                    let metric = find_by_key(
-                        &tree,
-                        "root/Card@kpiCard#0/MetricIndicatorWithStrikethrough@errMetric#0",
-                    )
-                    .unwrap_or_else(|| panic!("latency metric node"));
+                    let metric_key = find_key(&tree, "MetricIndicatorWithStrikethrough@errMetric")
+                        .unwrap_or_else(|| panic!("latency metric key"));
+                    let metric = find_by_key(&tree, &metric_key)
+                        .unwrap_or_else(|| panic!("latency metric node"));
                     let mb = node_bounds(metric).expect("metric bounds");
-                    for frag in [
-                        "0.4% at 14:05",
-                        "payment attempts, peak at 14:15 \u{2014} before the deploy",
-                    ] {
+                    for frag in ["0.4% at 14:05", "41 failed attempts at 14:15"] {
                         let n = find_by_name(&tree, &|x: &str| x == frag)
                             .unwrap_or_else(|| panic!("metric fragment {frag} rendered"));
                         let fb = node_bounds(n).expect("fragment bounds");
@@ -4561,12 +4802,16 @@ mod tests {
         );
         let text = format!("{:?}", s.ui.controller.tree().expect("tree"));
         assert!(
-            text.contains("severity: low (corrected)"),
+            text.contains("low (corrected)"),
             "§7 downgraded by the correction"
         );
         assert!(
-            text.contains("Synthetic example") || text.contains("not legal advice"),
-            "not-legal-advice framing retained"
+            text.contains("Request changes before signing (corrected)"),
+            "verdict corrected by the edit"
+        );
+        assert!(
+            !text.contains("not legal advice"),
+            "no disclaimer wall inside the product UI"
         );
     }
 
@@ -4595,8 +4840,7 @@ mod tests {
             "mutation never runs on scene load"
         );
         assert!(
-            has_label(&rt, |n| n.contains("status: idle")
-                || n.contains("Refund status")),
+            has_label(&rt, |n| n.contains("Status: idle")),
             "idle status rendered before approval"
         );
         tap_scrolled(&mut rt, "approveBtn");
@@ -4614,7 +4858,7 @@ mod tests {
         let frames = run_hands_off(&mut rt, 2000);
         assert!(frames > 0, "mutation completion woke the app by itself");
         assert!(
-            has_label(&rt, |n| n.contains("Refund issued (simulated)")),
+            has_label(&rt, |n| n.contains("Refund issued")),
             "success callout rendered"
         );
         assert!(
@@ -4635,7 +4879,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         let _ = run_hands_off(&mut rt, 2000);
         assert!(
-            has_label(&rt, |n| n.contains("Refund failed before completion")),
+            has_label(&rt, |n| n.contains("Refund failed")),
             "failure callout rendered when the simulation switch is on"
         );
         assert!(
@@ -4650,7 +4894,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         let _ = run_hands_off(&mut rt, 2000);
         assert!(
-            has_label(&rt, |n| n.contains("Refund issued (simulated)")),
+            has_label(&rt, |n| n.contains("Refund issued")),
             "retry succeeds after the switch is turned off"
         );
         assert!(
@@ -4681,9 +4925,9 @@ mod tests {
         for (path, needle) in [
             ("/analyst/raw", "Why did checkout latency spike?"),
             ("/analyst/sse", "checkout_metrics"),
-            ("/contract/raw", "Northwind Analytics"),
+            ("/contract/raw", "Northwind Payments LLP"),
             ("/contract/sse", "contract_review"),
-            ("/refund/raw", "Refund order #4821"),
+            ("/refund/raw", "Approve $84.50 refund"),
             ("/refund/sse", "issue_refund"),
             // Legacy alias still serves the analyst program.
             ("/ops/raw", "Why did checkout latency spike?"),
@@ -4696,5 +4940,327 @@ mod tests {
         }
         let _ = server.kill();
         let _ = server.wait();
+    }
+
+    /// The connected story: Act 1's in-UI handoff streams Act 2,
+    /// saving thresholds checks Act 1 off, a successful refund
+    /// checks Act 2 off, Act 2's handoff streams Act 3, sign-off
+    /// checks Act 3 off, and the gallery handoff opens the Gallery.
+    #[test]
+    fn story_handoffs_chain_all_acts_to_gallery() {
+        let mut rt = complete_runtime(DemoScene::Analyst, (1280.0, 800.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        // Act 1: valid email, save thresholds -> timeline check.
+        let email_key = draft_of(&rt, "alertEmail");
+        rt.update(|st: &mut State, _: &mut Tx| {
+            st.ui
+                .edits
+                .get_mut(&email_key)
+                .expect("email draft")
+                .replace_text("night-ops@example.com".to_string());
+            st.ui.on_field_typed(
+                Some("thresholds"),
+                "Input",
+                "alertEmail",
+                &email_key,
+                Some("$alertEmail"),
+            );
+        });
+        rt.frame(1.0 / 60.0);
+        tap_scrolled(&mut rt, "saveBtn");
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.act1_done, "saving thresholds completes Act 1");
+        assert!(
+            has_label(&rt, |n| n.contains("\u{2713} 1 \u{b7} Triage latency")),
+            "sidebar checks Act 1 off live"
+        );
+        // Act 1 -> Act 2 handoff.
+        tap_scrolled(&mut rt, "handoffBtn");
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.scene, DemoScene::Refund, "handoff streamed Act 2");
+        assert_eq!(rt.state.phase, Phase::Streaming);
+        rt.update(|st: &mut State, _: &mut Tx| {
+            let total = st.source().len();
+            push_up_to(st, total);
+            st.phase = Phase::Done;
+        });
+        rt.frame(1.0 / 60.0);
+        tap_scrolled(&mut rt, "approveBtn");
+        rt.frame(1.0 / 60.0);
+        let _ = run_hands_off(&mut rt, 2000);
+        assert!(rt.state.act2_done, "successful refund completes Act 2");
+        assert!(
+            has_label(&rt, |n| n.contains("\u{2713} 2 \u{b7} Refund #4821")),
+            "sidebar checks Act 2 off live"
+        );
+        // Act 2 -> Act 3 handoff.
+        tap_scrolled(&mut rt, "handoffBtn");
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.scene,
+            DemoScene::Contract,
+            "handoff streamed Act 3"
+        );
+        rt.update(|st: &mut State, _: &mut Tx| {
+            st.source_open = false;
+            let total = st.source().len();
+            push_up_to(st, total);
+            st.phase = Phase::Done;
+            st.ui.controller.write(
+                "$reviewer",
+                openui_lang::Value::Str("Priya Shah".to_string()),
+            );
+            let mut attest = openui_lang::Map::new();
+            attest.insert("accurate".to_string(), openui_lang::Value::Bool(true));
+            st.ui
+                .controller
+                .write("$attest", openui_lang::Value::Map(attest));
+        });
+        rt.frame(1.0 / 60.0);
+        tap_scrolled(&mut rt, "signoffBtn");
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.act3_done, "sign-off completes Act 3");
+        assert!(
+            has_label(&rt, |n| n.contains("\u{2713} 3 \u{b7} Vendor SLA")),
+            "sidebar checks Act 3 off live"
+        );
+        // Act 3 -> Gallery handoff.
+        tap_scrolled(&mut rt, "galleryBtn");
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.scene,
+            DemoScene::Gallery,
+            "handoff opened the Gallery"
+        );
+    }
+
+    /// All three acts fit their two-column hierarchy side-by-side
+    /// at 1280x800 (source closed) with zero horizontal overflow,
+    /// and stack vertically with zero overflow at 720x800.
+    #[test]
+    fn acts_fit_two_columns_wide_and_stack_narrow() {
+        fn bounds_frag(rt: &Runtime<State>, frag: &str) -> [f64; 4] {
+            let tree = rt.accessibility_json();
+            let key = find_key(&tree, frag).unwrap_or_else(|| panic!("key for {frag}"));
+            let node = find_by_key(&tree, &key).unwrap_or_else(|| panic!("node {frag}"));
+            node_bounds(node).unwrap_or_else(|| panic!("bounds {frag}"))
+        }
+        fn escapes(rt: &Runtime<State>, label: &str) -> Vec<String> {
+            fn scan(
+                node: &serde_json::Value,
+                pane: Option<[f64; 4]>,
+                label: &str,
+                out: &mut Vec<String>,
+            ) {
+                let key = node.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                let b = node_bounds(node);
+                let next_pane = if key == "generated-pane" { b } else { pane };
+                if let (Some(p), Some(b)) = (next_pane, b)
+                    && key != "generated-pane"
+                    && (b[0] < p[0] - 1.0 || b[0] + b[2] > p[0] + p[2] + 1.0)
+                {
+                    out.push(format!("{label}: key={key} bounds={b:?} pane={p:?}"));
+                }
+                if let Some(cs) = node.get("children").and_then(|c| c.as_array()) {
+                    for c in cs {
+                        scan(c, next_pane, label, out);
+                    }
+                }
+            }
+            let tree = rt.accessibility_json();
+            let mut out = Vec::new();
+            scan(&tree, None, label, &mut out);
+            out
+        }
+        fn complete_no_source(scene: DemoScene, size: (f32, f32)) -> Runtime<State> {
+            let mut s = init();
+            s.scene = scene;
+            s.source_open = false;
+            let total = s.source().len();
+            push_up_to(&mut s, total);
+            s.phase = Phase::Done;
+            let mut rt = Runtime::new(
+                s,
+                view,
+                size,
+                Env {
+                    system_dark: true,
+                    scale: 1.0,
+                },
+            );
+            rt.frame(0.0);
+            rt
+        }
+        for (scene, left, right) in [
+            (DemoScene::Analyst, "Stack@evidenceCol", "Stack@actionCol"),
+            (DemoScene::Refund, "Stack@orderCol", "Stack@operatorCol"),
+            (DemoScene::Contract, "Stack@reviewCol", "Stack@signoffCol"),
+        ] {
+            let wide = complete_no_source(scene, (1280.0, 800.0));
+            let l = bounds_frag(&wide, left);
+            let r = bounds_frag(&wide, right);
+            assert!(
+                r[0] >= l[0] + l[2] - 1.0,
+                "{scene:?} wide: right column beside left: L={l:?} R={r:?}"
+            );
+            let esc = escapes(&wide, &format!("{scene:?}@1280"));
+            assert!(
+                esc.is_empty(),
+                "{scene:?}@1280 escapes:\n{}",
+                esc.join("\n")
+            );
+            let narrow = complete_no_source(scene, (720.0, 800.0));
+            let l = bounds_frag(&narrow, left);
+            let r = bounds_frag(&narrow, right);
+            assert!(
+                r[1] >= l[1] + l[3] - 1.0,
+                "{scene:?} narrow: right column below left: L={l:?} R={r:?}"
+            );
+            let esc = escapes(&narrow, &format!("{scene:?}@720"));
+            assert!(esc.is_empty(), "{scene:?}@720 escapes:\n{}", esc.join("\n"));
+        }
+    }
+
+    /// Mid-stream user edits survive the incremental follow-up
+    /// patch in all three acts (edited at ~70% streamed, patch
+    /// applied after the stream completes).
+    #[test]
+    fn midstream_edits_survive_patches_in_all_acts() {
+        // Act 1: threshold slider + email.
+        let mut s = State {
+            scene: DemoScene::Analyst,
+            phase: Phase::Held,
+            ..Default::default()
+        };
+        push_up_to(&mut s, analyst_program::ANALYST_PROGRAM.len() * 70 / 100);
+        let slider_key = draft_of_state(&s, "threshold");
+        s.ui.on_field_chosen(
+            Some("thresholds"),
+            "Slider",
+            "threshold",
+            &slider_key,
+            openui_lang::Value::List(vec![openui_lang::Value::Num(420.0)]),
+            Some("$threshold"),
+        );
+        let total = analyst_program::ANALYST_PROGRAM.len();
+        push_up_to(&mut s, total);
+        s.ui.controller
+            .apply_edit(analyst_program::ANALYST_EDIT_PATCH);
+        s.ui.sync_edits();
+        assert_eq!(
+            s.ui.controller.field_value(Some("thresholds"), "threshold"),
+            openui_lang::Value::List(vec![openui_lang::Value::Num(420.0)]),
+            "Act 1 mid-stream threshold survived"
+        );
+
+        // Act 2: refund reason + timeout switch.
+        let mut s = State {
+            scene: DemoScene::Refund,
+            phase: Phase::Held,
+            ..Default::default()
+        };
+        push_up_to(&mut s, refund_program::REFUND_PROGRAM.len() * 70 / 100);
+        s.ui.controller
+            .write("$reason", openui_lang::Value::Str("other".to_string()));
+        let mut sim = openui_lang::Map::new();
+        sim.insert("gateway".to_string(), openui_lang::Value::Bool(true));
+        s.ui.controller
+            .write("$simulateFailure", openui_lang::Value::Map(sim));
+        let total = refund_program::REFUND_PROGRAM.len();
+        push_up_to(&mut s, total);
+        s.ui.controller
+            .apply_edit(refund_program::REFUND_EDIT_PATCH);
+        s.ui.sync_edits();
+        assert!(
+            matches!(s.ui.controller.state_value("$reason"), openui_lang::Value::Str(ref v) if v == "other"),
+            "Act 2 mid-stream reason survived: {:?}",
+            s.ui.controller.state_value("$reason")
+        );
+        let tree_text = format!("{:?}", s.ui.controller.tree().expect("tree"));
+        assert!(
+            tree_text.contains("statement match confirmed"),
+            "Act 2 case note landed"
+        );
+
+        // Act 3: reviewer name typed mid-stream.
+        let mut s = State {
+            scene: DemoScene::Contract,
+            phase: Phase::Held,
+            ..Default::default()
+        };
+        push_up_to(&mut s, contract_program::CONTRACT_PROGRAM.len() * 95 / 100);
+        let name_key = draft_of_state(&s, "reviewer");
+        if let Some(edit) = s.ui.edits.get_mut(&name_key) {
+            edit.replace_text("Priya Shah".to_string());
+        }
+        s.ui.on_field_typed(None, "Input", "reviewer", &name_key, Some("$reviewer"));
+        let total = contract_program::CONTRACT_PROGRAM.len();
+        push_up_to(&mut s, total);
+        s.ui.controller
+            .apply_edit(contract_program::CONTRACT_EDIT_PATCH);
+        s.ui.sync_edits();
+        assert_eq!(
+            s.ui.edits[&name_key].text, "Priya Shah",
+            "Act 3 mid-stream reviewer survived"
+        );
+    }
+
+    /// The 3-beat cue strip tracks stream -> edit -> act.
+    #[test]
+    fn cue_strip_progresses_stream_edit_act() {
+        let mut rt = complete_runtime(DemoScene::Analyst, (1280.0, 800.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        assert!(
+            has_label(&rt, |n| n == "\u{2713} 1. Stream"),
+            "beat 1 checked once streamed"
+        );
+        assert!(
+            has_label(&rt, |n| n.contains("2. Interact")),
+            "beat 2 guides interaction before the edit"
+        );
+        assert!(
+            has_label(&rt, |n| n.contains("Save thresholds")),
+            "beat 3 names the primary action"
+        );
+        rt.update(|st: &mut State, _: &mut Tx| {
+            st.ui.controller.apply_edit(st.edit_patch());
+            st.ui.sync_edits();
+            st.edit_applied = true;
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            has_label(&rt, |n| n == "\u{2713} 2. Edits preserved"),
+            "beat 2 checks edits preserved after the patch"
+        );
+        let email_key = draft_of(&rt, "alertEmail");
+        rt.update(|st: &mut State, _: &mut Tx| {
+            st.ui
+                .edits
+                .get_mut(&email_key)
+                .expect("email draft")
+                .replace_text("night-ops@example.com".to_string());
+            st.ui.on_field_typed(
+                Some("thresholds"),
+                "Input",
+                "alertEmail",
+                &email_key,
+                Some("$alertEmail"),
+            );
+        });
+        rt.frame(1.0 / 60.0);
+        tap_scrolled(&mut rt, "saveBtn");
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            has_label(&rt, |n| n == "\u{2713} 3. Done"),
+            "beat 3 checks Done once the action fires"
+        );
     }
 }

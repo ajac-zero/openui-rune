@@ -1,17 +1,16 @@
 # openui-rune
 
 A reusable, Rune-native renderer for streaming [OpenUI Lang](https://github.com/thesysdev/openui),
-plus six bundled demo scenes streamed through the same paths: three
-headline use cases (an analyst answering “Why did checkout latency
-spike?”, a pedantic reviewer on a fictional vendor contract, and an
-operator refunding order #4821 through a real `@Run` mutation), the
-component Gallery showcase, the retained Kyoto travel plan, and a
-small host-functions example (key `6`) exercising custom library
-functions registered by the app.
-AI answers with a native interface, not a wall of text: model output
-streams in as OpenUI source, is parsed/evaluated by a pinned Rust
-runtime, and is drawn as a real Rune element tree you can type into,
-tab through and submit — while the stream is still arriving.
+plus the **Rune — Incident Desk** showcase app: one connected
+3-act story (**INC-2048: Checkout Spike**) — triage a latency
+spike, refund the double-charged order it caused, then review the
+vendor SLA — streamed through the same paths as the developer
+Gallery, the retained Kyoto travel plan, and a small host-functions
+example. AI answers with a native interface, not a wall of text:
+model output streams in as OpenUI source, is parsed/evaluated by a
+pinned Rust runtime, and is drawn as a real Rune element tree you
+can type into, tab through and submit — while the stream is still
+arriving.
 
 This is an independent Rust/Rune implementation for
 [Burn the Chat](https://www.burnthechat.com). It is not affiliated with Thesys or
@@ -19,91 +18,82 @@ Anomaly. Third-party pins and licences: [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## What you see on first launch
 
-- The generated native UI fills the window: the Analyst scene's KPI
-  cards, latency-versus-budget chart, incident/deploy tables, an
-  actionable conclusion, and editable alert thresholds at the bottom.
-  The header carries the short scene prompt (“Why did checkout
-  latency spike?”), one compact replay badge, and the status line
-  says exactly what is happening; details live behind the Help
-  toggle instead of permanent tutorial text.
-- The OpenUI source pane is **collapsed by default** — the generated
-  UI is the product, centered in a bounded reading column on wide
-  windows. Press **Source** (or `s`) any time to open the exact
-  source received so far, byte count included, as technical proof;
-  press it again to hide it.
-- One **Play / Replay** button, an unmistakable streaming status line
-  (`● Streaming… 42% — try typing in the form now`), and after the
-  stream a host-tool query answer followed by an incremental
-  follow-up edit that refines the conclusion without wiping your
-  threshold edits.
-- Scene buttons (or keys `1`–`6`): **Analyst** (`1`), **Contract
-  review** (`2`), **Refund operator** (`3`), **Gallery** (`4`,
-  developer showcase), **Travel plan** (`5`), **Host functions**
-  (`6`, custom `@functions` registered by the host). Each headline scene is
-  a prompt → useful answer → your interaction → incremental update
-  arc (see [Headline scenes](#headline-scenes)); `r` restarts the
-  current scene and `Space`/`→` pause/step the stream.
-- The footer names the active scene's primary action, shows the last
-  host event or validated submission, and counts **reportable**
-  runtime problems (0 throughout a healthy stream — see
-  [Problem reporting](#problem-reporting-spec-83)); **Problem
-  details** expands the list on demand.
+- A calm native 2-pane workspace. The **left sidebar** (~224px,
+  collapsing to a slim rail under 860px) carries the incident
+  timeline — **1 Triage latency**, **2 Refund #4821**,
+  **3 Vendor SLA** — with a `✓` check as each act's action
+  completes, plus a quiet **Developer** section (Gallery, Host
+  functions, Travel plan, Live HTTP / SSE toggle).
+- The **main stage** opens with a single-line prompt bar (the
+  active prompt, a `Pause` control while streaming, `↺ Replay`,
+  and `<> Source` closed by default) and a slim **3-beat cue
+  strip** on Acts 1–3: `1. Stream` → `2. Interact` (edits are
+  preserved across the follow-up patch) → `3. Act`. One quiet
+  footer pill (`Local demo replay · simulated host tools`, or
+  `Live HTTP stream` in Network mode) is the only honesty line.
+- Each act fits its summary strip + visual centerpiece +
+  interactive action panel above the fold in a responsive
+  two-column layout (horizontal `Stack`s share width on wide
+  panes and stack vertically under ~740px). The right-hand
+  panel is editable **while the stream is still arriving**, and
+  each act ends with an in-UI handoff button that streams the
+  next act (`@ToAssistant` messages the host intercepts).
+- Scene shortcuts (keys `1`–`6`), `s` (source), `r` (replay)
+  and `Space`/`→` (pause/step) all keep working when no text
+  field is focused; CLI flags (`--program`, `--scene`, `--url`,
+  `--snapshot`) and the fixture-server routes are unchanged.
 
 The replay is deterministic and keyless: no model API, no network.
-Each scene's query (`checkout_metrics`, `contract_review`,
-`trip_data`) is answered by a fixed host tool in the demo, and the
-refund scene's `issue_refund` mutation is answered by the host after
-a short delay so its `loading` state visibly renders. First launch
-always opens on the Analyst replay, hands-off, with no docs needed.
-A header endpoint field (under **Network**) plus **Connect / Stop**
-switches the same window to real HTTP streaming (see below); the
-status line always says which mode is live — deterministic replay is
-never dressed up as a live model.
+Each act's query is answered by a fixed host tool in the demo, and
+the refund act's `issue_refund` mutation is answered by the host
+after a short delay so its `loading` state visibly renders. First
+launch always opens on Act 1, hands-off, with no docs needed. The
+**Live HTTP / SSE** sidebar toggle opens an inline network bar
+(the endpoint field plus **Connect / Stop**) that switches the
+same window to real HTTP streaming.
 
 ## Headline scenes
 
-### Analyst — “Why did checkout latency spike?” (key `1`)
+One incident, three acts. Each act is prompt → useful answer →
+your interaction → incremental update → handoff to the next act.
 
-A hedged diagnosis up top (latency peaked at 231 ms at 14:35, one
-window after the 14:32 deploy — timing consistent with a deploy
-effect, not proof; the 14:15 error-rate peak predates the deploy and
-is a separate thread), KPI cards (peak p95 and error rate both carry
-negative sentiment, so worsening values never signal green), a
-latency chart plotted against the flat 250 ms budget line (plus an
-errors-by-service tab), incident and deploy tables, and a conclusion
-callout separating the two evidence threads. The thresholds card
-at the bottom is a validated form (latency slider, email, severity)
-— edit it, then watch the follow-up incremental edit refine the
-conclusion (“Refined conclusion: … synchronous fraud check …”)
-without overwriting a single value you set.
+### Act 1 — Triage latency: “Why did checkout latency spike at 14:32?” (key `1`)
 
-### Contract review — “Review this vendor contract.” (key `2`)
+KPI strip (231 ms peak p95 vs the 250 ms budget, 0.9% errors / 41
+failed attempts at 14:15, the 14:32 v2.14 deploy on Northwind's
+fraud check), then evidence tabs — `p95 Latency` (line chart vs
+budget), `Errors by Service` (bar chart), `Deploy & Incident
+Trail` (tables) — beside the diagnosis callout and editable alert
+thresholds (slider 100–800 ms, validated on-call email, severity).
+**Save thresholds** checks Act 1 off in the sidebar. The
+follow-up edit refines the diagnosis: the 14:15 Northwind retry
+storm double-charged **order #4821**. The in-UI button
+**Inspect impacted order #4821 →** hands off to Act 2.
 
-A pedantic review of the **fictional** Northwind Analytics LLP
-contract (synthetic clauses, invented for this demo — the scene says
-so on screen; **not legal advice**). A clause accordion carries
-severity tags (liability high, auto-renewal and data-processing
-medium), an editable redline table (clause, severity select, proposed
-redline text — your wording writes back to state) holds the proposed
-fixes, and a validated sign-off form (reviewer name, decision,
-attestation checkbox) records the verdict. The follow-up edit
-self-corrects one finding (§7 downgraded to low) and fixes the
-verdict note, again without touching your redline or sign-off edits.
-There is deliberately no malformed-content error noise in this flow.
+### Act 2 — Customer remediation: “Refund order #4821 from the 14:15 retry storm.” (key `2`)
 
-### Refund operator — “Refund order #4821.” (key `3`)
+Order KPIs ($84.50 duplicate charge, Northwind · 14:15 retry, live
+mutation status) over the order breakdown table and, at right,
+the operator panel: a **Simulate gateway timeout** switch, refund
+reason, and **Approve $84.50 refund** (`@Run(refund)` — nothing
+runs until pressed; `loading`, error and success states render
+reactively, receipt RF-4821-001 on success). Flip the timeout
+switch to drive failure → retry → success. The incremental edit
+adds a case note confirming the statement match without touching
+your settings. **Review Northwind SLA penalty →** hands off to
+Act 3.
 
-A simulated operator action, locally only — no real refunds, no
-external network. The order card states why USD 84.50 is due; the
-action card shows live mutation status. Nothing runs on load:
-pressing **Approve refund** runs `@Run(refund)` (spec §6.2), the
-host holds the fetch briefly so `loading` visibly renders, then the
-simulated gateway answers — success shows receipt RF-4821-001 and
-the plan's confirmation reaches the host footer. Flip the on-screen
-**Simulate failure** demo switch and approve again to drive the
-failure path: the error (with the tool's message) renders, the
-confirmation is *not* sent (a failed mutation stops the rest of the
-action plan, §6.3), and pressing Approve again retries.
+### Act 3 — Vendor accountability: “Review Northwind Payments SLA for breach penalties.” (key `3`)
+
+A vendor strip (Northwind Payments LLP · Master Processing SLA,
+verdict `Request changes`, 3 flagged clauses) over redlines —
+an editable table whose reviewer edits survive the incremental
+self-correction — and the flagged clauses (§4 liability cap,
+§7 auto-renewal, §9 payment retry SLA & data exit). **Sign off &
+close INC-2048** (validated reviewer/decision/attestation form)
+checks Act 3 off; the correction downgrades §7 from medium to
+low. **Explore 82-component Gallery →** opens the developer
+Gallery.
 
 ## Run it in 30 seconds (macOS)
 
@@ -117,23 +107,24 @@ cargo run -p travel-workbench --bin travel-workbench
 That opens a window on the Analyst replay, hands-off and
 keyless: no API keys, no network, nothing to configure. Or build
 the app bundle the way the playtest does:
-`scripts/package-macos.sh` writes `dist/TravelWorkbench.app`
+`scripts/package-macos.sh` writes `dist/RuneIncidentDesk.app` (display name “Rune Incident Desk”; the binary target stays `travel-workbench`)
 (ad-hoc signed, not notarized — first launch is right-click → Open).
 
 ## Scenes and keyboard
 
-- **Analyst / Contract review / Refund operator / Gallery / Travel
-  plan** header buttons (the live scene carries a ✓) or keys
-  **1** / **2** / **3** / **4** / **5** switch scene and restart its
-  replay; **r** restarts the current scene; **s** toggles the
-  (collapsed-by-default) source pane.
+- Sidebar rows (the live act is highlighted; completed acts carry
+  a ✓) or keys **1** / **2** / **3** / **4** / **5** / **6** switch
+  scene in story order — Act 1 Analyst, Act 2 Refund, Act 3
+  Contract, then Gallery, Travel plan, Host functions — and
+  restart its replay; **r** restarts the current scene; **s**
+  toggles the (collapsed-by-default) source pane.
 - **Space** pauses/resumes the replay and **→** steps one chunk
   while it streams — except when a text field has focus, where
   Space types a space and `1`–`5`/`s`/`r` type too.
 
 ## Gallery scene
 
-The fourth scene (**Gallery** button, key `4`, or
+The Gallery scene (sidebar row, key `4`, or
 `--program gallery`) is a secondary, deterministic, keyless component tour
 streamed through the same replay/SSE paths as the other scenes
 (fixture routes `/gallery/raw` and `/gallery/sse`, with the same
@@ -487,7 +478,7 @@ classification change; a registry test fails when the block is stale.
 <!-- coverage:generated:start -->
 | Class | Count | Components |
 |---|---|---|
-| Native | 63 | Card(T/A/G/C/R), CardHeader(T/A/G/C/R), TextContent(T/A/G/C/R), MarkDownRenderer(G), Callout(T/A/G/C/R), TextCallout(G), Image(G), ImageBlock(G), ImageGallery, CodeBlock(G), InlineHeader(G), Table(T/A/R), EditableTable(G/C), BarChart(T/A), LineChart(A), AreaChart(G), RadarChart(G), HorizontalBarChart(G), PieChart(G), RadialChart(G), SingleStackedBarChart(G), ScatterChart(G), Form(T/A/G/C), FormControl(T/A/C/R), Label(G), Input(T/A/C), TextArea(G), Select(T/A/C/R), DatePicker, Slider(T/A), CheckBoxGroup(T/C), RadioGroup(G), SwitchGroup(T/R), Chips(G), OptionCards(G), Button(T/A/G/C/R), Buttons(T/A/G/C/R), IconButton(G), Stack(T/A/G/C/R), Tabs(A/G), Accordion(G/C), Steps(G), Carousel(G), Separator(G), TagBlock(A/G), Tag(A/G/C/R), Icon(A/G/C/R), EntityList, ListBlock(G), ListItem(G), Text(G), BoldText(G), IconText(G), ImageText(G), ImageTextLarge, MetricIndicatorInline(A), MetricIndicatorWithStrikethrough(A), SnippetCardBlock(G), OverviewCardBlock, ContextCardBlock(G), CompositeCardBlock, VisualCardBlock, Modal(T/G) |
+| Native | 63 | Card(T/A/G/C/R), CardHeader(T/A/G/C/R), TextContent(T/G/C/R), MarkDownRenderer(G), Callout(T/A/G/C/R), TextCallout(G), Image(G), ImageBlock(G), ImageGallery, CodeBlock(G), InlineHeader(G), Table(T/A/R), EditableTable(G/C), BarChart(T/A), LineChart(A), AreaChart(G), RadarChart(G), HorizontalBarChart(G), PieChart(G), RadialChart(G), SingleStackedBarChart(G), ScatterChart(G), Form(T/A/G/C), FormControl(T/A/C/R), Label(G), Input(T/A/C), TextArea(G), Select(T/A/C/R), DatePicker, Slider(T/A), CheckBoxGroup(T/C), RadioGroup(G), SwitchGroup(T/R), Chips(G), OptionCards(G), Button(T/A/G/C/R), Buttons(T/A/G/C/R), IconButton(G), Stack(T/A/G/C/R), Tabs(A/G), Accordion(G/C), Steps(G), Carousel(G), Separator(G), TagBlock(G), Tag(A/G/C), Icon(A/G/C), EntityList, ListBlock(G), ListItem(G), Text(G), BoldText(G), IconText(G), ImageText(G), ImageTextLarge, MetricIndicatorInline(A), MetricIndicatorWithStrikethrough(A), SnippetCardBlock(G), OverviewCardBlock, ContextCardBlock(G), CompositeCardBlock, VisualCardBlock, Modal(T/G) |
 | Partial | 0 | — none |
 | Diagnostic | 0 | — none |
 | Via parent | 19 | Col(T/A/R), Series(T/A/G), Slice, ScatterSeries(G), Point(G), SelectItem(T/A/C/R), CheckBoxItem(T/C), RadioItem(G), SwitchItem(T/R), ChipItem(G), OptionCard(G), TabItem(A/G), AccordionItem(G/C), StepsItem(G), SnippetCardItem(G), OverviewCardItem, ContextCardItem(G), CompositeCardItem, VisualCardItem |
@@ -568,7 +559,7 @@ scripts/package-macos.sh      # builds (locked), bundles .app, ad-hoc signs
 ```
 
 `package-macos.sh` refuses to run off macOS, targets the host arch by
-default (`--arch arm64|x86_64`), stages `dist/TravelWorkbench.app`
+default (`--arch arm64|x86_64`), stages `dist/RuneIncidentDesk.app`
 with the offline demo program, notices and fixture photo, and mirrors
 the Info.plist shape Rune's own `scripts/mac-app` writes
 (LSMinimumSystemVersion 13.0). The bundle is ad-hoc signed, **not**

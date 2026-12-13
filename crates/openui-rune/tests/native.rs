@@ -19,8 +19,10 @@ impl HostState for App {
     }
 }
 
-fn view(state: &App, _cx: &mut Cx<App>) -> El {
-    let (base, layer) = openui_rune::render::render_root_layered::<App>(state, true);
+fn view(state: &App, cx: &mut Cx<App>) -> El {
+    let (win_w, _) = cx.window_size();
+    let (base, layer) =
+        openui_rune::render::render_root_layered_with_width::<App>(state, true, win_w);
     root(
         col()
             .key("app")
@@ -1691,4 +1693,55 @@ rc = RadialChart(["CPU", "RAM"], [70, 40])
             "{frag} canvas square: {canvas:?}"
         );
     }
+}
+
+/// A horizontal `Stack` of `w_full()` cards shares the row width
+/// side-by-side on a wide pane (neither card claims the full row
+/// and pushes the other off-edge), and stacks vertically on a
+/// narrow pane so nothing clips horizontally.
+#[test]
+fn row_stack_shares_width_wide_and_stacks_narrow() {
+    let prog = r#"
+root = Stack([split], "column", "m")
+split = Stack([cardA, cardB], "row", "m")
+cardA = Card([CardHeader("Left card", "first column"), TextContent("Left body copy that wraps inside its own column.", "default")])
+cardB = Card([CardHeader("Right card", "second column"), TextContent("Right body copy that wraps inside its own column.", "default")])
+"#;
+    let at = |size: (f32, f32)| {
+        let mut ui = OpenUiState::new();
+        ui.controller.set_source(prog, true);
+        ui.sync_edits();
+        let mut rt = Runtime::new(App { ui }, view, size, Env::new(true, 1.0));
+        rt.frame(0.0);
+        (
+            a11y_bounds(&rt, "Card@cardA"),
+            a11y_bounds(&rt, "Card@cardB"),
+        )
+    };
+    // Wide: side-by-side, roughly equal shares, inside the window.
+    let (a, b) = at((1000.0, 600.0));
+    assert!(
+        b[0] >= a[0] + a[2] - 1.0,
+        "wide: right card starts after left card ends: {a:?} {b:?}"
+    );
+    assert!(
+        (a[2] - b[2]).abs() <= 24.0,
+        "wide: equal flex shares: {a:?} {b:?}"
+    );
+    assert!(
+        a[2] > 300.0 && a[2] < 560.0,
+        "wide: left card is a share, not the full row: {a:?}"
+    );
+    assert!(b[0] + b[2] <= 1000.0, "wide: no horizontal overflow: {b:?}");
+    // Narrow: stacked vertically, each at (near) full width.
+    let (a, b) = at((500.0, 600.0));
+    assert!(
+        b[1] >= a[1] + a[3] - 1.0,
+        "narrow: right card below left card: {a:?} {b:?}"
+    );
+    assert!(a[2] > 420.0, "narrow: stacked card full width: {a:?}");
+    assert!(
+        b[0] + b[2] <= 500.0,
+        "narrow: no horizontal overflow: {b:?}"
+    );
 }

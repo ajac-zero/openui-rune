@@ -165,6 +165,26 @@ pub fn render_root<S: HostState + 'static>(state: &S, dark: bool) -> El {
 /// Like [`render_root`], but returns the overlay layer separately so the
 /// host can mount it at its own root (`rune_kit::root(chrome, layer)`).
 pub fn render_root_layered<S: HostState + 'static>(state: &S, dark: bool) -> (El, Vec<El>) {
+    render_root_layered_with_width::<S>(state, dark, 0.0)
+}
+
+/// Available width (px) below which a `Stack(..., "row")` lays its
+/// children out vertically instead of side-by-side, so narrow panes
+/// never clip horizontally. Hosts pass the generated pane's real
+/// width via [`render_root_layered_with_width`]; a width of `0`
+/// (the legacy entry points) means "unknown" and keeps the
+/// side-by-side row.
+pub const ROW_STACK_MIN_WIDTH: f32 = 740.0;
+
+/// Like [`render_root_layered`], but the host supplies the width
+/// (px) available to the generated pane, so horizontal `Stack`s
+/// can switch to a vertical layout on narrow panes (see
+/// [`ROW_STACK_MIN_WIDTH`]) and share width equally on wide ones.
+pub fn render_root_layered_with_width<S: HostState + 'static>(
+    state: &S,
+    dark: bool,
+    width: f32,
+) -> (El, Vec<El>) {
     let pal = Palette::new(dark);
     let ui = state.openui_ref();
     let fields: HashMap<String, FieldInstance> = ui
@@ -178,6 +198,7 @@ pub fn render_root_layered<S: HostState + 'static>(state: &S, dark: bool) -> (El
         form: None,
         fields,
         layer: layer.clone(),
+        width,
     };
     let base = match ui.controller.tree() {
         Some(root) => render_node::<S>(root, &pal, ui, "root", &mut vp),
@@ -195,6 +216,9 @@ struct Viewport {
     fields: HashMap<String, FieldInstance>,
     /// Overlay layer (Modal dialogs) mounted at the app root by the host.
     layer: Rc<RefCell<Vec<El>>>,
+    /// Width (px) available to the generated pane, as supplied by
+    /// the host (`0` = unknown). Drives responsive row-stack layout.
+    width: f32,
 }
 
 /// Stable scoped key for a node: statement identity plus occurrence
@@ -260,7 +284,16 @@ fn stack(kids: Vec<El>, direction_row: bool, gap: f32, key: &str) -> El {
     let mut base = if direction_row { row() } else { col() };
     base = base.key(key.to_string()).gap(gap).w_full();
     for k in kids {
-        base = base.child(k);
+        base = if direction_row {
+            // Flex child: share the row's width equally instead of
+            // letting a `w_full()` child (Card, charts, tables…)
+            // claim the whole row width and push siblings off-edge.
+            // The wrapper shrinks to `min_w(0)`; the child keeps its
+            // own width inside the wrapper.
+            base.child(col().grow(1.0).shrink().min_w(0.0).child(k))
+        } else {
+            base.child(k)
+        };
     }
     base
 }
@@ -601,10 +634,13 @@ fn render_named<S: HostState + 'static>(
     match el.name.as_str() {
         "Stack" => {
             let kids = render_children::<S>(&children(el), pal, ui, key, vp);
-            apply_layout(
-                stack(kids, s(el, "direction") == "row", gap_of(el), key),
-                el,
-            )
+            // Responsive horizontal stack: a row stack on a narrow
+            // pane lays out vertically (children keep full width),
+            // so side-by-side content never clips horizontally.
+            // Width `0` (legacy hosts) keeps the plain row.
+            let row =
+                s(el, "direction") == "row" && (vp.width <= 0.0 || vp.width >= ROW_STACK_MIN_WIDTH);
+            apply_layout(stack(kids, row, gap_of(el), key), el)
         }
         "Card" => {
             let kids = render_children::<S>(&children(el), pal, ui, key, vp);
