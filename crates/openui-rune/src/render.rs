@@ -1895,6 +1895,29 @@ fn render_date_picker<S: HostState + 'static>(
     field_shell(pal, ui, el, &fkey, body)
 }
 
+// Use the same native indicator for ordinary selects and editable cells.
+// Keep it at the trailing edge rather than appending a literal v to the value.
+fn select_face(pal: &Palette, name: String, expanded: bool) -> El {
+    let glyph = if expanded {
+        "chevron-up"
+    } else {
+        "chevron-down"
+    };
+    row()
+        .w_full()
+        .gap(4.)
+        .center_y()
+        .child(
+            text(name)
+                .font(type_::BODY)
+                .color(pal.t.text)
+                .min_w(0.)
+                .grow(1.)
+                .shrink(),
+        )
+        .child(crate::icons::icon_el(glyph, 15., pal.t.text_secondary).expect("bundled chevron"))
+}
+
 fn render_select<S: HostState + 'static>(
     el: &Element,
     pal: &Palette,
@@ -1953,7 +1976,7 @@ fn render_select<S: HostState + 'static>(
                 u.open_selects.insert(toggle_key.clone());
             }
         })
-        .child(txt(pal, format!("{shown}  v"), type_::BODY, pal.t.text));
+        .child(select_face(pal, shown, ui.open_selects.contains(&fkey)));
     c = c.child(btn);
     if ui.open_selects.contains(&fkey) {
         for (i, (v, l)) in items.iter().enumerate() {
@@ -2132,11 +2155,13 @@ fn render_check_group<S: HostState + 'static>(
             .find(|(k, _)| *k == iname)
             .map(|(_, b)| *b)
             .unwrap_or_else(|| truthy(item, "defaultChecked"));
-        let lbl = format!(
-            "{} {}",
-            if checked { "[x]" } else { "[ ]" },
-            s(item, "label")
-        );
+        let lbl = s(item, "label");
+        let mark = if checked { "square-check" } else { "square" };
+        let ink = if checked {
+            pal.kit.c.bg_icon_button_contrast
+        } else {
+            pal.t.text_secondary
+        };
         let nm = name.clone();
         let fk = fkey.clone();
         let fm = vp.form.clone();
@@ -2144,7 +2169,9 @@ fn render_check_group<S: HostState + 'static>(
         let now = !checked;
         let cur2 = cur.clone();
         let bd = bind.clone();
-        let row_el = rune_el()
+        let row_el = row()
+            .center_y()
+            .gap(8.)
             .key(format!("{key}/item#{i}"))
             .role("checkbox")
             .checked(checked)
@@ -2175,7 +2202,13 @@ fn render_check_group<S: HostState + 'static>(
                     bd.as_deref(),
                 );
             })
-            .child(txt(pal, lbl, type_::BODY, pal.t.text));
+            .child(crate::icons::icon_el(mark, 19., ink).expect("bundled checkbox"))
+            .child(
+                inline_txt(pal, lbl, type_::BODY, pal.t.text)
+                    .grow(1.)
+                    .shrink()
+                    .min_w(0.),
+            );
         c = c.child(row_el);
         if !s(item, "description").is_empty() {
             c = c.child(muted(pal, s(item, "description")));
@@ -2516,7 +2549,7 @@ fn render_tabs<S: HostState + 'static>(
             .py(6.0)
             .radius(8.0)
             .fill(if is_active {
-                pal.accent(0)
+                pal.kit.c.bg_icon_button_contrast
             } else {
                 pal.t.control_off
             })
@@ -2527,7 +2560,11 @@ fn render_tabs<S: HostState + 'static>(
                 pal,
                 s(item, "trigger"),
                 type_::LABEL,
-                if is_active { Color::WHITE } else { pal.t.text },
+                if is_active {
+                    pal.kit.c.submit_fg
+                } else {
+                    pal.t.text
+                },
             ));
         bar = bar.child(tab);
     }
@@ -3273,7 +3310,11 @@ fn render_editable_table<S: HostState + 'static>(
                             u.open_selects.insert(tk2.clone());
                         }
                     })
-                    .child(txt(pal, format!("{cur_label}  v"), type_::BODY, pal.t.text));
+                    .child(select_face(
+                        pal,
+                        cur_label,
+                        ui.open_selects.contains(&cellkey),
+                    ));
                 shell = shell.child(trigger);
                 if ui.open_selects.contains(&cellkey) {
                     for (oi, (v, l)) in options.iter().enumerate() {

@@ -1,0 +1,4 @@
+clause2Item = AccordionItem("renewal", "§7 Auto-renewal — low (corrected)", [clause2Text, clause2Tag2])
+clause2Text = TextContent("The covering email extends the renewal window from 30 to 60 days.", "default")
+clause2Tag2 = Tag("Low risk · longer notice confirmed", Icon("bell"), "sm", "success")
+verdictNote = Callout("info", "Request changes before signing (corrected)", "Northwind confirmed 60 days’ notice. We now rate §7 as low risk. Your ratings and redlines are unchanged.")

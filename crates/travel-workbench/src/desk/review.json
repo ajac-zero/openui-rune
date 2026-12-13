@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "description": "A reviewer proof with decision, attestation and signed state.",
+  "properties": {
+    "vendor": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "decision": {
+      "type": "string"
+    },
+    "attested": {
+      "type": "boolean"
+    },
+    "signed": {
+      "type": "boolean"
+    },
+    "rows": {
+      "type": "array",
+      "description": "The proposed changes, before reviewer edits."
+    }
+  },
+  "required": [
+    "vendor",
+    "name",
+    "decision",
+    "attested",
+    "signed"
+  ]
+}

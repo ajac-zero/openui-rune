@@ -4,10 +4,12 @@
 
 mod analyst_program;
 mod contract_program;
+mod desk;
 mod functions_program;
 mod gallery_program;
 mod program;
 mod refund_program;
+mod showcase;
 mod studio;
 
 use openui_rune::transport::{
@@ -109,11 +111,9 @@ impl DemoScene {
     fn prompt_line(self) -> &'static str {
         match self {
             DemoScene::Studio => "Design a record sleeve for a trip through space.",
-            DemoScene::Analyst => "\u{201c}Why did checkout latency spike at 14:32?\u{201d}",
-            DemoScene::Contract => {
-                "\u{201c}Review Northwind Payments SLA for breach penalties.\u{201d}"
-            }
-            DemoScene::Refund => "\u{201c}Refund order #4821 from the 14:15 retry storm.\u{201d}",
+            DemoScene::Analyst => "Why did checkout latency spike after the deploy?",
+            DemoScene::Contract => "What should change in Northwind’s retry agreement?",
+            DemoScene::Refund => "Reverse the duplicate charge on order #4821.",
             DemoScene::Gallery => "Component gallery \u{2014} developer showcase",
             DemoScene::Travel => "\u{201c}Plan five nights in Kyoto.\u{201d}",
             DemoScene::Functions => "Custom functions registered by the host app",
@@ -132,7 +132,7 @@ impl DemoScene {
         match self {
             DemoScene::Analyst => "Checkout p95 & deploy",
             DemoScene::Refund => "Retry-storm double charge",
-            DemoScene::Contract => "Northwind penalty redline",
+            DemoScene::Contract => "Northwind retry agreement",
             _ => "",
         }
     }
@@ -162,7 +162,7 @@ impl DemoScene {
         match self {
             DemoScene::Studio => "Press vinyl",
             DemoScene::Analyst => "Save thresholds",
-            DemoScene::Contract => "Sign off & close INC-2048",
+            DemoScene::Contract => "Sign off review",
             DemoScene::Refund => "Approve $84.50 refund",
             DemoScene::Gallery => "Save gallery picks",
             DemoScene::Travel => "Save preferences",
@@ -199,6 +199,8 @@ impl DemoScene {
 
 pub struct State {
     studio: studio::Studio,
+    /// Inspection cursor in the incident trace, as a fraction of the displayed interval.
+    probe: Option<f32>,
     ui: OpenUiState,
     /// Which bundled program the replay currently streams.
     scene: DemoScene,
@@ -233,11 +235,13 @@ pub struct State {
     net_open: bool,
     /// Footer problem-detail list expanded (on-demand detail).
     show_problems: bool,
-    /// Per-act completion for the sidebar timeline: set when the
+    /// Per-act completion for the case timeline: set when the
     /// user saves thresholds (Act 1), the refund mutation succeeds
     /// (Act 2), or the SLA review is signed off (Act 3).
     act1_done: bool,
     act2_done: bool,
+    refund_failed: bool,
+    review_copied: Option<bool>,
     act3_done: bool,
     /// The scene's incremental follow-up edit has landed (cue
     /// strip beat 2: "Edits preserved").
@@ -252,6 +256,7 @@ impl Default for State {
     fn default() -> Self {
         State {
             studio: studio::Studio::default(),
+            probe: None,
             ui: OpenUiState::new(),
             scene: DemoScene::default(),
             phase: Phase::Idle,
@@ -275,6 +280,8 @@ impl Default for State {
             show_problems: false,
             act1_done: false,
             act2_done: false,
+            refund_failed: false,
+            review_copied: None,
             act3_done: false,
             edit_applied: false,
             mutation_due: None,
@@ -400,8 +407,9 @@ fn complete_due_mutation(state: &mut State, t: f64) -> bool {
         .controller
         .complete_fetch(generation, id, outcome, &available, now_ms);
     if done {
-        if succeeded && state.scene == DemoScene::Refund {
-            state.act2_done = true;
+        if state.scene == DemoScene::Refund {
+            state.act2_done = succeeded;
+            state.refund_failed = !succeeded;
         }
         state.ui.sync_edits();
         drain_host_events(state);
@@ -409,12 +417,6 @@ fn complete_due_mutation(state: &mut State, t: f64) -> bool {
     done
 }
 
-/// Surface queued host events (button actions, `@OpenUrl`, clicked
-/// Markdown links) in the footer line. Runs every poll, not only at
-/// stream end, so a link click after the replay completes is shown
-/// immediately. The demo never opens URLs itself: an allowlisted
-/// click is reported, not navigated to. Returns true when a new
-/// event line was set.
 /// Map an `@ToAssistant` message to a story action: completion
 /// flags for the three acts' primary actions, and scene handoffs
 /// for the in-UI "next act" buttons. Returns the scene to switch
@@ -440,6 +442,12 @@ fn story_action(state: &mut State, message: &str) -> Option<DemoScene> {
     }
 }
 
+/// Surface queued host events (button actions, `@OpenUrl`, clicked
+/// Markdown links) in the footer line. Runs every poll, not only at
+/// stream end, so a link click after the replay completes is shown
+/// immediately. The demo never opens URLs itself: an allowlisted
+/// click is reported, not navigated to. Returns true when a new
+/// event line was set.
 fn drain_host_events(state: &mut State) -> bool {
     let events = state.ui.controller.drain_events();
     if events.is_empty() {
@@ -482,7 +490,7 @@ fn drain_host_events(state: &mut State) -> bool {
 /// Push everything up to `target` bytes (as one chunk), for scenes/tests.
 fn push_up_to(state: &mut State, target: usize) {
     let source = state.source();
-    let target = target.min(source.len());
+    let target = source.floor_char_boundary(target.min(source.len()));
     if target <= state.sent {
         return;
     }
@@ -496,11 +504,12 @@ fn push_up_to(state: &mut State, target: usize) {
     }
 }
 
-/// Side A adds a native leaf; Functions adds host-registered functions.
+/// The showcases add native leaves; Functions adds host-registered functions.
 /// Preserve the host policy for both replay and network replacements.
 fn scene_controller(scene: DemoScene, policy: Policy) -> Controller {
     let mut c = match scene {
         DemoScene::Studio => studio::controller(),
+        DemoScene::Analyst | DemoScene::Refund | DemoScene::Contract => desk::controller(),
         DemoScene::Functions => functions_program::controller(),
         _ => Controller::new(),
     };
@@ -533,6 +542,17 @@ fn restart(state: &mut State) {
     state.last_event = String::new();
     state.mutation_due = None;
     state.edit_applied = false;
+    state.probe = None;
+    state.review_copied = None;
+    state.refund_failed = false;
+    // Replay opens a fresh document, not a second copy of the previous
+    // receipt or signature. Keep the other steps checked on handoff.
+    match state.scene {
+        DemoScene::Analyst => state.act1_done = false,
+        DemoScene::Refund => state.act2_done = false,
+        DemoScene::Contract => state.act3_done = false,
+        _ => {}
+    }
 }
 
 /// Switch the bundled demo program (navigation or keys 0–6):
@@ -1001,7 +1021,19 @@ fn poll(state: &mut State, t: f64, tx: &mut Tx) -> bool {
     let stepped = poll_step(state, t);
     let drained = drain_host_events(state) || mutated;
     let copied = state.studio.poll_copy(state.net_gen, tx);
-    let changed = stepped || drained || copied;
+    // The local Reset action clears its saved state without emitting
+    // another @ToAssistant. Don't leave a stale check on the case route.
+    let reset = state.scene == DemoScene::Analyst
+        && state.mode == Mode::Replay
+        && state.act1_done
+        && matches!(
+            state.ui.controller.state_value("$analystSaved"),
+            openui_lang::Value::Bool(false)
+        );
+    if reset {
+        state.act1_done = false;
+    }
+    let changed = stepped || drained || copied || reset;
     if let Some(d) = next_poll_in(state, t) {
         tx.wake_after(d);
     }
@@ -1132,9 +1164,37 @@ fn net_row(state: &State, kit: &Kit, dark: bool) -> El {
         .child(btn)
 }
 
+fn problem_detail(state: &State) -> String {
+    let reportable = state.ui.controller.reportable_problems();
+    if reportable.is_empty() {
+        "No reportable problems. (Expected mid-stream states \u{2014} unresolved forward references and a not-yet-arrived entry \u{2014} are withheld per spec \u{a7}2.3/\u{a7}8.2; genuine errors still surface here.)".to_string()
+    } else {
+        reportable
+            .iter()
+            .map(|p| {
+                format!(
+                    "[{:?}/{}{}] {}{}",
+                    p.source,
+                    p.code,
+                    p.statement_id.as_deref().unwrap_or("-"),
+                    p.message,
+                    p.hint
+                        .as_ref()
+                        .map(|h| format!(" \u{2014} hint: {h}"))
+                        .unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 fn view(state: &State, cx: &mut Cx<State>) -> El {
     if state.scene == DemoScene::Studio {
         return studio::view(state, cx);
+    }
+    if state.scene.act_step().is_some() {
+        return desk::view(state, cx);
     }
     let dark = cx.system_dark();
     let t = tok::theme(dark);
@@ -1186,12 +1246,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
 
     // --- Sidebar rows.
     let net_active = state.net_open || state.transport.is_some();
-    let act_done = |scene: DemoScene| match scene {
-        DemoScene::Analyst => state.act1_done,
-        DemoScene::Refund => state.act2_done,
-        DemoScene::Contract => state.act3_done,
-        _ => false,
-    };
+    let act_done = |scene| desk::done(state, scene);
     let scene_row = |scene: DemoScene| -> El {
         let active = state.scene == scene;
         if rail {
@@ -1317,6 +1372,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     .wrap(),
             )
     };
+    // On macOS the traffic lights overlap the first 30 px of the
+    // client area. Keep the destination title visible after handoff.
     let sidebar = if rail {
         col()
             .key("sidebar")
@@ -1326,6 +1383,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .gap(6.0)
             .px(6.0)
             .py(14.0)
+            .pt(if cx.titlebar_inset() > 0. { 34. } else { 14. })
             .fill(t.card)
             .child(
                 text("R")
@@ -1352,6 +1410,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .gap(8.0)
             .px(14.0)
             .py(16.0)
+            .pt(if cx.titlebar_inset() > 0. { 34. } else { 16. })
             .fill(t.card)
             .child(
                 text("Rune")
@@ -1414,61 +1473,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         prompt_bar = prompt_bar.child(b);
     }
     prompt_bar = prompt_bar.child(replay_btn).child(source_btn);
-
-    // --- 3-beat guided cue strip (Acts 1-3 only).
-    let cue_strip = state.scene.act_step().map(|_| {
-        let streamed = state.sent >= state.source().len()
-            || matches!(state.phase, Phase::EditPending(_) | Phase::Done);
-        let beat1 = if streamed {
-            "\u{2713} 1. Stream"
-        } else {
-            "\u{25cf} 1. Stream"
-        };
-        let beat2 = if state.edit_applied {
-            "\u{2713} 2. Edits preserved"
-        } else {
-            "2. Interact \u{2014} edit the panel"
-        };
-        let beat3 = if act_done(state.scene) {
-            "\u{2713} 3. Done".to_string()
-        } else {
-            format!("3. Act \u{2014} {}", state.scene.save_label())
-        };
-        row()
-            .key("cue-strip")
-            .w_full()
-            .gap(10.0)
-            .center_y()
-            .px(4.0)
-            .child(
-                text(beat1)
-                    .font(type_::LABEL)
-                    .color(t.text)
-                    .grow(1.0)
-                    .wrap()
-                    .key("cue-beat-1"),
-            )
-            .child(
-                text(beat2)
-                    .font(type_::LABEL)
-                    .color(if state.edit_applied {
-                        t.text_secondary
-                    } else {
-                        t.text
-                    })
-                    .grow(1.0)
-                    .wrap()
-                    .key("cue-beat-2"),
-            )
-            .child(
-                text(beat3)
-                    .font(type_::LABEL)
-                    .color(t.text)
-                    .grow(1.0)
-                    .wrap()
-                    .key("cue-beat-3"),
-            )
-    });
 
     // Generated native UI (modal layers mount at the app root).
     // The renderer receives the pane's real width so horizontal
@@ -1685,27 +1689,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .child(problems_btn),
     );
     if state.show_problems {
-        let detail = if reportable.is_empty() {
-            "No reportable problems. (Expected mid-stream states \u{2014} unresolved forward references and a not-yet-arrived entry \u{2014} are withheld per spec \u{a7}2.3/\u{a7}8.2; genuine errors still surface here.)".to_string()
-        } else {
-            reportable
-                .iter()
-                .map(|p| {
-                    format!(
-                        "[{:?}/{}{}] {}{}",
-                        p.source,
-                        p.code,
-                        p.statement_id.as_deref().unwrap_or("-"),
-                        p.message,
-                        p.hint
-                            .as_ref()
-                            .map(|h| format!(" \u{2014} hint: {h}"))
-                            .unwrap_or_default()
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
+        let detail = problem_detail(state);
         footer_col = footer_col.child(
             text(detail)
                 .font(type_::MONO_CAPTION)
@@ -1717,7 +1701,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     let footer = footer_col;
 
-    // --- Assembly: sidebar | (prompt bar, cues, stage, footer).
+    // --- Assembly: sidebar | (prompt bar, stage, footer).
     let mut stage = col()
         .key("stage-body")
         .w_full()
@@ -1755,9 +1739,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .px(16.0)
         .py(12.0)
         .child(prompt_bar);
-    if let Some(cue) = cue_strip {
-        main_stage = main_stage.child(cue);
-    }
     if state.net_open || state.transport.is_some() {
         main_stage = main_stage.child(net_row(state, &kit, dark));
     }
@@ -1809,7 +1790,8 @@ fn init() -> State {
     if st.scene == DemoScene::Studio {
         st.next_at = 0.12;
     }
-    if matches!(st.scene, DemoScene::Studio | DemoScene::Functions) {
+    if matches!(st.scene, DemoScene::Studio | DemoScene::Functions) || st.scene.act_step().is_some()
+    {
         let policy = st.ui.controller.policy().clone();
         st.ui.controller = scene_controller(st.scene, policy);
     }
@@ -2162,6 +2144,18 @@ mod tests {
             y_of(rt)
         );
     }
+    // Conditional OpenUI expressions yield anonymous descendants. Exercise
+    // their actual buttons by accessible name, not positional widget paths.
+    fn action_key(rt: &Runtime<State>, name: &str) -> String {
+        let tree = rt.accessibility_json();
+        let button = find_by_name(&tree, &|v| v == name).unwrap_or_else(|| panic!("action {name}"));
+        assert_eq!(button["role"], "button", "{name} must be a button");
+        button["key"].as_str().expect("button key").to_owned()
+    }
+    fn tap_action(rt: &mut Runtime<State>, name: &str) {
+        let key = action_key(rt, name);
+        tap_scrolled(rt, &key);
+    }
     fn tap_scrolled(rt: &mut Runtime<State>, frag: &str) {
         scroll_to(rt, frag);
         tap(rt, frag);
@@ -2211,6 +2205,10 @@ mod tests {
     #[test]
     fn analyst_program_parses_and_renders_complete() {
         let mut s = State {
+            ui: OpenUiState {
+                controller: desk::controller(),
+                ..OpenUiState::new()
+            },
             scene: DemoScene::Analyst,
             phase: Phase::Held,
             ..Default::default()
@@ -2412,6 +2410,7 @@ mod tests {
             let mut s = init();
             s.scene = DemoScene::Travel;
             s.source_open = true;
+            restart(&mut s);
             let total = s.source().len();
             push_up_to(&mut s, total);
             s.phase = Phase::Done;
@@ -3981,8 +3980,7 @@ mod tests {
 
     fn complete_runtime(scene: DemoScene, size: (f32, f32)) -> Runtime<State> {
         let mut s = init();
-        s.scene = DemoScene::Travel;
-        s.scene = scene;
+        switch_scene(&mut s, scene);
         s.source_open = true;
         let total = s.source().len();
         push_up_to(&mut s, total);
@@ -4101,7 +4099,12 @@ mod tests {
                 }
                 collect(&tree, &mut lines);
                 assert!(
-                    lines.len() >= 100,
+                    lines.len()
+                        >= if scene.act_step().is_some() {
+                            rt.state.ui.controller.source().lines().count().min(100)
+                        } else {
+                            100
+                        },
                     "{scene:?}@{size:?}: source tail rendered ({} lines)",
                     lines.len()
                 );
@@ -4221,6 +4224,12 @@ mod tests {
         for (scene, want, other) in [
             (DemoScene::Travel, "Save preferences", "Save thresholds"),
             (DemoScene::Analyst, "Save thresholds", "Save preferences"),
+            (
+                DemoScene::Refund,
+                "Approve $84.50 refund",
+                "Save preferences",
+            ),
+            (DemoScene::Contract, "Sign off review", "Save preferences"),
             (DemoScene::Gallery, "Save gallery picks", "Save preferences"),
         ] {
             let rt = complete_runtime(scene, (1240.0, 820.0));
@@ -4241,7 +4250,11 @@ mod tests {
             let mut text = String::new();
             names(footer, &mut text);
             assert!(
-                text.contains(&format!("press \u{201c}{want}\u{201d}")),
+                text.contains(&if scene.act_step().is_some() {
+                    format!("3. {want}")
+                } else {
+                    format!("press \u{201c}{want}\u{201d}")
+                }),
                 "{scene:?}: footer hint names {want:?}: {text:?}"
             );
             assert!(
@@ -4763,6 +4776,10 @@ mod tests {
     #[test]
     fn analyst_edit_refines_conclusion_without_wiping_threshold_edits() {
         let mut s = State {
+            ui: OpenUiState {
+                controller: desk::controller(),
+                ..OpenUiState::new()
+            },
             scene: DemoScene::Analyst,
             phase: Phase::Held,
             ..Default::default()
@@ -4815,6 +4832,10 @@ mod tests {
     #[test]
     fn contract_edit_self_corrects_without_wiping_reviewer_edits() {
         let mut s = State {
+            ui: OpenUiState {
+                controller: desk::controller(),
+                ..OpenUiState::new()
+            },
             scene: DemoScene::Contract,
             phase: Phase::Held,
             ..Default::default()
@@ -4898,7 +4919,7 @@ mod tests {
             has_label(&rt, |n| n.contains("Status: idle")),
             "idle status rendered before approval"
         );
-        tap_scrolled(&mut rt, "approveBtn");
+        tap_action(&mut rt, "Approve $84.50 refund");
         rt.frame(1.0 / 60.0);
         assert_eq!(
             rt.state.ui.controller.pending_fetch_count(),
@@ -4924,13 +4945,19 @@ mod tests {
             rt.state.last_event
         );
 
+        assert!(has_label(&rt, |n| n == "REFUNDED"));
+        assert!(has_label(&rt, |n| n == "RF-4821-001"));
+        assert!(has_label(&rt, |n| n == "−$84.50"));
+        assert!(!has_label(&rt, |n| n == "$169.00"));
+        assert!(!has_label(&rt, |n| n == "Approve $84.50 refund"));
+
         // --- failure → retry path ---
         let mut rt = complete_runtime(DemoScene::Refund, (1240.0, 820.0));
         rt.poll = Some(poll);
         rt.frame(0.0);
         tap_scrolled(&mut rt, "/switch#0");
         rt.frame(1.0 / 60.0);
-        tap_scrolled(&mut rt, "approveBtn");
+        tap_action(&mut rt, "Approve $84.50 refund");
         rt.frame(1.0 / 60.0);
         let _ = run_hands_off(&mut rt, 2000);
         assert!(
@@ -4942,10 +4969,13 @@ mod tests {
             "failed mutation stopped the confirmation: {:?}",
             rt.state.last_event
         );
+        assert!(!rt.state.act2_done && rt.state.refund_failed);
+        assert!(has_label(&rt, |n| n == "TIMEOUT"));
+        assert!(!has_label(&rt, |n| n == "Review Northwind SLA →"));
         // Turn the simulation off and retry with the same button.
         tap_scrolled(&mut rt, "/switch#0");
         rt.frame(1.0 / 60.0);
-        tap_scrolled(&mut rt, "approveBtn");
+        tap_action(&mut rt, "Retry $84.50 refund");
         rt.frame(1.0 / 60.0);
         let _ = run_hands_off(&mut rt, 2000);
         assert!(
@@ -5031,7 +5061,7 @@ mod tests {
         assert!(rt.state.act1_done, "saving thresholds completes Act 1");
         assert!(
             has_label(&rt, |n| n.contains("\u{2713} 1 \u{b7} Triage latency")),
-            "sidebar checks Act 1 off live"
+            "route checks Act 1 off live"
         );
         // Act 1 -> Act 2 handoff.
         tap_scrolled(&mut rt, "handoffBtn");
@@ -5045,16 +5075,16 @@ mod tests {
             st.phase = Phase::Done;
         });
         rt.frame(1.0 / 60.0);
-        tap_scrolled(&mut rt, "approveBtn");
+        tap_action(&mut rt, "Approve $84.50 refund");
         rt.frame(1.0 / 60.0);
         let _ = run_hands_off(&mut rt, 2000);
         assert!(rt.state.act2_done, "successful refund completes Act 2");
         assert!(
             has_label(&rt, |n| n.contains("\u{2713} 2 \u{b7} Refund #4821")),
-            "sidebar checks Act 2 off live"
+            "route checks Act 2 off live"
         );
         // Act 2 -> Act 3 handoff.
-        tap_scrolled(&mut rt, "handoffBtn");
+        tap_action(&mut rt, "Review Northwind SLA →");
         rt.frame(1.0 / 60.0);
         rt.frame(1.0 / 60.0);
         assert_eq!(
@@ -5078,13 +5108,13 @@ mod tests {
                 .write("$attest", openui_lang::Value::Map(attest));
         });
         rt.frame(1.0 / 60.0);
-        tap_scrolled(&mut rt, "signoffBtn");
+        tap_action(&mut rt, "Sign off review");
         rt.frame(1.0 / 60.0);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.act3_done, "sign-off completes Act 3");
         assert!(
             has_label(&rt, |n| n.contains("\u{2713} 3 \u{b7} Vendor SLA")),
-            "sidebar checks Act 3 off live"
+            "route checks Act 3 off live"
         );
         // Act 3 -> Gallery handoff.
         tap_scrolled(&mut rt, "galleryBtn");
@@ -5139,6 +5169,7 @@ mod tests {
             let mut s = init();
             s.scene = scene;
             s.source_open = false;
+            restart(&mut s);
             let total = s.source().len();
             push_up_to(&mut s, total);
             s.phase = Phase::Done;
@@ -5154,28 +5185,27 @@ mod tests {
             rt.frame(0.0);
             rt
         }
-        for (scene, left, right, kpis) in [
+        for (scene, left, right, visual, action) in [
             (
                 DemoScene::Analyst,
                 "Stack@evidenceCol",
                 "Stack@actionCol",
-                ["Card@kpi1", "Card@kpi2", "Card@kpi3"],
+                "LatencyTrace@trace",
+                "Save thresholds",
             ),
             (
                 DemoScene::Refund,
                 "Stack@orderCol",
                 "Stack@operatorCol",
-                ["Card@kpi1", "Card@kpi2", "Card@kpi3"],
+                "RefundReceipt@slip",
+                "Approve $84.50 refund",
             ),
             (
                 DemoScene::Contract,
                 "Stack@reviewCol",
                 "Stack@signoffCol",
-                [
-                    "Card@vendorCard",
-                    "Card@verdictChipCard",
-                    "Card@flaggedCard",
-                ],
+                "ReviewSeal@proof",
+                "Sign off review",
             ),
         ] {
             let wide = complete_no_source(scene, (1280.0, 800.0));
@@ -5185,11 +5215,14 @@ mod tests {
                 r[0] >= l[0] + l[2] - 1.0,
                 "{scene:?} wide: right column beside left: L={l:?} R={r:?}"
             );
-            let kh: Vec<f64> = kpis.iter().map(|k| bounds_frag(&wide, k)[3]).collect();
-            assert!(
-                (kh[0] - kh[1]).abs() <= 1.0 && (kh[0] - kh[2]).abs() <= 1.0,
-                "{scene:?} wide: KPI strip cards equal height: {kh:?}"
-            );
+            let footer = bounds_frag(&wide, "demo-footer");
+            for frag in [visual, action_key(&wide, action).as_str()] {
+                let b = bounds_frag(&wide, frag);
+                assert!(
+                    b[3] >= 28. && b[1] + b[3] <= footer[1],
+                    "{scene:?} must show {frag} above the fold: {b:?}, footer {footer:?}"
+                );
+            }
             let esc = escapes(&wide, &format!("{scene:?}@1280"));
             assert!(
                 esc.is_empty(),
@@ -5216,6 +5249,10 @@ mod tests {
     fn midstream_edits_survive_patches_in_all_acts() {
         // Act 1: threshold slider + email.
         let mut s = State {
+            ui: OpenUiState {
+                controller: desk::controller(),
+                ..OpenUiState::new()
+            },
             scene: DemoScene::Analyst,
             phase: Phase::Held,
             ..Default::default()
@@ -5246,6 +5283,10 @@ mod tests {
 
         // Act 2: refund reason + timeout switch.
         let mut s = State {
+            ui: OpenUiState {
+                controller: desk::controller(),
+                ..OpenUiState::new()
+            },
             scene: DemoScene::Refund,
             phase: Phase::Held,
             ..Default::default()
@@ -5275,6 +5316,10 @@ mod tests {
 
         // Act 3: reviewer name typed mid-stream.
         let mut s = State {
+            ui: OpenUiState {
+                controller: desk::controller(),
+                ..OpenUiState::new()
+            },
             scene: DemoScene::Contract,
             phase: Phase::Held,
             ..Default::default()
@@ -5294,6 +5339,99 @@ mod tests {
             s.ui.edits[&name_key].text, "Priya Shah",
             "Act 3 mid-stream reviewer survived"
         );
+    }
+
+    #[test]
+    fn desk_trace_inspects_measured_samples_and_reacts_to_the_rule() {
+        let mut rt = complete_runtime(DemoScene::Analyst, (1280., 800.));
+        assert!(has_label(&rt, |n| n
+            .contains("231 ms at 14:35 UTC; 0 of 51 samples above 250 ms")));
+        let tree = rt.accessibility_json();
+        let key = find_key(&tree, "LatencyTrace@trace#0/scope").expect("plot");
+        let b = node_bounds(find_by_key(&tree, &key).unwrap()).unwrap();
+        let (x, y) = rt.find(&key).unwrap();
+        let end = (b[0] + b[2] * 0.2) as f32;
+        rt.pointer_down(x, y);
+        rt.frame(1. / 60.);
+        rt.pointer_move(end, y);
+        rt.frame(1. / 60.);
+        rt.pointer_up(end, y);
+        rt.frame(1. / 60.);
+        assert!(has_label(&rt, |n| n.contains("204 ms at 14:15 UTC")));
+        let slider = draft_of(&rt, "threshold");
+        rt.update(|s: &mut State, _: &mut Tx| {
+            s.ui.on_field_chosen(
+                Some("thresholds"),
+                "Slider",
+                "threshold",
+                &slider,
+                openui_lang::Value::List(vec![openui_lang::Value::Num(220.)]),
+                Some("$threshold"),
+            )
+        });
+        rt.frame(1. / 60.);
+        assert!(has_label(&rt, |n| n
+            .contains("204 ms at 14:15 UTC; 4 of 51 samples above 220 ms")));
+        tap_action(&mut rt, "Return to peak");
+        assert!(has_label(&rt, |n| n
+            .contains("231 ms at 14:35 UTC; 4 of 51 samples above 220 ms")));
+    }
+
+    #[test]
+    fn desk_review_requires_attestation_and_copies_only_signed_redlines() {
+        let mut rt = complete_runtime(DemoScene::Contract, (1280., 800.));
+        rt.poll = Some(poll);
+        rt.frame(0.);
+        tap_scrolled(&mut rt, "/Input");
+        type_text(&mut rt, "Priya Shah");
+        assert!(has_label(&rt, |n| n == "Priya Shah"));
+        tap_action(&mut rt, "Sign off review");
+        rt.frame(1. / 60.);
+        assert!(!rt.state.act3_done);
+        assert!(!has_label(&rt, |n| n == "Copy review"));
+        let key = draft_of(&rt, "redlines");
+        rt.update(|s: &mut State, _: &mut Tx| {
+            s.ui.on_table_cell_edited_typed(
+                None,
+                "redlines",
+                &key,
+                &format!("{key}/f1/2"),
+                "f1",
+                2,
+                "Cap at 36 months of fees",
+                "string",
+            );
+            s.ui.controller.apply_edit(s.edit_patch());
+            s.ui.sync_edits();
+            s.edit_applied = true;
+        });
+        rt.frame(1. / 60.);
+        tap_scrolled(&mut rt, "CheckBoxGroup#2/item#0");
+        assert!(has_label(&rt, |n| n.contains("ATTESTED")));
+        tap_action(&mut rt, "Sign off review");
+        rt.frame(1. / 60.);
+        assert!(has_label(&rt, |n| n.contains("SIGNED")));
+        assert!(!has_label(&rt, |n| n == "Sign off review"));
+        assert!(has_label(&rt, |n| n == "Cap at 36 months of fees"));
+        assert!(rt.take_copy_request().is_none());
+        tap_action(&mut rt, "Copy review");
+        let request = rt.take_copy_request().expect("explicit copy");
+        let text = request.content().text();
+        for part in [
+            "Northwind Payments LLP",
+            "Priya Shah",
+            "Request changes",
+            "Cap at 36 months of fees",
+            "§7",
+            "§9",
+        ] {
+            assert!(text.contains(part), "missing {part} in {text}");
+        }
+        assert!(rt.complete_copy(request.id().unwrap(), Ok(())));
+        rt.frame(1. / 60.);
+        assert!(has_label(&rt, |n| n == "Copied!"));
+        tap(&mut rt, "play-replay");
+        assert!(!rt.state.act3_done && rt.state.review_copied.is_none());
     }
 
     /// The 3-beat cue strip tracks stream -> edit -> act.
@@ -5347,5 +5485,9 @@ mod tests {
             has_label(&rt, |n| n == "\u{2713} 3. Done"),
             "beat 3 checks Done once the action fires"
         );
+        tap_action(&mut rt, "Reset");
+        rt.frame(1. / 60.);
+        assert!(!rt.state.act1_done);
+        assert!(!has_label(&rt, |n| n == "Thresholds saved"));
     }
 }

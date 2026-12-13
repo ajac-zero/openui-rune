@@ -1,97 +1,9 @@
 //! The transport plays code, not sound. Seeking changes how much of
 //! the *real* program is present; no pre-rendered frames are involved.
-use super::{
-    Color, El, Mode, PATCH, PROGRAM, Phase, ScrollSpec, State, col, el, hex, label, mono, restart,
-    row, text, tool,
-};
-use crate::{next_boundary, step_once, toggle_pause};
-use rune::{Span, Tx};
-
-// Use the same lexer as the evaluator. Its offsets are UTF-8 byte
-// offsets and the trailing Eof bounds even a partial final token.
-fn highlight(line: &str, accent: Color) -> Vec<Span> {
-    use openui_lang::lex::{Tok, tokenize};
-    tokenize(line)
-        .windows(2)
-        .filter_map(|pair| {
-            let color = match pair[0].t {
-                Tok::Str(_) => hex(0xb5ddb2),
-                Tok::State(_) | Tok::At(_) => accent,
-                Tok::Type(_) => hex(0x9bbfff),
-                Tok::True | Tok::False | Tok::Num(_) | Tok::Null => hex(0xd7b5fe),
-                _ => return None,
-            };
-            Some(Span::new(pair[0].start, pair[1].start).color(color))
-        })
-        .collect()
-}
-
-pub fn source_pane(s: &State, width: f32, height: f32, accent: Color) -> El {
-    let received = s.ui.controller.source();
-    let mut lines = col().w_full().gap(7.);
-    let total = received.lines().count();
-    // Bound layout work even for an endpoint sending very long lines.
-    for (i, line) in received.lines().enumerate().skip(total.saturating_sub(100)) {
-        let line = if line.len() > 1024 {
-            format!("{}…", &line[..line.floor_char_boundary(1024)])
-        } else {
-            line.to_owned()
-        };
-        let changed = s.mode == Mode::Replay && s.edit_applied && PATCH.lines().any(|l| l == line);
-        let spans = highlight(&line, accent);
-        let code = text(line)
-            .key(format!("source-line#{i}"))
-            .font(mono(11.).tracking(0.))
-            .color(hex(0xd4d5da))
-            .spans(spans)
-            .grow(1.)
-            .min_w(0.)
-            .wrap_anywhere();
-        let mut r = row()
-            .gap(8.)
-            .w_full()
-            .child(
-                text(format!("{:02}", i + 1))
-                    .font(mono(10.))
-                    .color(if changed { accent } else { hex(0x92949b) }),
-            )
-            .child(code);
-        if changed {
-            r = r.fill(accent.alpha(0.09)).radius(4.);
-        }
-        lines = lines.child(r);
-    }
-    col()
-        .key("source-pane")
-        .w(width)
-        .h(height)
-        .padding(15.)
-        .gap(12.)
-        .fill(hex(0x1d1e21))
-        .radius(12.)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(text("OPENUI LANG").font(mono(11.)).color(accent))
-                .child(el().grow(1.))
-                .child(
-                    text(format!("{total} lines"))
-                        .font(mono(10.))
-                        .color(hex(0xa9abb2)),
-                ),
-        )
-        .child(
-            col()
-                .key("source-lines")
-                .w_full()
-                .grow(1.)
-                .min_h(0.)
-                .shrink()
-                .scroll(ScrollSpec { stick_bottom: true })
-                .child(lines),
-        )
-}
+use super::{El, Mode, PATCH, PROGRAM, Phase, State, col, el, hex, label, mono, row, text};
+use crate::next_boundary;
+use crate::showcase::{controls, highlight};
+use rune::{Color, Tx};
 
 // Only the keyless local Studio program is seekable. Never replay an
 // external stream or a scene with host tools/side effects. A backwards
@@ -172,54 +84,6 @@ fn waveform(s: &State, w: f32, accent: Color) -> El {
         );
     }
     trace
-}
-
-fn controls(s: &State, narrow: bool) -> El {
-    let mut buttons = row().w(if narrow { 126. } else { 202. }).gap(5.).center_y();
-    if s.mode == Mode::Replay && matches!(s.phase, Phase::Streaming | Phase::Held) {
-        let held = s.phase == Phase::Held;
-        let (name, glyph) = if held {
-            ("Resume", "play")
-        } else {
-            ("Pause", "pause")
-        };
-        buttons = buttons.child(tool("pause-replay", name, glyph, true, narrow, |s| {
-            toggle_pause(s);
-        }));
-        if held {
-            buttons = buttons.child(tool(
-                "step-replay",
-                "Step",
-                "step-forward",
-                false,
-                true,
-                |s| {
-                    step_once(s);
-                },
-            ));
-        }
-        buttons = buttons.child(tool(
-            "play-replay",
-            "Replay",
-            "rotate-ccw",
-            false,
-            true,
-            restart,
-        ));
-    } else {
-        buttons = buttons.child(tool(
-            "play-replay",
-            "Replay",
-            "rotate-ccw",
-            true,
-            narrow,
-            restart,
-        ));
-        if !narrow && s.mode == Mode::Replay {
-            buttons = buttons.child(label("Drag to seek", 12., 500., hex(0xbabcc4)));
-        }
-    }
-    buttons
 }
 
 pub fn transport(s: &State, w: f32, accent: Color) -> El {

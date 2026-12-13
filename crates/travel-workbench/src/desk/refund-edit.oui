@@ -1,0 +1,3 @@
+slip = RefundReceipt("4821", 8450, $reason, refund.status, refund.status == "success" ? refund.data.receipt : "", true)
+caseNote = Callout("info", "Support · statement match confirmed", "Both captures appear on the customer’s statement.")
+operatorCol = Stack([actionCard, outcome, caseNote, handoffButtons], "column", "l")

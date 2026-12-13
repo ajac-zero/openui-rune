@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "description": "Inspect uniformly spaced checkout p95 samples (milliseconds). The threshold is a single-thumb slider array.",
+  "properties": {
+    "samples": {
+      "type": "array"
+    },
+    "threshold": {
+      "type": "array"
+    },
+    "startMinute": {
+      "type": "number"
+    },
+    "step": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "samples",
+    "threshold",
+    "startMinute",
+    "step"
+  ]
+}

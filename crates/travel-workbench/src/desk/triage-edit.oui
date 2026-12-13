@@ -1,0 +1,2 @@
+diagnosisNote = Callout("warning", "Refined conclusion · two separate events", "The new fraud check slowed checkout after 14:32. An earlier retry at 14:15 double-charged order #4821 for $84.50.")
+handoffBtn = Button("Inspect order #4821 →", Action([@ToAssistant("Inspect impacted order #4821")]), "secondary", null, "lg")

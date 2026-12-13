@@ -59,81 +59,36 @@ Anomaly. Third-party pins and licences: [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Incident Desk · INC-2048
 
-- A calm native 2-pane workspace. The **left sidebar** (~224px,
-  collapsing to a slim rail under 860px) carries the incident
-  timeline — **1 Triage latency**, **2 Refund #4821**,
-  **3 Vendor SLA** — with a `✓` check as each act's action
-  completes, plus a quiet **Developer** section (Gallery, Host
-  functions, Travel plan, Live HTTP / SSE toggle).
-- The **main stage** opens with a single-line prompt bar (the
-  active prompt, a `Pause` control while streaming, `↺ Replay`,
-  and `<> Source` closed by default) and a slim **3-beat cue
-  strip** on Acts 1–3: `1. Stream` → `2. Interact` (edits are
-  preserved across the follow-up patch) → `3. Act`. One quiet
-  footer pill (`Local demo replay · simulated host tools`, or
-  `Live HTTP stream` in Network mode) is the only honesty line.
-- Each act fits its summary strip + visual centerpiece +
-  interactive action panel above the fold in a responsive
-  two-column layout (horizontal `Stack`s share width on wide
-  panes and stack vertically under ~740px). The right-hand
-  panel is editable **while the stream is still arriving**, and
-  each act ends with an in-UI handoff button that streams the
-  next act (`@ToAssistant` messages the host intercepts).
-- Scene shortcuts (keys `0`–`6`), `s` (source), `r` (replay)
-  and `Space`/`→` (pause/step) all keep working when no text
-  field is focused. Use `--program` and `--url` in either build;
-  `--scene` and `--snap` are debug-build tooling.
+Choose **Incident Desk** or press `1`. The three steps along the top
+follow one case, from an alert to a payment reversal to a vendor review.
+Each step streams a [different OpenUI program](crates/travel-workbench/src/desk).
+The forms, tabs, tables, commands and follow-up edits are OpenUI. Each act
+adds one Rune component to show the result of your changes.
 
-The replay is deterministic and keyless: no model API, no network.
-Each act's query is answered by a fixed host tool in the demo, and
-the refund act's `issue_refund` mutation is answered by the host
-after a short delay so its `loading` state visibly renders. The
-**Live HTTP / SSE** sidebar toggle opens an inline network bar
-(the endpoint field plus **Connect / Stop**) that switches the
-same window to real HTTP streaming.
+1. **Triage latency** (`1`). Drag over `LatencyTrace` to inspect
+   individual minutes. The peak is 231 ms at 14:35 UTC, three minutes
+   after the deploy. Lower the rule from 250 to 220 ms: four of the
+   51 samples now cross the threshold. Enter an on-call email and
+   **Save thresholds**. A follow-up links a separate 14:15 retry to a
+   double charge. Choose **Inspect order #4821 →**.
+2. **Refund #4821** (`2`). Turn on **Simulate gateway timeout** and
+   **Approve $84.50 refund**. Watch `RefundReceipt` change to pending,
+   then timeout. Turn the switch off and retry. Only a successful
+   `@Run(refund)` posts the credit, changes the net from $169.00 to
+   $84.50 and unlocks **Review Northwind SLA →**.
+3. **Vendor SLA** (`3`). Edit a proposed redline, enter a reviewer name
+   and pick a decision. A correction to §7 changes the evidence, not
+   your draft. Confirm you reviewed all three clauses, then **Sign off
+   review**. `ReviewSeal` switches to a read-only record. **Copy review**
+   copies your decision and redlines as text. **Explore the Gallery →**
+   opens the component tour.
 
-## Headline scenes
-
-One incident, three acts. Each act is prompt → useful answer →
-your interaction → incremental update → handoff to the next act.
-
-### Act 1 — Triage latency: “Why did checkout latency spike at 14:32?” (key `1`)
-
-KPI strip (231 ms peak p95 vs the 250 ms budget, 0.9% errors / 41
-failed attempts at 14:15, the 14:32 v2.14 deploy on Northwind's
-fraud check), then evidence tabs — `p95 Latency` (line chart vs
-budget), `Errors by Service` (bar chart), `Deploy & Incident
-Trail` (tables) — beside the diagnosis callout and editable alert
-thresholds (slider 100–800 ms, validated on-call email, severity).
-**Save thresholds** checks Act 1 off in the sidebar. The
-follow-up edit refines the diagnosis: the 14:15 Northwind retry
-storm double-charged **order #4821**. The in-UI button
-**Inspect impacted order #4821 →** hands off to Act 2.
-
-### Act 2 — Customer remediation: “Refund order #4821 from the 14:15 retry storm.” (key `2`)
-
-Order KPIs ($84.50 duplicate charge, Northwind · 14:15 retry, live
-mutation status) over the order breakdown table and, at right,
-the operator panel: a **Simulate gateway timeout** switch, refund
-reason, and **Approve $84.50 refund** (`@Run(refund)` — nothing
-runs until pressed; `loading`, error and success states render
-reactively, receipt RF-4821-001 on success). Flip the timeout
-switch to drive failure → retry → success. The incremental edit
-adds a case note confirming the statement match without touching
-your settings. **Review Northwind SLA penalty →** hands off to
-Act 3.
-
-### Act 3 — Vendor accountability: “Review Northwind Payments SLA for breach penalties.” (key `3`)
-
-A vendor strip (Northwind Payments LLP · Master Processing SLA,
-verdict `Request changes`, 3 flagged clauses) over redlines —
-an editable table whose reviewer edits survive the incremental
-self-correction — and the flagged clauses (§4 liability cap,
-§7 auto-renewal, §9 payment retry SLA & data exit). **Sign off &
-close INC-2048** (validated reviewer/decision/attestation form)
-checks Act 3 off; the correction downgrades §7 from medium to
-low. **Explore 82-component Gallery →** opens the developer
-Gallery.
+Local replay uses simulated tools, not a live model or payment service.
+You can work while the program arrives. **Source** highlights follow-up
+statements. Pause, step and replay work here too, but only the tool-free
+studio can seek backwards. Replaying an act starts it over. The case
+closes when all three steps have checks. Use **HTTP / SSE** for a real
+stream from the local fixture; the tools still use simulated data.
 
 ## Scenes and keyboard
 
@@ -147,7 +102,7 @@ Gallery.
 
 ## Gallery scene
 
-The Gallery scene (sidebar row, key `4`, or
+The Gallery scene (Gallery button, key `4`, or
 `--program gallery`) is a secondary, deterministic, keyless component tour
 streamed through the same replay/SSE paths as the other scenes
 (fixture routes `/gallery/raw` and `/gallery/sse`, with the same
@@ -237,11 +192,9 @@ Capture-only scenes for the headline programs: `analyst-streaming`,
 `contract-complete`, `contract-edited`, `refund-streaming`,
 `refund-complete`, `refund-edited` (the legacy `ops-*` names remain
 as aliases of the analyst scenes); for the gallery program:
-`gallery-streaming`, `gallery-complete`, `gallery-edited`. In the
-window, narrow (<900px) windows stack the source pane below the
-generated UI instead of beside it when the pane is open (headless
-bounds test at 1240px vs 700px); collapsed, the generated UI simply
-takes the full width at every size.
+`gallery-streaming`, `gallery-complete`, `gallery-edited`. The source inspector sits beside the document when there is
+room. On a narrow Incident Desk window, it moves above the document.
+The content itself changes from two columns to one on narrow displays.
 
 Headless evidence (SwiftShader Vulkan, Linux): `--snap` PNGs and `--tree`
 JSON under `evidence/` in this repo were captured from the scenes above.
@@ -527,10 +480,10 @@ classification change; a registry test fails when the block is stale.
 <!-- coverage:generated:start -->
 | Class | Count | Components |
 |---|---|---|
-| Native | 63 | Card(T/A/G/C/R/S/F), CardHeader(T/A/G/C/R/F), TextContent(T/A/G/C/R/S/F), MarkDownRenderer(G), Callout(T/A/G/C/R), TextCallout(G), Image(G), ImageBlock(G), ImageGallery, CodeBlock(G), InlineHeader(G), Table(T/A/R), EditableTable(G/C), BarChart(T/A), LineChart(A), AreaChart(G), RadarChart(G), HorizontalBarChart(G), PieChart(G), RadialChart(G), SingleStackedBarChart(G), ScatterChart(G), Form(T/A/G/C), FormControl(T/A/C/R/S), Label(G), Input(T/A/C/S/F), TextArea(G), Select(T/A/C/R), DatePicker, Slider(T/A/S), CheckBoxGroup(T/C), RadioGroup(G), SwitchGroup(T/R), Chips(G), OptionCards(G), Button(T/A/G/C/R/S), Buttons(T/A/G/C/R/S), IconButton(G), Stack(T/A/G/C/R/S/F), Tabs(A/G), Accordion(G/C), Steps(G), Carousel(G), Separator(G), TagBlock(G), Tag(A/G/C), Icon(A/G/C), EntityList, ListBlock(G), ListItem(G), Text(G), BoldText(G), IconText(G), ImageText(G), ImageTextLarge, MetricIndicatorInline(A), MetricIndicatorWithStrikethrough(A), SnippetCardBlock(G), OverviewCardBlock, ContextCardBlock(G), CompositeCardBlock, VisualCardBlock, Modal(T/G) |
+| Native | 63 | Card(T/A/G/C/R/S/F), CardHeader(T/G/F), TextContent(T/A/G/C/R/S/F), MarkDownRenderer(G), Callout(T/A/G/C/R), TextCallout(G), Image(G), ImageBlock(G), ImageGallery, CodeBlock(G), InlineHeader(G), Table(T/A), EditableTable(G/C), BarChart(T/A), LineChart, AreaChart(G), RadarChart(G), HorizontalBarChart(G), PieChart(G), RadialChart(G), SingleStackedBarChart(G), ScatterChart(G), Form(T/A/G/C), FormControl(T/A/C/R/S), Label(G), Input(T/A/C/S/F), TextArea(G), Select(T/A/C/R), DatePicker, Slider(T/A/S), CheckBoxGroup(T/C), RadioGroup(G), SwitchGroup(T/R), Chips(G), OptionCards(G), Button(T/A/G/C/R/S), Buttons(T/A/G/C/R/S), IconButton(G), Stack(T/A/G/C/R/S/F), Tabs(A/G/C), Accordion(G/C), Steps(G), Carousel(G), Separator(G), TagBlock(G), Tag(G/C), Icon(G/C), EntityList, ListBlock(G), ListItem(G), Text(G), BoldText(G), IconText(G), ImageText(G), ImageTextLarge, MetricIndicatorInline(A), MetricIndicatorWithStrikethrough(A), SnippetCardBlock(G), OverviewCardBlock, ContextCardBlock(G), CompositeCardBlock, VisualCardBlock, Modal(T/G) |
 | Partial | 0 | — none |
 | Diagnostic | 0 | — none |
-| Via parent | 19 | Col(T/A/R), Series(T/A/G), Slice, ScatterSeries(G), Point(G), SelectItem(T/A/C/R), CheckBoxItem(T/C), RadioItem(G), SwitchItem(T/R), ChipItem(G), OptionCard(G), TabItem(A/G), AccordionItem(G/C), StepsItem(G), SnippetCardItem(G), OverviewCardItem, ContextCardItem(G), CompositeCardItem, VisualCardItem |
+| Via parent | 19 | Col(T/A), Series(T/A/G), Slice, ScatterSeries(G), Point(G), SelectItem(T/A/C/R), CheckBoxItem(T/C), RadioItem(G), SwitchItem(T/R), ChipItem(G), OptionCard(G), TabItem(A/G/C), AccordionItem(G/C), StepsItem(G), SnippetCardItem(G), OverviewCardItem, ContextCardItem(G), CompositeCardItem, VisualCardItem |
 
 Scene suffixes (generated from demo sources): (S) Side A, (A) Analyst, (R) Refund, (C) Contract, (G) Gallery, (T) Travel, (F) Host functions. No suffix means no example uses this component. Host extensions are not counted in the stock catalog.
 

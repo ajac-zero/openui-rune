@@ -8,10 +8,23 @@ pub fn read() -> Vec<(String, String)> {
     };
     vec![
         ("T".into(), source("program.rs")),
-        ("A".into(), source("analyst_program.rs")),
+        (
+            "A".into(),
+            [source("desk/triage.oui"), source("desk/triage-edit.oui")].join("\n"),
+        ),
         ("G".into(), source("gallery_program.rs")),
-        ("C".into(), source("contract_program.rs")),
-        ("R".into(), source("refund_program.rs")),
+        (
+            "C".into(),
+            [
+                source("desk/contract.oui"),
+                source("desk/contract-edit.oui"),
+            ]
+            .join("\n"),
+        ),
+        (
+            "R".into(),
+            [source("desk/refund.oui"), source("desk/refund-edit.oui")].join("\n"),
+        ),
         (
             "S".into(),
             source("studio/side-a.oui") + "\n" + &source("studio/press.oui"),

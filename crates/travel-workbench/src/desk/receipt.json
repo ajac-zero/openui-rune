@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "description": "Preview the original and duplicate charges alongside the outcome of a refund.",
+  "properties": {
+    "order": {
+      "type": "string"
+    },
+    "cents": {
+      "type": "number"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "receipt": {
+      "type": "string"
+    },
+    "matched": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "order",
+    "cents",
+    "reason",
+    "status",
+    "receipt",
+    "matched"
+  ]
+}
