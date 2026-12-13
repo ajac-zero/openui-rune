@@ -1,22 +1,63 @@
 # openui-rune
 
-A reusable, Rune-native renderer for streaming [OpenUI Lang](https://github.com/thesysdev/openui),
-plus the **Rune — Incident Desk** showcase app: one connected
-3-act story (**INC-2048: Checkout Spike**) — triage a latency
-spike, refund the double-charged order it caused, then review the
-vendor SLA — streamed through the same paths as the developer
-Gallery, the retained Kyoto travel plan, and a small host-functions
-example. AI answers with a native interface, not a wall of text:
-model output streams in as OpenUI source, is parsed/evaluated by a
-pinned Rust runtime, and is drawn as a real Rune element tree you
-can type into, tab through and submit — while the stream is still
-arriving.
+Stream [OpenUI Lang](https://github.com/thesysdev/openui) into a native Rune window.
+The parser, evaluator and renderer run in Rust. Every text box, slider and
+button works as soon as its statement arrives. You can edit the result
+before the program is complete.
+
+![Side A, the native record-sleeve studio](assets/side-a.jpg)
+
+## Try it on macOS
+
+```sh
+cargo run --locked --release -p travel-workbench --bin travel-workbench
+```
+
+The repository pins Rust 1.100.0. See [Prerequisites](#prerequisites) for
+the first build. The demo replays real OpenUI source locally. No keys,
+model calls or server required. To make a standalone app, run
+`scripts/package-macos.sh` and open `dist/OpenUIRune.app`
+(ad-hoc signed, not notarized).
+
+## Side A · the first 10 seconds
+
+1. Start typing in **Album title** as soon as it appears. The title on
+   the cover changes while the controls below your field are still arriving.
+2. Pick **Glacier** and move **Ring angle**. A two-statement
+   [follow-up edit](crates/travel-workbench/src/studio/press.oui)
+   adds **Press vinyl**. Click it to slide the disc out. Your edits stay put.
+3. Open **Source**. The highlighted lines are the patch. Drag the waveform
+   back to see what had arrived at that point, then **Resume** or step by
+   one chunk. Seeking keeps your work. **Replay** starts a fresh document.
+4. **Copy cover** puts the artwork and lettering on the clipboard as a
+   1024 × 1024 PNG, even with the disc out. **Incident Desk** opens the
+   three-act case below; **Gallery** is the component tour.
+
+[The program](crates/travel-workbench/src/studio/side-a.oui) defines both
+columns, the inputs, the sliders, **Remix**, **Reset** and the data bindings.
+`RecordSleeve` is one extra host-defined component, not a stock OpenUI widget.
+Rune draws the lettering over deterministic Rust-generated artwork. The
+navigation, source inspector, copy control and replay deck belong to the host.
+The waveform measures punctuation and whitespace density in groups of
+source bytes, not audio. Seeking is confined to the local, tool-free studio.
+Use **HTTP / SSE** → **Connect** for a [real network stream](#real-httpsse-streaming-localhost-fixture-no-model).
+
+### Add a native component
+
+Use [Side A’s host](crates/travel-workbench/src/studio/mod.rs) as a
+small example. Extend the library with a [component schema](crates/travel-workbench/src/studio/record.json)
+in argument order, then construct a controller with that library.
+Pass your own `Palette` and a leaf callback to
+[`render_with`](crates/openui-rune/src/render.rs). The callback gets
+evaluated props and a stable key. Return `Some(El)` for your custom
+component or `None` for the usual unknown-component diagnostic. Built-in
+handlers are unchanged; nothing is registered globally.
 
 This is an independent Rust/Rune implementation for
 [Burn the Chat](https://www.burnthechat.com). It is not affiliated with Thesys or
 Anomaly. Third-party pins and licences: [THIRD_PARTY.md](THIRD_PARTY.md).
 
-## What you see on first launch
+## Incident Desk · INC-2048
 
 - A calm native 2-pane workspace. The **left sidebar** (~224px,
   collapsing to a slim rail under 860px) carries the incident
@@ -38,16 +79,15 @@ Anomaly. Third-party pins and licences: [THIRD_PARTY.md](THIRD_PARTY.md).
   panel is editable **while the stream is still arriving**, and
   each act ends with an in-UI handoff button that streams the
   next act (`@ToAssistant` messages the host intercepts).
-- Scene shortcuts (keys `1`–`6`), `s` (source), `r` (replay)
+- Scene shortcuts (keys `0`–`6`), `s` (source), `r` (replay)
   and `Space`/`→` (pause/step) all keep working when no text
-  field is focused; CLI flags (`--program`, `--scene`, `--url`,
-  `--snapshot`) and the fixture-server routes are unchanged.
+  field is focused. Use `--program` and `--url` in either build;
+  `--scene` and `--snap` are debug-build tooling.
 
 The replay is deterministic and keyless: no model API, no network.
 Each act's query is answered by a fixed host tool in the demo, and
 the refund act's `issue_refund` mutation is answered by the host
-after a short delay so its `loading` state visibly renders. First
-launch always opens on Act 1, hands-off, with no docs needed. The
+after a short delay so its `loading` state visibly renders. The
 **Live HTTP / SSE** sidebar toggle opens an inline network bar
 (the endpoint field plus **Connect / Stop**) that switches the
 same window to real HTTP streaming.
@@ -95,32 +135,15 @@ checks Act 3 off; the correction downgrades §7 from medium to
 low. **Explore 82-component Gallery →** opens the developer
 Gallery.
 
-## Run it in 30 seconds (macOS)
-
-With Rust 1.100.0 available (see Prerequisites; the repo pin selects
-it automatically inside this directory):
-
-```sh
-cargo run -p travel-workbench --bin travel-workbench
-```
-
-That opens a window on the Analyst replay, hands-off and
-keyless: no API keys, no network, nothing to configure. Or build
-the app bundle the way the playtest does:
-`scripts/package-macos.sh` writes `dist/RuneIncidentDesk.app` (display name “Rune Incident Desk”; the binary target stays `travel-workbench`)
-(ad-hoc signed, not notarized — first launch is right-click → Open).
-
 ## Scenes and keyboard
 
-- Sidebar rows (the live act is highlighted; completed acts carry
-  a ✓) or keys **1** / **2** / **3** / **4** / **5** / **6** switch
-  scene in story order — Act 1 Analyst, Act 2 Refund, Act 3
-  Contract, then Gallery, Travel plan, Host functions — and
-  restart its replay; **r** restarts the current scene; **s**
-  toggles the (collapsed-by-default) source pane.
+- **0** Side A · **1** Triage · **2** Refund · **3** Vendor SLA ·
+  **4** Gallery · **5** Travel plan · **6** Host functions.
+  Changing scenes starts that scene's replay. **r** restarts the current
+  scene; **s** toggles the source pane.
 - **Space** pauses/resumes the replay and **→** steps one chunk
   while it streams — except when a text field has focus, where
-  Space types a space and `1`–`5`/`s`/`r` type too.
+  Space types a space and `0`–`6`/`s`/`r` type too.
 
 ## Gallery scene
 
@@ -191,18 +214,23 @@ Components exercised by the gallery scene (generated from `gallery_program.rs`):
 ## Run
 
 ```sh
-cargo run -p travel-workbench --bin travel-workbench          # windowed demo (auto-starts the Analyst replay)
+cargo run --release -p travel-workbench --bin travel-workbench   # Side A
+cargo run -p travel-workbench --bin travel-workbench -- --program analyst    # Incident Desk
 cargo run -p travel-workbench --bin travel-workbench -- --program contract   # contract-review scene instead
 cargo run -p travel-workbench --bin travel-workbench -- --program refund     # refund-operator scene instead
 cargo run -p travel-workbench --bin travel-workbench -- --program gallery    # component gallery scene instead
 cargo run -p travel-workbench --bin travel-workbench -- --program travel     # Kyoto travel scene instead
-cargo run -p travel-workbench --bin travel-workbench -- --scene start     # intro + Play button only
+cargo run -p travel-workbench --bin travel-workbench -- --scene start     # idle, then click Replay
 cargo run -p travel-workbench --bin travel-workbench -- --scene streaming # held mid-stream state
 cargo run -p travel-workbench --bin travel-workbench -- --scene complete  # finished stream + query data
 cargo run -p travel-workbench --bin travel-workbench -- --scene edited    # + incremental model edit
 cargo run -p travel-workbench --bin travel-workbench -- --scene analyst-edited --snap /tmp/analyst.png  # analyst, after its model edit
 cargo run -p travel-workbench --bin travel-workbench -- --theme light --scene complete --snap /tmp/shot.png
 ```
+
+Use a debug build for Rune tooling (`--scene`, `--snap`, `--tree`).
+Side A checkpoints: `studio-streaming`, `studio-complete`, `studio-edited`,
+`studio-vinyl`, `studio-source`. Pass one to `--scene` with `--snap <path.png>`.
 
 Capture-only scenes for the headline programs: `analyst-streaming`,
 `analyst-complete`, `analyst-edited`, `contract-streaming`,
@@ -232,13 +260,15 @@ windowed demo to it.
 
 ```sh
 cargo run -p travel-workbench --bin fixture_server -- --port 18765
-cargo run -p travel-workbench --bin travel-workbench -- --url http://127.0.0.1:18765/sse
+cargo run -p travel-workbench --bin travel-workbench -- --url http://127.0.0.1:18765/studio/sse
 cargo run -p travel-workbench --bin travel-workbench -- --program analyst --url http://127.0.0.1:18765/analyst/sse
 ```
 
-`--url` (or `OPENUI_STREAM_URL`, or typing in the header field and
-pressing Connect) selects the endpoint; model output never chooses URLs.
-Routes: `/raw` chunked UTF-8, `/sse` JSON-envelope deltas + heartbeat +
+Open **HTTP / SSE** and press **Connect**. The URL flag or
+`OPENUI_STREAM_URL` pre-fills the field; it does not start the connection.
+The host selects the endpoint, never the model.
+
+Routes: `/studio/raw` (Side A, no patch), `/studio/sse` (small deltas and a patch), `/raw` chunked UTF-8, `/sse` JSON-envelope deltas + heartbeat +
 edit + done, `/analyst/raw` and `/analyst/sse`, `/contract/raw` and
 `/contract/sse`, `/refund/raw` and `/refund/sse` (the three headline
 programs, same shapes; `/ops/raw` and `/ops/sse` remain as aliases of
@@ -309,8 +339,8 @@ auto-opened), ListItem actions without a label, RadarChart vertex
 labels and PieChart appearance tokens, typed Table formatting, card-block press
 actions, and a windowed-path network test (typing during `/raw`
 transport on the real Runtime, cancel fencing, `/fail` keeps prior UI).
-Demo-level tests add all five scenes' hands-off replays, the analyst
-and gallery programs over SSE, mid-stream `1`–`5`/`s`/`r` scene
+Demo-level tests cover mid-stream typing, seeking and the vinyl patch
+in Side A, studio/analyst/gallery programs over SSE, mid-stream `0`–`6`/`s`/`r` scene
 shortcuts (with the focused-field typing guard), gallery
 link/table/list interactions, generated README-claim checks, and the
 narrow-window stacked layout. `tests/host_runtime.rs` pins the
@@ -344,12 +374,31 @@ model chunks ─► openui-lang Stream ─► Runtime (state/forms/queries/actio
   (82-component registry
   dispatch to native Rune widgets, canvas charts, table, forms wired to
   `Runtime::set_field`/`act`), `registry` (honest support classification).
-- `crates/travel-workbench` — demo app (host chrome + replay clock + scenes)
-  and the `openui-replay` CLI. All five demo scenes are 100% OpenUI Lang
-  (`src/analyst_program.rs`, `src/contract_program.rs`,
-  `src/refund_program.rs`, `src/gallery_program.rs`, `src/program.rs`
-  travel) streamed through the same replay/SSE paths; there is no
-  hand-built parallel dashboard.
+- `crates/travel-workbench` — the demo host, replay clock, fixture server and
+  `openui-replay` CLI. Side A, all three incident acts, Gallery and Travel
+  support replay and HTTP/SSE; Host functions is replay-only.
+
+### Extend the renderer
+
+Use `render::render_root_layered_with_width` for stock components. For an
+app-specific leaf, add its schema to your ordered LibrarySpec and use
+`Controller::with_library`. Then supply the palette and builder per view:
+
+```rust
+let (body, overlays) = openui_rune::render::render_with(
+    state, width, &palette, &|node, key| match node.name.as_str() {
+        "RecordSleeve" => Some(sleeve(&state.studio.press, node, key, side)),
+        _ => None,
+    },
+);
+rune_kit::root(body, overlays)
+```
+
+The callback receives evaluated props and a scoped key. Stock renderers
+take precedence. Returning `None` keeps the normal fallback diagnostic.
+See [the schema](crates/travel-workbench/src/studio/record.json) and
+[the host](crates/travel-workbench/src/studio/mod.rs). A separate host
+can use its own palette and library without touching global state.
 
 ### Host fetch completion (spec §6.2–§6.4)
 
@@ -478,12 +527,12 @@ classification change; a registry test fails when the block is stale.
 <!-- coverage:generated:start -->
 | Class | Count | Components |
 |---|---|---|
-| Native | 63 | Card(T/A/G/C/R), CardHeader(T/A/G/C/R), TextContent(T/A/G/C/R), MarkDownRenderer(G), Callout(T/A/G/C/R), TextCallout(G), Image(G), ImageBlock(G), ImageGallery, CodeBlock(G), InlineHeader(G), Table(T/A/R), EditableTable(G/C), BarChart(T/A), LineChart(A), AreaChart(G), RadarChart(G), HorizontalBarChart(G), PieChart(G), RadialChart(G), SingleStackedBarChart(G), ScatterChart(G), Form(T/A/G/C), FormControl(T/A/C/R), Label(G), Input(T/A/C), TextArea(G), Select(T/A/C/R), DatePicker, Slider(T/A), CheckBoxGroup(T/C), RadioGroup(G), SwitchGroup(T/R), Chips(G), OptionCards(G), Button(T/A/G/C/R), Buttons(T/A/G/C/R), IconButton(G), Stack(T/A/G/C/R), Tabs(A/G), Accordion(G/C), Steps(G), Carousel(G), Separator(G), TagBlock(G), Tag(A/G/C), Icon(A/G/C), EntityList, ListBlock(G), ListItem(G), Text(G), BoldText(G), IconText(G), ImageText(G), ImageTextLarge, MetricIndicatorInline(A), MetricIndicatorWithStrikethrough(A), SnippetCardBlock(G), OverviewCardBlock, ContextCardBlock(G), CompositeCardBlock, VisualCardBlock, Modal(T/G) |
+| Native | 63 | Card(T/A/G/C/R/S/F), CardHeader(T/A/G/C/R/F), TextContent(T/A/G/C/R/S/F), MarkDownRenderer(G), Callout(T/A/G/C/R), TextCallout(G), Image(G), ImageBlock(G), ImageGallery, CodeBlock(G), InlineHeader(G), Table(T/A/R), EditableTable(G/C), BarChart(T/A), LineChart(A), AreaChart(G), RadarChart(G), HorizontalBarChart(G), PieChart(G), RadialChart(G), SingleStackedBarChart(G), ScatterChart(G), Form(T/A/G/C), FormControl(T/A/C/R/S), Label(G), Input(T/A/C/S/F), TextArea(G), Select(T/A/C/R), DatePicker, Slider(T/A/S), CheckBoxGroup(T/C), RadioGroup(G), SwitchGroup(T/R), Chips(G), OptionCards(G), Button(T/A/G/C/R/S), Buttons(T/A/G/C/R/S), IconButton(G), Stack(T/A/G/C/R/S/F), Tabs(A/G), Accordion(G/C), Steps(G), Carousel(G), Separator(G), TagBlock(G), Tag(A/G/C), Icon(A/G/C), EntityList, ListBlock(G), ListItem(G), Text(G), BoldText(G), IconText(G), ImageText(G), ImageTextLarge, MetricIndicatorInline(A), MetricIndicatorWithStrikethrough(A), SnippetCardBlock(G), OverviewCardBlock, ContextCardBlock(G), CompositeCardBlock, VisualCardBlock, Modal(T/G) |
 | Partial | 0 | — none |
 | Diagnostic | 0 | — none |
 | Via parent | 19 | Col(T/A/R), Series(T/A/G), Slice, ScatterSeries(G), Point(G), SelectItem(T/A/C/R), CheckBoxItem(T/C), RadioItem(G), SwitchItem(T/R), ChipItem(G), OptionCard(G), TabItem(A/G), AccordionItem(G/C), StepsItem(G), SnippetCardItem(G), OverviewCardItem, ContextCardItem(G), CompositeCardItem, VisualCardItem |
 
-Scene suffixes (generated by scanning the demo program sources): (A) analyst scene, (C) contract scene, (R) refund scene, (G) gallery scene, (T) travel scene. No suffix means the component appears in no demo scene.
+Scene suffixes (generated from demo sources): (S) Side A, (A) Analyst, (R) Refund, (C) Contract, (G) Gallery, (T) Travel, (F) Host functions. No suffix means no example uses this component. Host extensions are not counted in the stock catalog.
 
 Partial gaps (verbatim from `registry.rs` notes):
 <!-- coverage:generated:end -->
@@ -541,14 +590,9 @@ from the component classes above.
 
 ## macOS packaging
 
-These scripts were prepared and fixture-tested on Linux (including the
-toolchain version gate in `scripts/preflight-test.sh`). For this
-round they were also run end-to-end on an M1 Mac: the locked release
-build, `.app` bundling and ad-hoc signing succeed, and the packaged
-binary renders the scenes offscreen (`--snap`). An interactive
-windowed session on that Mac is still the deciding check for the
-Cocoa event loop itself (the headless Runtime models the wake
-contract; it is not the Cocoa loop). `xcrun metal` is not required for
+The locked Apple Silicon build, ad-hoc signing, and native window have
+been tested on an M1 Mac. For Rune's offscreen captures, use the debug
+commands under **Run**, not the packaged release. `xcrun metal` is not required for
 the app build — Rune embeds committed `.metallib` files (its build
 script only warns when they are stale); the offline Metal compiler
 is only needed to regenerate Rune shader libraries.
@@ -559,12 +603,12 @@ scripts/package-macos.sh      # builds (locked), bundles .app, ad-hoc signs
 ```
 
 `package-macos.sh` refuses to run off macOS, targets the host arch by
-default (`--arch arm64|x86_64`), stages `dist/RuneIncidentDesk.app`
+default (`--arch arm64|x86_64`), stages `dist/OpenUIRune.app`
 with the offline demo program, notices and fixture photo, and mirrors
 the Info.plist shape Rune's own `scripts/mac-app` writes
 (LSMinimumSystemVersion 13.0). The bundle is ad-hoc signed, **not**
 notarized (no credentials, no paid services): first launch needs
-right-click → Open or `xattr -dr com.apple.quarantine`.
+right-click → Open or approval under System Settings → Privacy & Security.
 
 ## Limitations / not yet
 
@@ -604,7 +648,7 @@ right-click → Open or `xattr -dr com.apple.quarantine`.
   from documented shapes and tokens — see their registry notes; and
   Markdown links never auto-open (a click is recorded for the host
   through the URL allowlist). SVG `<text>` does not render (see above).
-- macOS/Windows/GPU windows: exercised on an M1 Mac for this round
+- GPU windows: exercised on an M1 Mac for this round
   (packaged build + headless `--snap` captures); other platforms
   rely on the headless Runtime tests.
 
@@ -639,7 +683,7 @@ app wake pending at steady state the loop has nothing to turn on —
 locked-vs-unlocked CPU on a real Mac is still the deciding check.
 
 While the replay streams, **Space** pauses/resumes it, **→** steps one
-chunk, **`1`-`6`** switch scene (analyst/contract/refund/gallery/travel/functions), **`s`** toggles the source pane, and **`r`** restarts the
+chunk, **`0`–`6`** switch scene (studio/analyst/refund/contract/gallery/travel/functions), **`s`** toggles the source pane, and **`r`** restarts the
 current replay (also header buttons) — only for keys the focused control
 does not handle: typing Space into a text field still types a space
 (`space_types_in_focused_field_and_only_pauses_when_unfocused`).

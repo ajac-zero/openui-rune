@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build Rune — Incident Desk (binary: travel-workbench) into a macOS .app bundle.
+# Build OpenUI × Rune (binary: travel-workbench) into a macOS .app bundle.
 #
 # Run this ON a Mac (it refuses elsewhere). It builds from the pinned
-# Cargo.lock, stages RuneIncidentDesk.app/Contents/{MacOS,Resources},
+# Cargo.lock, stages OpenUIRune.app/Contents/{MacOS,Resources},
 # writes an Info.plist in the same shape Rune's own scripts/mac-app
 # uses, and ad-hoc signs the bundle (override with MAC_APP_SIGN).
 # No notarization, no App Store submission, no credentials.
@@ -44,8 +44,7 @@ done
 
 if [ "$(uname -s)" != "Darwin" ]; then
     echo "error: this script must run on macOS (got $(uname -s))." >&2
-    echo "It was prepared and reviewed on Linux; the macOS build itself is" >&2
-    echo "unverified until run on a real Mac. See scripts/preflight-macos.sh." >&2
+    echo "See scripts/preflight-macos.sh to check the Mac prerequisites." >&2
     exit 2
 fi
 
@@ -117,7 +116,7 @@ cargo build --release --locked --offline -p travel-workbench --target "$TARGET"
 BIN="target/$TARGET/release/travel-workbench"
 [ -x "$BIN" ] || { echo "error: built binary missing at $BIN" >&2; exit 2; }
 
-APP="dist/RuneIncidentDesk.app"
+APP="dist/OpenUIRune.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/travel-workbench"
@@ -140,8 +139,8 @@ cp crates/travel-workbench/fixtures/test-photo.png "$APP/Contents/Resources/"
 # Add on a nonexistent path succeeds, plutil -lint PASS), and the
 # .app dir was rm -rf'd and recreated above, so just Add directly.
 PLIST="$APP/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Add :CFBundleName string Rune Incident Desk" "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Rune Incident Desk" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleName string OpenUI × Rune" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string OpenUI × Rune" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string dev.local.openui-rune.incidentdesk" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string travel-workbench" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$PLIST"
@@ -158,10 +157,9 @@ echo ""
 echo "built: $APP"
 file "$APP/Contents/MacOS/travel-workbench" || true
 echo ""
-echo "First run (unsigned ad-hoc build, not notarized):"
+echo "First run (ad-hoc signed by default, not notarized):"
 echo "  right-click $APP -> Open (choose Open in the Gatekeeper dialog)"
-echo "The app opens on the keyless deterministic replay. For the local"
-echo "network demo, in another terminal from the repo root:"
-echo "  cargo build -p travel-workbench --bin fixture_server && ./target/debug/fixture_server --port 18765"
-echo "  ./target/release/travel-workbench --url http://127.0.0.1:18765/sse"
-echo "(adjust the binary path for the --target triple you built)."
+echo "The app opens on Side A, a local OpenUI Lang replay."
+echo "For HTTP / SSE, run this command from the repo root:"
+echo "  ./target/$TARGET/release/fixture_server --port 18765"
+echo "Then open HTTP / SSE in the app and click Connect."

@@ -6,6 +6,7 @@
 //! Loopback only; no external network, no credentials, no model.
 //!
 //! Routes:
+//! - /studio/raw, /studio/sse — Side A (with patch over SSE).
 //! - `GET /raw`       chunked raw UTF-8 program (one chunk boundary is
 //!   deliberately inside a multibyte character).
 //! - `GET /sse`       SSE JSON-envelope deltas, heartbeat comments,
@@ -125,6 +126,17 @@ fn handle(mut stream: TcpStream) {
         .to_string();
     match path.as_str() {
         "/raw" => serve_raw(&mut stream, program::PROGRAM),
+        "/studio/raw" => serve_raw(&mut stream, include_str!("../studio/side-a.oui")),
+        // Use small deltas on the short studio program so typing
+        // during a real loopback stream is practical.
+        "/studio/sse" => serve_sse_events(
+            &mut stream,
+            sse_chunks(
+                include_str!("../studio/side-a.oui"),
+                include_str!("../studio/press.oui"),
+                36,
+            ),
+        ),
         "/analyst/raw" => serve_raw(&mut stream, analyst_program::ANALYST_PROGRAM),
         "/contract/raw" => serve_raw(&mut stream, contract_program::CONTRACT_PROGRAM),
         "/refund/raw" => serve_raw(&mut stream, refund_program::REFUND_PROGRAM),
@@ -311,12 +323,17 @@ fn serve_raw(stream: &mut TcpStream, source: &str) {
 }
 
 fn sse_events_for(src: &str, edit_patch: &str) -> Vec<String> {
+    sse_chunks(src, edit_patch, 900)
+}
+
+fn sse_chunks(src: &str, edit_patch: &str, chunk_size: usize) -> Vec<String> {
+    assert!(chunk_size >= 4);
     // 1) JSON-envelope deltas carrying the full program in pieces,
     // 2) a heartbeat comment, 3) an edit event, 4) named done.
     let mut evs = Vec::new();
     let mut at = 0;
     while at < src.len() {
-        let mut end = (at + 900).min(src.len());
+        let mut end = (at + chunk_size).min(src.len());
         while !src.is_char_boundary(end) {
             end -= 1;
         }

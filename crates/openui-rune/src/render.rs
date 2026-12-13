@@ -185,7 +185,20 @@ pub fn render_root_layered_with_width<S: HostState + 'static>(
     dark: bool,
     width: f32,
 ) -> (El, Vec<El>) {
-    let pal = Palette::new(dark);
+    render_with(state, width, &Palette::new(dark), &|_, _| None)
+}
+
+/// Render the evaluated document with an app palette and optional native
+/// leaves declared in the host's LibrarySpec. The callback gets evaluated
+/// props and the stable scoped key; it cannot override built-in handlers.
+/// Return None for unrecognized names to retain the usual diagnostic.
+/// Nothing is global: two panes may have different libraries and skins.
+pub fn render_with<S: HostState + 'static>(
+    state: &S,
+    width: f32,
+    pal: &Palette,
+    leaf: &dyn Fn(&Element, &str) -> Option<El>,
+) -> (El, Vec<El>) {
     let ui = state.openui_ref();
     let fields: HashMap<String, FieldInstance> = ui
         .controller
@@ -195,13 +208,14 @@ pub fn render_root_layered_with_width<S: HostState + 'static>(
         .collect();
     let layer = Rc::new(RefCell::new(Vec::new()));
     let mut vp = Viewport {
+        leaf,
         form: None,
         fields,
         layer: layer.clone(),
         width,
     };
     let base = match ui.controller.tree() {
-        Some(root) => render_node::<S>(root, &pal, ui, "root", &mut vp),
+        Some(root) => render_node::<S>(root, pal, ui, "root", &mut vp),
         None => rune_el().size(1.0, 1.0),
     };
     let drained = std::mem::take(&mut *layer.borrow_mut());
@@ -209,7 +223,8 @@ pub fn render_root_layered_with_width<S: HostState + 'static>(
 }
 
 #[derive(Clone)]
-struct Viewport {
+struct Viewport<'a> {
+    leaf: &'a dyn Fn(&Element, &str) -> Option<El>,
     form: Option<String>,
     /// Canonical field instances by scoped node key (see
     /// `Controller::field_instances`).
@@ -1653,7 +1668,7 @@ fn render_rest<S: HostState + 'static>(
                 .fill(pal.accent(3).alpha(0.16))
                 .child(txt(pal, msg, type_::LABEL, pal.t.text_secondary))
         }
-        _ => diagnostic(pal, el, key),
+        _ => (vp.leaf)(el, key).unwrap_or_else(|| diagnostic(pal, el, key)),
     }
 }
 
@@ -1713,7 +1728,7 @@ fn render_text_field<S: HostState + 'static>(
         .fill(pal.t.control_off)
         .color(pal.t.text);
     if !multi {
-        input = input.single_line();
+        input = input.single_line().py(9.);
     }
     if s(el, "type") == "password" {
         input = input.secure();

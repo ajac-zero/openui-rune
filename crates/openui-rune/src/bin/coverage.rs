@@ -13,35 +13,18 @@
 //! read from the sibling demo crate (relative to this crate's
 //! manifest dir), never hand-copied.
 
-fn demo_scenes() -> Vec<(String, String)> {
-    let base = format!(
-        "{}/../../crates/travel-workbench/src",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    [
-        ("T", format!("{base}/program.rs")),
-        ("A", format!("{base}/analyst_program.rs")),
-        ("G", format!("{base}/gallery_program.rs")),
-        ("C", format!("{base}/contract_program.rs")),
-        ("R", format!("{base}/refund_program.rs")),
-    ]
-    .into_iter()
-    .map(|(tag, path)| {
-        let src = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("read demo source {path}: {e}"));
-        (tag.to_string(), src)
-    })
-    .collect()
-}
+#[path = "../registry/demo_sources.rs"]
+mod demo_sources;
 
 fn main() {
-    let owned = demo_scenes();
+    let owned = demo_sources::read();
     let scenes: Vec<(&str, &str)> = owned
         .iter()
         .map(|(t, s)| (t.as_str(), s.as_str()))
         .collect();
     let block = openui_rune::registry::coverage_markdown_with_scenes(&scenes);
-    let gallery = openui_rune::registry::gallery_markdown(&owned[2].1);
+    let (_, source) = scenes.iter().find(|(tag, _)| *tag == "G").expect("gallery");
+    let gallery = openui_rune::registry::gallery_markdown(source);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {

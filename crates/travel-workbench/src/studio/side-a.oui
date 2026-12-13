@@ -1,0 +1,25 @@
+root = Stack([sleeve, desk], "row", "2xl")
+$title = "Solstice"
+$artist = "Astra"
+$ink = "Ember"
+$tilt = [18]
+$scale = [78]
+$relief = [54]
+$pressed = false
+sleeve = RecordSleeve($title, $artist, $ink, $tilt, $scale, $relief, $pressed)
+desk = Stack([typePanel, artPanel, actions], "column", "l")
+typePanel = Card([TextContent("Record details", "large-heavy"), identity], null, "column", "l")
+identity = Stack([album, artist], "row", "m")
+album = FormControl("Album title", Input("title", "Your title", "text", null, $title))
+artist = FormControl("Artist", Input("artist", "Your name", "text", null, $artist))
+artPanel = Card([TextContent("Art direction", "large-heavy"), colors, radius, orbit, terrain], null, "column", "l")
+colors = Buttons([ember, ice, iris])
+ember = Button("Ember", Action([@Set($ink, "Ember")]), $ink == "Ember" ? "primary" : "secondary", null, "lg")
+ice = Button("Glacier", Action([@Set($ink, "Glacier")]), $ink == "Glacier" ? "primary" : "secondary", null, "lg")
+iris = Button("Iris", Action([@Set($ink, "Iris")]), $ink == "Iris" ? "primary" : "secondary", null, "lg")
+radius = Slider("scale", "discrete", 30, 100, 1, [78], "Planet size", null, $scale)
+orbit = Slider("tilt", "discrete", -35, 35, 1, [18], "Ring angle", null, $tilt)
+terrain = Slider("relief", "discrete", 0, 100, 1, [54], "Mountain height", null, $relief)
+actions = Buttons([remix, reset])
+remix = Button("Remix", Action([@Set($ink, $ink == "Ember" ? "Glacier" : $ink == "Glacier" ? "Iris" : "Ember"), @Set($tilt, [0 - $tilt[0]]), @Set($scale, [130 - $scale[0]])]), "secondary", null, "lg")
+reset = Button("Reset", Action([@Reset($ink, $tilt, $scale, $relief, $pressed)]), "tertiary", null, "lg")

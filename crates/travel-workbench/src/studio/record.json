@@ -1,0 +1,14 @@
+{
+  "type": "object",
+  "description": "A square record jacket with a procedurally printed world and an optional vinyl preview. Tilt, scale and relief take single-thumb slider arrays.",
+  "properties": {
+    "title": { "type": "string" },
+    "artist": { "type": "string" },
+    "ink": { "type": "string", "enum": ["Ember", "Glacier", "Iris"] },
+    "tilt": { "type": "array" },
+    "scale": { "type": "array" },
+    "relief": { "type": "array" },
+    "pressed": { "type": "boolean" }
+  },
+  "required": ["title", "artist", "ink", "tilt", "scale", "relief", "pressed"]
+}

@@ -1,0 +1,2 @@
+actions = Buttons([press, remix, reset])
+press = Button($pressed ? "Back to sleeve" : "Press vinyl", Action([@Set($pressed, $pressed ? false : true)]), "primary", null, "lg")

@@ -1,11 +1,6 @@
-//! Travel-planning workbench: a deterministic, keyless replay of a model
-//! streaming OpenUI Lang by default, or the same renderer fed over real
-//! HTTP (raw or SSE) from a host-configured endpoint. The left pane is
-//! the native Rune UI produced by the `openui-rune` renderer; the right
-//! pane shows the exact OpenUI source arriving so far. The bundled
-//! fixture server is synthetic source over real localhost transport —
-//! never a live model. Fetches are answered by a fixed host tool
-//! (`trip_data` in program.rs).
+//! Keyless OpenUI Lang → native Rune. Side A opens on a record
+//! sleeve designer. The case study, gallery and developer scenes
+//! share its replay engine and optional HTTP / SSE transport.
 
 mod analyst_program;
 mod contract_program;
@@ -13,6 +8,7 @@ mod functions_program;
 mod gallery_program;
 mod program;
 mod refund_program;
+mod studio;
 
 use openui_rune::transport::{
     StreamConfig, StreamFormat, TransportEvent, TransportHandle, start_stream,
@@ -37,18 +33,12 @@ enum Mode {
     Network,
 }
 
-/// The six bundled demo programs. All stream through the identical
-/// replay path; only the OpenUI source (and its host tools) differs.
-/// Keys 1–3 are the headline use cases (Analyst / Contract review /
-/// Refund operator), key 4 is the Gallery developer showcase, key 5
-/// the retained Travel scene, key 6 the small custom-functions
-/// example (extended library + host registrations, replay-only).
-/// Analyst is the first-launch default. (The former Ops dashboard
-/// scene is superseded by Analyst; `--program ops` and the
-/// `/ops/raw` + `/ops/sse` fixture routes remain as aliases.)
+/// Replay and network documents use the same view and input path.
+/// The controller is scene-specific only for extended libraries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum DemoScene {
     #[default]
+    Studio,
     Analyst,
     Contract,
     Refund,
@@ -59,8 +49,9 @@ enum DemoScene {
 
 impl DemoScene {
     #[allow(dead_code)] // exercised by the stream tests
-    fn all() -> [DemoScene; 6] {
+    fn all() -> [DemoScene; 7] {
         [
+            DemoScene::Studio,
             DemoScene::Analyst,
             DemoScene::Contract,
             DemoScene::Refund,
@@ -71,6 +62,7 @@ impl DemoScene {
     }
     fn program(self) -> &'static str {
         match self {
+            DemoScene::Studio => studio::PROGRAM,
             DemoScene::Analyst => analyst_program::ANALYST_PROGRAM,
             DemoScene::Contract => contract_program::CONTRACT_PROGRAM,
             DemoScene::Refund => refund_program::REFUND_PROGRAM,
@@ -81,6 +73,7 @@ impl DemoScene {
     }
     fn edit_patch(self) -> &'static str {
         match self {
+            DemoScene::Studio => studio::PATCH,
             DemoScene::Analyst => analyst_program::ANALYST_EDIT_PATCH,
             DemoScene::Contract => contract_program::CONTRACT_EDIT_PATCH,
             DemoScene::Refund => refund_program::REFUND_EDIT_PATCH,
@@ -91,6 +84,7 @@ impl DemoScene {
     }
     fn label(self) -> &'static str {
         match self {
+            DemoScene::Studio => "Side A",
             DemoScene::Analyst => "Analyst",
             DemoScene::Contract => "Contract review",
             DemoScene::Refund => "Refund operator",
@@ -101,6 +95,7 @@ impl DemoScene {
     }
     fn key(self) -> &'static str {
         match self {
+            DemoScene::Studio => "scene-studio",
             DemoScene::Analyst => "scene-analyst",
             DemoScene::Contract => "scene-contract",
             DemoScene::Refund => "scene-refund",
@@ -113,6 +108,7 @@ impl DemoScene {
     /// prompt → answer → interaction → update arc reads at a glance.
     fn prompt_line(self) -> &'static str {
         match self {
+            DemoScene::Studio => "Design a record sleeve for a trip through space.",
             DemoScene::Analyst => "\u{201c}Why did checkout latency spike at 14:32?\u{201d}",
             DemoScene::Contract => {
                 "\u{201c}Review Northwind Payments SLA for breach penalties.\u{201d}"
@@ -153,6 +149,7 @@ impl DemoScene {
     /// Short glyph for the collapsed (narrow-window) rail.
     fn rail_glyph(self) -> &'static str {
         match self {
+            DemoScene::Studio => "0",
             DemoScene::Analyst | DemoScene::Refund | DemoScene::Contract => "",
             DemoScene::Gallery => "\u{25a6}",
             DemoScene::Travel => "\u{2708}",
@@ -163,6 +160,7 @@ impl DemoScene {
     /// footer hint.
     fn save_label(self) -> &'static str {
         match self {
+            DemoScene::Studio => "Press vinyl",
             DemoScene::Analyst => "Save thresholds",
             DemoScene::Contract => "Sign off & close INC-2048",
             DemoScene::Refund => "Approve $84.50 refund",
@@ -175,6 +173,7 @@ impl DemoScene {
     /// `tool-not-found` hint lists these, spec §6.4).
     fn tools(self) -> &'static [&'static str] {
         match self {
+            DemoScene::Studio => &[],
             DemoScene::Analyst => &["checkout_metrics"],
             DemoScene::Contract => &["contract_review"],
             DemoScene::Refund => refund_program::REFUND_TOOLS,
@@ -186,6 +185,7 @@ impl DemoScene {
     /// Default fixture endpoint path for this scene (loopback demo).
     fn endpoint_path(self) -> &'static str {
         match self {
+            DemoScene::Studio => "/studio/sse",
             DemoScene::Analyst => "/analyst/sse",
             DemoScene::Contract => "/contract/sse",
             DemoScene::Refund => "/refund/sse",
@@ -198,6 +198,7 @@ impl DemoScene {
 }
 
 pub struct State {
+    studio: studio::Studio,
     ui: OpenUiState,
     /// Which bundled program the replay currently streams.
     scene: DemoScene,
@@ -250,8 +251,9 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         State {
+            studio: studio::Studio::default(),
             ui: OpenUiState::new(),
-            scene: DemoScene::Analyst,
+            scene: DemoScene::default(),
             phase: Phase::Idle,
             sent: 0,
             next_at: 0.0,
@@ -267,7 +269,7 @@ impl Default for State {
             staged: None,
             net_incomplete: false,
             net_prior_retained: false,
-            endpoint: TextEdit::new("http://127.0.0.1:18765/analyst/sse"),
+            endpoint: TextEdit::new("http://127.0.0.1:18765/studio/sse"),
             source_open: false,
             net_open: false,
             show_problems: false,
@@ -494,12 +496,11 @@ fn push_up_to(state: &mut State, target: usize) {
     }
 }
 
-/// The controller for a scene: the bundled library for every scene
-/// except Functions, which extends it with host-registered custom
-/// functions (spec §3.6). `policy` is host configuration and applies
-/// to either.
+/// Side A adds a native leaf; Functions adds host-registered functions.
+/// Preserve the host policy for both replay and network replacements.
 fn scene_controller(scene: DemoScene, policy: Policy) -> Controller {
     let mut c = match scene {
+        DemoScene::Studio => studio::controller(),
         DemoScene::Functions => functions_program::controller(),
         _ => Controller::new(),
     };
@@ -511,6 +512,7 @@ fn restart(state: &mut State) {
     if let Some(h) = state.transport.take() {
         h.cancel();
     }
+    state.studio.cancel_copy();
     state.net_gen += 1;
     state.mode = Mode::Replay;
     state.net_error = None;
@@ -533,10 +535,15 @@ fn restart(state: &mut State) {
     state.edit_applied = false;
 }
 
-/// Switch the bundled demo program (header toggle or `1`/`2`/`3` keys):
+/// Switch the bundled demo program (navigation or keys 0–6):
 /// the current document is discarded (drafts are per-scene) and the
 /// new program starts streaming immediately, keyless as always.
 fn switch_scene(state: &mut State, scene: DemoScene) {
+    let default_endpoint = |sc: DemoScene| format!("http://127.0.0.1:18765{}", sc.endpoint_path());
+    if state.endpoint.text == default_endpoint(state.scene) {
+        state.endpoint = TextEdit::new(default_endpoint(scene));
+        state.net_format_label = "SSE".into();
+    }
     state.scene = scene;
     restart(state);
 }
@@ -566,6 +573,7 @@ fn connect(state: &mut State) {
     if let Some(h) = state.transport.take() {
         h.cancel();
     }
+    state.studio.cancel_copy();
     state.net_gen += 1;
     let url = state.endpoint.text.trim().to_string();
     let format = endpoint_format(&url);
@@ -580,8 +588,7 @@ fn connect(state: &mut State) {
     {
         cfg.authorization = Some(auth);
     }
-    let mut staged = openui_rune::Controller::new();
-    *staged.policy_mut() = state.ui.controller.policy().clone();
+    let staged = scene_controller(state.scene, state.ui.controller.policy().clone());
     state.staged = Some(staged);
     state.transport = Some(start_stream(cfg, state.net_gen));
     state.mode = Mode::Network;
@@ -595,6 +602,7 @@ fn stop_network(state: &mut State) {
     if let Some(h) = state.transport.take() {
         h.cancel();
     }
+    state.studio.cancel_copy();
     state.net_gen += 1;
     state.staged = None;
     state.net_error = Some("cancelled by user".to_string());
@@ -746,8 +754,7 @@ fn finish_document(state: &mut State) {
 /// re-send): subject to the adoption policy, user-edited values are
 /// transplanted into it so typing/sliders/checkboxes survive.
 fn apply_final(state: &mut State, t: &str) {
-    let mut fresh = openui_rune::Controller::new();
-    *fresh.policy_mut() = state.ui.controller.policy().clone();
+    let mut fresh = scene_controller(state.scene, state.ui.controller.policy().clone());
     fresh.set_source(t, true);
     state.staged = None;
     if adoption_acceptable(&fresh, true) {
@@ -931,7 +938,7 @@ fn step_once(state: &mut State) -> bool {
 }
 
 /// Keyboard-first stream control, all mid-stream safe: `Space`
-/// pause/resume, `→` step one chunk, `1`–`6` switch scene (Act 1 Analyst /
+/// pause/resume, `→` step one chunk, `0`–`6` switch scene (Side A / Act 1 Analyst /
 /// Act 2 Refund / Act 3 Contract / Gallery / Travel / Functions, restarting that program's
 /// keyless replay), `s` toggles the source pane, `r` restart the
 /// current replay. App-level keys only arrive here when no focused
@@ -945,6 +952,10 @@ fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
     match &ev.key {
         rune::Key::Text(t) if t == " " => toggle_pause(state),
         rune::Key::Right => step_once(state),
+        rune::Key::Text(t) if t == "0" => {
+            switch_scene(state, DemoScene::Studio);
+            true
+        }
         rune::Key::Text(t) if t == "1" => {
             switch_scene(state, DemoScene::Analyst);
             true
@@ -989,7 +1000,8 @@ fn poll(state: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mutated = complete_due_mutation(state, t);
     let stepped = poll_step(state, t);
     let drained = drain_host_events(state) || mutated;
-    let changed = stepped || drained;
+    let copied = state.studio.poll_copy(state.net_gen, tx);
+    let changed = stepped || drained || copied;
     if let Some(d) = next_poll_in(state, t) {
         tx.wake_after(d);
     }
@@ -1009,7 +1021,13 @@ fn poll_step(state: &mut State, t: f64) -> bool {
             if t < state.next_at {
                 return assets_changed;
             }
-            state.next_at = t + 0.05;
+            // Give the album fields time to be used while the controls
+            // below them are still arriving. Other demos keep their cadence.
+            state.next_at = t + if state.scene == DemoScene::Studio && state.sent > 240 {
+                0.13
+            } else {
+                0.05
+            };
             let end = next_boundary(state.source(), state.sent);
             push_up_to(state, end);
             if state.sent >= state.source().len() {
@@ -1095,6 +1113,7 @@ fn net_row(state: &State, kit: &Kit, dark: bool) -> El {
         .role("textbox")
         .grow(1.0)
         .h(36.0)
+        .py(9.)
         .px(10.0)
         .fill(theme.control_off)
         .color(theme.text)
@@ -1114,6 +1133,9 @@ fn net_row(state: &State, kit: &Kit, dark: bool) -> El {
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
+    if state.scene == DemoScene::Studio {
+        return studio::view(state, cx);
+    }
     let dark = cx.system_dark();
     let t = tok::theme(dark);
     let kit = Kit::neutral(dark);
@@ -1312,6 +1334,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     .w_full()
                     .key("sidebar-title"),
             )
+            .child(scene_row(DemoScene::Studio))
             .child(scene_row(DemoScene::Analyst))
             .child(scene_row(DemoScene::Refund))
             .child(scene_row(DemoScene::Contract))
@@ -1337,6 +1360,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     .w_full()
                     .key("sidebar-title"),
             )
+            .child(scene_row(DemoScene::Studio))
             .child(
                 text("INC-2048 \u{b7} Checkout Spike")
                     .font(type_::LABEL)
@@ -1769,6 +1793,7 @@ fn init() -> State {
             i += 2;
         } else if args[i] == "--program" && i + 1 < args.len() {
             st.scene = match args[i + 1].as_str() {
+                "studio" => DemoScene::Studio,
                 "analyst" | "ops" => DemoScene::Analyst,
                 "contract" => DemoScene::Contract,
                 "refund" => DemoScene::Refund,
@@ -1781,9 +1806,10 @@ fn init() -> State {
             i += 1;
         }
     }
-    if st.scene == DemoScene::Functions {
-        // CLI-selected functions scene: swap in its extended-library
-        // controller (registrations included) before the first frame.
+    if st.scene == DemoScene::Studio {
+        st.next_at = 0.12;
+    }
+    if matches!(st.scene, DemoScene::Studio | DemoScene::Functions) {
         let policy = st.ui.controller.policy().clone();
         st.ui.controller = scene_controller(st.scene, policy);
     }
@@ -1949,6 +1975,11 @@ fn scene_modal(s: &mut State) {
 fn main() {
     rune::run(AppSpec::<State> {
         scenes: &[
+            ("studio-streaming", studio::streaming),
+            ("studio-complete", studio::complete),
+            ("studio-edited", studio::edited),
+            ("studio-vinyl", studio::vinyl),
+            ("studio-source", studio::source),
             ("start", scene_idle as fn(&mut State)),
             ("streaming", scene_streaming as fn(&mut State)),
             ("complete", scene_complete as fn(&mut State)),
@@ -1985,9 +2016,10 @@ fn main() {
             ("gallery-complete", scene_gallery_complete as fn(&mut State)),
             ("gallery-edited", scene_gallery_edited as fn(&mut State)),
         ],
+        setup: Some(studio::setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("Rune — Incident Desk", (1280.0, 800.0), init, view)
+        ..AppSpec::new("OpenUI × Rune", (1280.0, 800.0), init, view)
     });
 }
 
@@ -1995,6 +2027,8 @@ fn main() {
 mod tests {
     use super::*;
     use rune::{Env, Runtime};
+
+    mod side_a;
 
     #[test]
     fn program_parses_and_renders_complete() {
@@ -2150,9 +2184,7 @@ mod tests {
 
     fn replay_runtime() -> Runtime<State> {
         let mut s = init();
-        s.scene = DemoScene::Travel;
-        // Most interaction tests drive the travel program; pin it
-        // explicitly now that Analyst is the first-launch default.
+        // Most interaction tests drive the travel program.
         s.scene = DemoScene::Travel;
         restart(&mut s);
         s.next_at = 0.4;
@@ -4946,6 +4978,8 @@ mod tests {
             String::from_utf8_lossy(&bytes).into_owned()
         };
         for (path, needle) in [
+            ("/studio/raw", "RecordSleeve"),
+            ("/studio/sse", "Press vinyl"),
             ("/analyst/raw", "Why did checkout latency spike?"),
             ("/analyst/sse", "checkout_metrics"),
             ("/contract/raw", "Northwind Payments LLP"),

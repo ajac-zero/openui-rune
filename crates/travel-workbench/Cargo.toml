@@ -3,7 +3,7 @@ name = "travel-workbench"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Travel-planning workbench demo built on openui-rune"
+description = "Native streaming showcase for openui-rune, including the Side A record studio"
 
 [dependencies]
 openui-rune = { path = "../openui-rune" }
