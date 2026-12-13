@@ -1,1 +1,1 @@
-github.com/thesysdev/openui spec/fixtures/1.0 at 2d9a646f00181f2ce7f0efb03919c5d156b18423 (2026-12-02), MIT (LICENSE).
+github.com/thesysdev/openui spec/fixtures/1.0 at d347e541969ff2757e9f699977e5177bbfa3eb97, MIT (LICENSE). Corpus verified byte-identical to that pin (58 program + 1 validation + 12 interaction cases); language.md at that pin is 1.1, fixtures remain the 1.0 corpus (see tests/spec_1_1.rs for the 1.1 supplement).

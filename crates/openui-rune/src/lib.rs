@@ -8,16 +8,19 @@
 //! commit never clobbers typing or focus (see [`OpenUiState::sync_edits`]).
 
 pub mod assets;
+pub mod datasources;
 pub mod icons;
+pub mod prompt;
 pub mod registry;
 pub mod render;
 pub mod transport;
+pub mod validate;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use openui_lang::runtime::{Effect, Runtime, ToolError};
-use openui_lang::{Element, Library, Problem, Stream, Value};
+use openui_lang::runtime::{Effect, HostFunction, Runtime, ToolError};
+use openui_lang::{Element, Library, Map, Problem, Stream, Value};
 use rune::TextEdit;
 
 /// LibrarySpec JSON for the 82-component catalog derived from the pinned
@@ -201,6 +204,10 @@ pub struct Controller {
     /// Host-supplied clock (ms), monotonic-max; passed to the runtime
     /// on delivery so refresh scheduling and `read_at` see real time.
     clock_ms: u64,
+    /// Host implementations of library functions (spec §3.6), kept so a
+    /// `restart` (fresh runtime) re-registers them. Applied to the
+    /// runtime on registration and on restart.
+    functions: HashMap<String, HostFunction>,
     /// Serialized last problem report handed out by
     /// [`Controller::take_problem_report`] (spec §8.3 change-only
     /// emission). `None` means nothing emitted yet for this document.
@@ -236,6 +243,7 @@ impl Controller {
             assets: assets::AssetStore::default(),
             generation: 0,
             clock_ms: 0,
+            functions: HashMap::new(),
             last_report_key: None,
         }
     }
@@ -243,10 +251,9 @@ impl Controller {
     /// A controller over a host-supplied [`Library`] (custom components,
     /// functions and actions from the host's own LibrarySpec, spec
     /// prompt.md §2). Custom actions reach the host as
-    /// [`HostEvent::Custom`]; custom `@functions` are evaluated by the
-    /// pinned runtime only through its internal host hook, which the
-    /// pinned `Runtime` does not expose — they evaluate to null with a
-    /// `runtime-error` problem (documented residual gap, see README).
+    /// [`HostEvent::Custom`]; custom `@functions` reach the host through
+    /// [`Controller::register_function`] (unregistered ones evaluate to
+    /// null with a `runtime-error` problem, spec §3.6).
     pub fn with_library(lib: Arc<Library>) -> Controller {
         Controller {
             runtime: Runtime::new(lib.clone()),
@@ -268,6 +275,7 @@ impl Controller {
             assets: assets::AssetStore::default(),
             generation: 0,
             clock_ms: 0,
+            functions: HashMap::new(),
             last_report_key: None,
         }
     }
@@ -279,6 +287,11 @@ impl Controller {
     /// Used when a new network response supersedes the previous one.
     pub fn restart(&mut self) {
         self.runtime = Runtime::new(self.lib.clone());
+        // Host function registrations survive a restart (they belong to
+        // the host/library pairing, not to one document).
+        for (name, f) in &self.functions {
+            let _ = self.runtime.register_function(name, f.clone());
+        }
         self.stream = Stream::new();
         self.source.clear();
         self.chunks = 0;
@@ -301,6 +314,19 @@ impl Controller {
         // was already empty (unchanged lists are never re-emitted).
         // Resetting it here would re-emit an unchanged empty list on
         // every restart.
+    }
+
+    /// Like [`Controller::with_library`], but the LibrarySpec is first
+    /// validated against prompt.md §3 (`validate::library_from_text_checked`
+    /// semantics on an already-compiled library): on any violation the
+    /// constructor refuses and returns the §3 errors instead.
+    pub fn with_library_checked(lib: Arc<Library>) -> Result<Controller, Vec<String>> {
+        let errors = validate::validate_library(&lib);
+        if errors.is_empty() {
+            Ok(Controller::with_library(lib))
+        } else {
+            Err(errors)
+        }
     }
 
     pub fn with_policy(policy: Policy) -> Controller {
@@ -378,6 +404,51 @@ impl Controller {
 
     pub fn library(&self) -> &Library {
         &self.lib
+    }
+
+    /// Data provenance for the current parse: per component/prop, the
+    /// queries, intermediate statements (`via`, with formulas), and
+    /// `$variables` it reads. See [`datasources`].
+    pub fn data_sources(&self) -> Option<datasources::ProgramSources> {
+        datasources::data_sources(self.runtime.parsed(), &self.lib)
+    }
+
+    /// Registers (or replaces) the host implementation of a library
+    /// function declared in this controller's [`Library`] (spec §3.6:
+    /// pure, synchronous; the runtime may call it any number of times,
+    /// in any order, on every streamed update). `f` receives checked
+    /// arguments keyed by param name; returning `Err` makes the call
+    /// evaluate to null and reports `runtime-error` attributed to the
+    /// prop being evaluated. Built-in, reserved (`Query`/`Mutation`/
+    /// `Action`), component, action, and undeclared names are refused
+    /// with the reason. Registrations are per-controller (isolated)
+    /// and survive [`Controller::restart`].
+    pub fn register_function<F>(&mut self, name: &str, f: F) -> Result<(), String>
+    where
+        F: Fn(&Map) -> Result<Value, String> + Send + Sync + 'static,
+    {
+        let arc: HostFunction = Arc::new(f);
+        self.runtime.register_function(name, arc.clone())?;
+        self.functions.insert(name.to_string(), arc);
+        // The retained tree was evaluated without this implementation;
+        // re-evaluate so the next `tree()` shows the host values.
+        self.refresh_tree();
+        Ok(())
+    }
+
+    /// Drops a registered implementation. Returns whether one existed.
+    pub fn unregister_function(&mut self, name: &str) -> bool {
+        self.functions.remove(name);
+        let was = self.runtime.unregister_function(name);
+        if was {
+            self.refresh_tree();
+        }
+        was
+    }
+
+    /// Whether an implementation is registered for `name`.
+    pub fn has_function(&self, name: &str) -> bool {
+        self.functions.contains_key(name)
     }
 
     pub fn source(&self) -> &str {

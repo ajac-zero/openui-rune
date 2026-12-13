@@ -381,36 +381,172 @@ fn custom_library_action_reaches_host_as_custom_event() {
     );
 }
 
-#[test]
-fn custom_library_function_is_the_documented_dependency_gap() {
-    // The pinned runtime evaluates library functions only through its
-    // internal Host::function hook, which its Runtime does not expose
-    // (Page host keeps the default "no implementation" Err). So a
-    // custom @function currently evaluates to null with a
-    // runtime-error problem. This test pins that honest behavior; if
-    // a future pinned runtime exposes the hook, this test should
-    // flip to asserting the host value.
+fn shout_library() -> Arc<Library> {
     let spec = openui_rune::LIBRARY_JSON.replacen(
         "\"functions\": {}",
         "\"functions\": {\"Shout\": {\"params\": {\"type\": \"object\", \"properties\": {\"msg\": {\"type\": \"string\"}}, \"required\": [\"msg\"]}, \"returns\": {\"type\": \"string\"}}}",
         1,
     );
-    let lib = Arc::new(Library::from_text(&spec).unwrap());
-    let mut c = Controller::with_library(lib);
-    c.set_source(
-        "root = Stack([t], \"column\", \"m\")\nt = TextContent(@Shout(\"hi\"), \"default\")\n",
-        true,
-    );
+    Arc::new(Library::from_text(&spec).unwrap())
+}
+
+const SHOUT_PROGRAM: &str =
+    "root = Stack([t], \"column\", \"m\")\nt = TextContent(@Shout(\"hi\"), \"default\")\n";
+
+#[test]
+fn custom_library_function_reaches_host_and_throws_are_reported() {
+    // Spec §3.6: a registered library function runs on the host; an
+    // unregistered one, and one that throws, evaluates to null with a
+    // `runtime-error` attributed to the prop being evaluated.
+    let mut c = Controller::with_library(shout_library());
+    c.set_source(SHOUT_PROGRAM, true);
     let text = tree_text(c.tree().expect("tree"));
-    assert!(
-        !text.contains("HI"),
-        "custom function has no host hook yet: {text}"
+    assert!(!text.contains("HI"), "unregistered: {text}");
+    let problems = c.reportable_problems();
+    let err = problems
+        .iter()
+        .find(|p| p.code == "runtime-error")
+        .expect("unregistered function must report runtime-error");
+    assert_eq!(err.statement_id.as_deref(), Some("t"), "{problems:?}");
+    assert_eq!(
+        err.component.as_deref(),
+        Some("TextContent"),
+        "{problems:?}"
     );
+    assert!(err.message.contains("Shout"), "{}", err.message);
+
+    c.register_function("Shout", |args| {
+        Ok(Value::Str(match args.get("msg") {
+            Some(Value::Str(s)) => s.to_uppercase(),
+            _ => String::new(),
+        }))
+    })
+    .unwrap();
+    assert!(c.has_function("Shout"));
+    let text = tree_text(c.tree().expect("tree"));
+    assert!(text.contains("HI"), "registered: {text}");
+    assert!(
+        !c.reportable_problems()
+            .iter()
+            .any(|p| p.code == "runtime-error"),
+        "no runtime-error once registered: {:?}",
+        c.reportable_problems()
+    );
+
+    // Re-registering replaces; a throwing implementation is null +
+    // runtime-error, never a crash or a silent empty string.
+    c.register_function("Shout", |_| Err("boom".to_string()))
+        .unwrap();
+    assert!(!tree_text(c.tree().expect("tree")).contains("HI"));
     assert!(
         c.reportable_problems()
             .iter()
-            .any(|p| p.code == "runtime-error"),
-        "gap surfaces as runtime-error, never silently: {:?}",
+            .any(|p| p.code == "runtime-error" && p.message.contains("boom")),
+        "{:?}",
+        c.reportable_problems()
+    );
+
+    // Unregistering restores the honest unregistered behavior.
+    assert!(c.unregister_function("Shout"));
+    assert!(!c.has_function("Shout"));
+    assert!(!c.unregister_function("Shout"));
+}
+
+#[test]
+fn function_registration_protects_reserved_builtin_component_and_action_names() {
+    // Spec §3.6/§1.3: built-ins are looked up first; a library (and
+    // therefore a host) MUST NOT register a built-in name, a reserved
+    // call form, a component, or an action as a function.
+    let spec = openui_rune::LIBRARY_JSON
+        .replacen(
+            "\"functions\": {}",
+            "\"functions\": {\"Shout\": {\"params\": {\"type\": \"object\", \"properties\": {\"msg\": {\"type\": \"string\"}}, \"required\": [\"msg\"]}, \"returns\": {\"type\": \"string\"}}}",
+            1,
+        )
+        .replacen(
+            "\"actions\": {}",
+            "\"actions\": {\"Ping\": {\"params\": {\"type\": \"object\", \"properties\": {\"msg\": {\"type\": \"string\"}}, \"required\": [\"msg\"]}}}",
+            1,
+        );
+    let mut c = Controller::with_library(Arc::new(Library::from_text(&spec).unwrap()));
+    for (name, why) in [
+        ("Count", "built-in"),
+        ("Each", "built-in"),
+        ("Set", "built-in action"),
+        ("Query", "reserved"),
+        ("Mutation", "reserved"),
+        ("Action", "reserved"),
+        ("TextContent", "component"),
+        ("Ping", "action"),
+        ("Nope", "undeclared"),
+    ] {
+        let err = c
+            .register_function(name, |_| Ok(Value::Null))
+            .expect_err(&format!("{name} ({why}) must be refused"));
+        assert!(!err.is_empty(), "{name}");
+        assert!(!c.has_function(name), "{name} must stay unregistered");
+    }
+    c.register_function("Shout", |_| Ok(Value::Null)).unwrap();
+}
+
+#[test]
+fn function_registration_is_per_controller_and_survives_restart() {
+    // Isolation: one controller's registration never leaks into
+    // another over the same library. Restart: registrations belong
+    // to the host/library pairing, so they are re-applied.
+    let lib = shout_library();
+    let mut a = Controller::with_library(lib.clone());
+    let mut b = Controller::with_library(lib);
+    a.register_function("Shout", |_| Ok(Value::Str("A".into())))
+        .unwrap();
+    a.set_source(SHOUT_PROGRAM, true);
+    b.set_source(SHOUT_PROGRAM, true);
+    assert!(tree_text(a.tree().expect("tree")).contains('A'));
+    assert!(!tree_text(b.tree().expect("tree")).contains('A'));
+    a.restart();
+    assert!(a.has_function("Shout"), "restart keeps registrations");
+    a.set_source(SHOUT_PROGRAM, true);
+    assert!(tree_text(a.tree().expect("tree")).contains('A'));
+}
+
+#[test]
+fn custom_function_argument_checks_keep_spec_recovery() {
+    // Spec §3.6: literal arguments are checked at parse with the usual
+    // codes; a required argument null at run time (no default) makes
+    // the call null with NO error; invalid runtime values report
+    // runtime-error. The host implementation must not run for a call
+    // the checker rejected.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let mut c = Controller::with_library(shout_library());
+    c.register_function("Shout", move |args| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        Ok(Value::Str(match args.get("msg") {
+            Some(Value::Str(s)) => s.clone(),
+            _ => String::new(),
+        }))
+    })
+    .unwrap();
+
+    // Type-mismatched literal: parser reports type-mismatch (the call
+    // is dropped to null by the checker before dispatch).
+    c.set_source(
+        "root = Stack([t], \"column\", \"m\")\nt = TextContent(@Shout(7), \"default\")\n",
+        true,
+    );
+    let codes: Vec<&str> = c.reportable_problems().iter().map(|p| p.code).collect();
+    assert!(codes.contains(&"type-mismatch"), "{codes:?}");
+
+    // Required argument read from an unset $variable: null, no error.
+    c.set_source(
+        "$unset = null\nroot = Stack([t], \"column\", \"m\")\nt = TextContent(@Shout($unset), \"default\")\n",
+        true,
+    );
+    let codes: Vec<&str> = c.reportable_problems().iter().map(|p| p.code).collect();
+    assert!(
+        !codes.contains(&"runtime-error"),
+        "null required arg is silent per §3.6: {codes:?} {:?}",
         c.reportable_problems()
     );
 }

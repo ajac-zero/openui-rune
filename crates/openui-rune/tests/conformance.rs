@@ -339,8 +339,12 @@ fn level_one() {
             }
         }
     }
-    eprintln!("{count} cases");
-    assert!(count >= 59, "only {count} cases found");
+    // Exact corpus at thesysdev/openui@d347e54: 58 program cases
+    // (expected.json) + 1 validation case folder. Any added/removed
+    // upstream case must update this count deliberately — no case is
+    // silently skipped (every case directory runs above).
+    eprintln!("level-1: {count} cases (58 program + 1 validation at d347e54)");
+    assert_eq!(count, 59, "level-1 fixture cases found");
     assert!(
         failures.is_empty(),
         "{} of {count} cases fail:\n{}",

@@ -1,11 +1,13 @@
 # openui-rune
 
 A reusable, Rune-native renderer for streaming [OpenUI Lang](https://github.com/thesysdev/openui),
-plus five bundled demo scenes streamed through the same paths: three
+plus six bundled demo scenes streamed through the same paths: three
 headline use cases (an analyst answering “Why did checkout latency
 spike?”, a pedantic reviewer on a fictional vendor contract, and an
 operator refunding order #4821 through a real `@Run` mutation), the
-component Gallery showcase, and the retained Kyoto travel plan.
+component Gallery showcase, the retained Kyoto travel plan, and a
+small host-functions example (key `6`) exercising custom library
+functions registered by the app.
 AI answers with a native interface, not a wall of text: model output
 streams in as OpenUI source, is parsed/evaluated by a pinned Rust
 runtime, and is drawn as a real Rune element tree you can type into,
@@ -34,9 +36,10 @@ Anomaly. Third-party pins and licences: [THIRD_PARTY.md](THIRD_PARTY.md).
   stream a host-tool query answer followed by an incremental
   follow-up edit that refines the conclusion without wiping your
   threshold edits.
-- Scene buttons (or keys `1`–`5`): **Analyst** (`1`), **Contract
+- Scene buttons (or keys `1`–`6`): **Analyst** (`1`), **Contract
   review** (`2`), **Refund operator** (`3`), **Gallery** (`4`,
-  developer showcase), **Travel plan** (`5`). Each headline scene is
+  developer showcase), **Travel plan** (`5`), **Host functions**
+  (`6`, custom `@functions` registered by the host). Each headline scene is
   a prompt → useful answer → your interaction → incremental update
   arc (see [Headline scenes](#headline-scenes)); `r` restarts the
   current scene and `Space`/`→` pause/step the stream.
@@ -286,7 +289,7 @@ rebinding guarantee is claimed for allowlisted hosts.
 ## Test
 
 ```sh
-cargo test            # conformance (59 vendored upstream fixture cases; the test counts and asserts them),
+cargo test            # conformance (exact upstream corpus at d347e54: 59 level-1 + 12 interaction cases, counted and asserted; plus the 1.1 supplement),
                       # streaming splits, controller edit/validation, headless Rune interaction
 cargo fmt --check
 cargo clippy --workspace --all-targets
@@ -402,9 +405,26 @@ answer. A host completes them when it can:
 
 Custom library actions (`@Name(args)` from a host LibrarySpec) reach
 the host as `HostEvent::Custom` with params by name (spec §6.3), via
-[`Controller::with_library`] for host-supplied libraries. Custom
-library *functions* are a documented dependency gap (see
-Limitations).
+[`Controller::with_library`] for host-supplied libraries.
+
+Custom library *functions* (spec §3.6) run on the host through
+[`Controller::register_function`]: the host supplies a pure,
+synchronous implementation per declared function name; the runtime
+checks arguments against the library schema before dispatch (parse-time
+codes for literals, `runtime-error` for runtime failures), built-in /
+reserved / component / action names and non-uppercase-identifier names
+(prompt.md §3.1) are refused at registration, and a
+throwing or unregistered function evaluates to null with a
+`runtime-error` attributed to the prop being evaluated. Registrations
+are per-controller and survive `restart`. The vendored runtime carries
+one local patch for this (see THIRD_PARTY.md); the Host functions demo
+scene (key `6`) is a working keyless example.
+
+Prompt generation and data provenance are host APIs in this crate:
+[`prompt::generate_system_prompt`] builds the deterministic system
+prompt from a LibrarySpec (spec/prompt.md §4/§5), and
+[`Controller::data_sources`] reports per-component/prop provenance
+(queries, `via` statements with formulas, `$variables`).
 
 ### Problem reporting (spec §8.3)
 
@@ -518,9 +538,15 @@ and distinct bindings never exchange drafts. Validation gates only submitting
 actions (plans containing `@ToAssistant`, or a bare in-form button);
 auxiliary `@Set`/`@Reset` actions always run and record no submission.
 
-Language/runtime conformance is the pinned runtime's (59 vendored
-fixture cases, counted and asserted in `tests/conformance.rs` and
-green here) and is separate from the component classes above.
+Language/runtime conformance is the vendored runtime's: the exact
+upstream fixture corpus at thesysdev/openui@d347e54 (59 level-1 cases
+— 58 program + 1 validation — plus 12 level-2 interaction cases,
+counted and asserted in `tests/conformance.rs` /
+`tests/interactions.rs`, no case skipped), supplemented by
+`tests/spec_1_1.rs` for the 1.1 additions the 1.0 fixtures do not
+cover (fence extraction, list maths, expression defaults, query
+cycles/order, named prop types). Language conformance is separate
+from the component classes above.
 
 ## macOS packaging
 
@@ -553,18 +579,30 @@ right-click → Open or `xattr -dr com.apple.quarantine`.
 
 - No live model endpoint is bundled (any host-configured OpenAI-style
   SSE endpoint that speaks the documented envelope can be used via
-  `--url`); prompt generation and `dataSources` are upstream runtime gaps.
-- **Custom library functions have no host hook in the pinned runtime.**
-  The dependency evaluates `@functions` through its internal
-  `Host::function`, which its public `Runtime` does not expose (the
-  default implementation errors), so a custom function currently
-  evaluates to null with a `runtime-error` problem — pinned by a test
-  in `tests/host_runtime.rs` rather than hidden. Custom library
-  *actions* do work end-to-end (`HostEvent::Custom`, spec section 6.3)
-  for hosts that supply their own LibrarySpec via
-  `Controller::with_library`; the bundled library defines none.
-  Fixing custom functions needs a dependency change (expose the host
-  hook on `Runtime`).
+  `--url`).
+- Prompt generation (`prompt::generate_system_prompt`) is a faithful
+  port of upstream `generatePrompt` at d347e54: byte-parity is
+  golden-tested for representative cases (`tests/fixtures/prompt/`,
+  generated by running the TS reference). Three deliberate
+  spec-required deviations: signatures are rebuilt from the schema
+  (§2.4) instead of trusting spec strings; `$binding<…>` is stripped
+  when bindings are off (§1); and the inline-mode preamble drops the
+  code-only claim that contradicts the inline section. `data_sources`
+  provenance ids are positions in the current parse, matching the
+  reference semantics.
+- LibrarySpec authoring (`extend`/`toSpec`, prompt.md §2.7/§2.8) is
+  upstream TS tooling and out of scope for this renderer client;
+  the checked document validator is
+  `validate::library_from_text_checked` /
+  `Controller::with_library_checked` (prompt.md §3, upstream
+  `validateChatLibrary` codes). Required-before-optional ordering is
+  reported as warnings only (`validate::param_order_warnings`):
+  upstream's own catalog violates it (e.g. `SwitchItem`).
+- The Host functions scene is replay-only: it registers its functions
+  on the replay controller, so a network-fed document using the same
+  custom functions needs the host to build its controller with
+  `Controller::with_library` + `register_function` itself (the
+  fixture server has no route for this scene).
 - The legacy `Controller::resolve_fetches` signature cannot name the
   host's available tools, so its `tool-not-found` hint is empty;
   `resolve_pending`/`complete_fetch` carry the real list.
@@ -610,7 +648,7 @@ app wake pending at steady state the loop has nothing to turn on —
 locked-vs-unlocked CPU on a real Mac is still the deciding check.
 
 While the replay streams, **Space** pauses/resumes it, **→** steps one
-chunk, **`1`-`5`** switch scene (analyst/contract/refund/gallery/travel), **`s`** toggles the source pane, and **`r`** restarts the
+chunk, **`1`-`6`** switch scene (analyst/contract/refund/gallery/travel/functions), **`s`** toggles the source pane, and **`r`** restarts the
 current replay (also header buttons) — only for keys the focused control
 does not handle: typing Space into a text field still types a space
 (`space_types_in_focused_field_and_only_pauses_when_unfocused`).

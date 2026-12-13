@@ -230,6 +230,7 @@ fn level_two() {
             }
         }
     }
+    eprintln!("level-2: {count} interaction cases (exact corpus at thesysdev/openui@d347e54)");
     assert_eq!(count, 12, "interaction cases found");
     assert!(
         failures.is_empty(),
