@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build the travel-workbench demo into a macOS .app bundle.
+# Build Rune — Incident Desk (binary: travel-workbench) into a macOS .app bundle.
 #
 # Run this ON a Mac (it refuses elsewhere). It builds from the pinned
-# Cargo.lock, stages TravelWorkbench.app/Contents/{MacOS,Resources},
+# Cargo.lock, stages RuneIncidentDesk.app/Contents/{MacOS,Resources},
 # writes an Info.plist in the same shape Rune's own scripts/mac-app
 # uses, and ad-hoc signs the bundle (override with MAC_APP_SIGN).
 # No notarization, no App Store submission, no credentials.
@@ -117,7 +117,7 @@ cargo build --release --locked --offline -p travel-workbench --target "$TARGET"
 BIN="target/$TARGET/release/travel-workbench"
 [ -x "$BIN" ] || { echo "error: built binary missing at $BIN" >&2; exit 2; }
 
-APP="dist/TravelWorkbench.app"
+APP="dist/RuneIncidentDesk.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/travel-workbench"
@@ -140,9 +140,9 @@ cp crates/travel-workbench/fixtures/test-photo.png "$APP/Contents/Resources/"
 # Add on a nonexistent path succeeds, plutil -lint PASS), and the
 # .app dir was rm -rf'd and recreated above, so just Add directly.
 PLIST="$APP/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Add :CFBundleName string TravelWorkbench" "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string TravelWorkbench" "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string dev.local.openui-rune.travelworkbench" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleName string Rune Incident Desk" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Rune Incident Desk" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string dev.local.openui-rune.incidentdesk" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string travel-workbench" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string 0.1.0" "$PLIST"
