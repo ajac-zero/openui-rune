@@ -80,12 +80,15 @@ enum AssetState {
 }
 
 struct Job {
+    bundled: Option<&'static [u8]>,
     epoch: u64,
     url: String,
     policy: Policy,
 }
 
 pub(crate) struct AssetStore {
+    /// Exact host-provided asset: keys only. These survive document restarts.
+    bundled: HashMap<&'static str, &'static [u8]>,
     states: HashMap<String, AssetState>,
     /// Ready URLs in insertion order (eviction priority).
     ready_order: Vec<String>,
@@ -100,6 +103,7 @@ pub(crate) struct AssetStore {
 impl Default for AssetStore {
     fn default() -> Self {
         AssetStore {
+            bundled: HashMap::new(),
             states: HashMap::new(),
             ready_order: Vec::new(),
             needed: Vec::new(),
@@ -113,6 +117,11 @@ impl Default for AssetStore {
 }
 
 impl AssetStore {
+    pub(crate) fn register(&mut self, uri: &'static str, bytes: &'static [u8]) {
+        assert!(uri.starts_with("asset:") && bytes.len() <= MAX_IMAGE_BYTES);
+        assert!(self.bundled.insert(uri, bytes).is_none(), "duplicate asset");
+    }
+
     /// URLs referenced by the most recently observed tree.
     pub fn needed(&self) -> &[String] {
         &self.needed
@@ -158,7 +167,10 @@ impl AssetStore {
                     if job.epoch != current_epoch.load(Ordering::SeqCst) {
                         continue;
                     }
-                    let result = fetch_and_decode(&job.url, &job.policy);
+                    let result = match job.bundled {
+                        Some(bytes) => decode_image(bytes),
+                        None => fetch_and_decode(&job.url, &job.policy),
+                    };
                     let _ = res_tx.send((job.epoch, job.url, result));
                 }
             });
@@ -193,7 +205,8 @@ impl AssetStore {
             if self.states.contains_key(url) {
                 continue;
             }
-            if policy.image_url_error(url).is_some() {
+            let bundled = self.bundled.get(url.as_str()).copied();
+            if bundled.is_none() && policy.image_url_error(url).is_some() {
                 // Blocked is computed at view time; nothing to enqueue.
                 continue;
             }
@@ -203,6 +216,7 @@ impl AssetStore {
             }
             self.ensure_workers();
             let job = Job {
+                bundled,
                 epoch: self.epoch,
                 url: url.clone(),
                 policy: policy.clone(),
@@ -289,7 +303,9 @@ impl AssetStore {
     }
 
     pub fn view(&self, policy: &Policy, url: &str) -> AssetView {
-        if let Some(msg) = policy.image_url_error(url) {
+        if !self.bundled.contains_key(url)
+            && let Some(msg) = policy.image_url_error(url)
+        {
             return AssetView::Blocked(msg);
         }
         match self.states.get(url) {

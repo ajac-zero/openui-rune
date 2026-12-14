@@ -695,6 +695,21 @@ fn scene_controller(scene: DemoScene, policy: Policy) -> Controller {
         DemoScene::Analyst | DemoScene::Refund | DemoScene::Contract => desk::controller(),
         _ => Controller::new(),
     };
+    if scene == DemoScene::Travel {
+        macro_rules! photo {
+            ($name:literal) => {
+                c.register_image(
+                    concat!("asset:kyoto/", $name),
+                    include_bytes!(concat!("../../../assets/kyoto/", $name, ".jpg")),
+                );
+            };
+        }
+        photo!("inari");
+        photo!("bamboo");
+        photo!("gold");
+        photo!("market");
+        photo!("lanterns");
+    }
     *c.policy_mut() = policy;
     c
 }
@@ -1542,7 +1557,11 @@ fn generic_body(state: &State, w: f32, dark: bool) -> (El, Vec<El>, Option<Strin
         .fill(t.card)
         .child(
             text(state.visible_prompt())
-                .font(type_::BODY)
+                .font(if state.scene == DemoScene::Travel {
+                    type_::TITLE
+                } else {
+                    type_::BODY
+                })
                 .color(t.text)
                 .grow(1.0)
                 .wrap()
@@ -1606,6 +1625,11 @@ fn generic_body(state: &State, w: f32, dark: bool) -> (El, Vec<El>, Option<Strin
         state.last_event.clone()
     } else if let Some(last) = ui.submissions.last() {
         format!("Last validated submission: {last}")
+    } else if state.scene == DemoScene::Travel {
+        format!(
+            "Browse the photos, enter your email below, then press “{}”.",
+            state.scene.save_label()
+        )
     } else {
         format!("press \u{201c}{}\u{201d}", state.scene.save_label())
     };
@@ -1651,7 +1675,7 @@ fn init() -> State {
             i += 1;
         }
     }
-    if st.scene == DemoScene::Studio || st.scene.act_step().is_some() {
+    {
         let policy = st.ui.controller.policy().clone();
         st.ui.controller = scene_controller(st.scene, policy);
     }
@@ -2077,10 +2101,12 @@ mod tests {
         let dy_up = if y_of(rt) < y0 { 300.0 } else { -300.0 };
         for _ in 0..80 {
             let y = y_of(rt);
-            if (150.0..730.0).contains(&y) {
+            // The pane ends at y=808. Leave 48px for the lower half
+            // of the control; the last button cannot scroll past y=740.
+            if (150.0..760.0).contains(&y) {
                 return;
             }
-            let dy = if y >= 730.0 { dy_up } else { -dy_up };
+            let dy = if y >= 760.0 { dy_up } else { -dy_up };
             rt.wheel(500.0, 400.0, dy);
             rt.frame(1.0 / 60.0);
         }
@@ -3193,25 +3219,25 @@ mod tests {
         tap_scrolled(&mut rt, "Button@detailsBtn");
         rt.frame(1.0 / 60.0);
         assert!(
-            has_label(&rt, |n| n.starts_with("Flights land 11:40")),
+            has_label(&rt, |n| n.starts_with("Arrive at Kansai Airport at 11:40")),
             "modal content shown"
         );
         press(&mut rt, rune::Key::Escape);
         assert!(
-            !has_label(&rt, |n| n.starts_with("Flights land 11:40")),
+            !has_label(&rt, |n| n.starts_with("Arrive at Kansai Airport at 11:40")),
             "Escape closed the modal"
         );
         // Reopen and close via the content Close button (@Set false).
         tap_scrolled(&mut rt, "Button@detailsBtn");
         rt.frame(1.0 / 60.0);
         assert!(
-            has_label(&rt, |n| n.starts_with("Flights land 11:40")),
+            has_label(&rt, |n| n.starts_with("Arrive at Kansai Airport at 11:40")),
             "modal reopened"
         );
         tap(&mut rt, "Button@modalCloseBtn");
         rt.frame(1.0 / 60.0);
         assert!(
-            !has_label(&rt, |n| n.starts_with("Flights land 11:40")),
+            !has_label(&rt, |n| n.starts_with("Arrive at Kansai Airport at 11:40")),
             "Close button closed the modal"
         );
     }
@@ -4644,6 +4670,70 @@ mod tests {
                     "{stmt} canvas square at {size:?}: {canvas:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn travel_album_is_offline_interactive_and_stable_across_edits() {
+        use openui_rune::assets::AssetView;
+        let mut st = init();
+        scene_complete(&mut st);
+        let mut rt = Runtime::new(
+            st,
+            view,
+            (1240., 820.),
+            Env {
+                system_dark: true,
+                scale: 1.,
+            },
+        );
+        rt.poll = Some(poll);
+        rt.frame(0.);
+        run_hands_off(&mut rt, 2000);
+        for name in ["inari", "bamboo", "gold", "market", "lanterns"] {
+            assert!(
+                matches!(
+                    rt.state
+                        .ui
+                        .controller
+                        .asset_view(&format!("asset:kyoto/{name}")),
+                    AssetView::Ready(_)
+                ),
+                "{name} failed to decode offline"
+            );
+        }
+        assert!(has_label(&rt, |n| n.contains("Late afternoon")
+            && !n.starts_with("Show ")));
+        tap(&mut rt, "/pick#1");
+        run_hands_off(&mut rt, 100);
+        assert!(has_label(&rt, |n| n.contains("First light")
+            && !n.starts_with("Show ")));
+        rt.update(|st: &mut State, _: &mut Tx| {
+            st.ui.controller.apply_edit(program::EDIT_PATCH);
+            st.ui.sync_edits();
+        });
+        rt.frame(0.);
+        run_hands_off(&mut rt, 100);
+        assert!(has_label(&rt, |n| n.contains("Earlier start")));
+        assert!(has_label(&rt, |n| n.contains("First light")
+            && !n.starts_with("Show ")));
+    }
+
+    #[test]
+    fn travel_registration_is_exact_and_survives_controller_restart() {
+        use openui_rune::assets::AssetView;
+        let mut c = Controller::new();
+        let url = "asset:kyoto/inari";
+        assert!(matches!(c.asset_view(url), AssetView::Blocked(_)));
+        c.register_image(url, include_bytes!("../../../assets/kyoto/inari.jpg"));
+        c.restart();
+        assert!(matches!(c.asset_view(url), AssetView::Loading));
+        for unknown in [
+            "asset:kyoto/inari.jpg",
+            "asset:kyoto/../inari",
+            "file:///tmp/inari.jpg",
+        ] {
+            assert!(matches!(c.asset_view(unknown), AssetView::Blocked(_)));
         }
     }
 

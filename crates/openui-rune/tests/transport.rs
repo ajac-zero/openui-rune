@@ -169,7 +169,7 @@ fn sse_envelope_stream_with_edit_and_done() {
         .collect();
     assert_eq!(edits.len(), 1, "one edit event: {events:?}");
     assert!(
-        format!("{:?}", edits[0]).contains("Model edit applied"),
+        matches!(edits[0], TransportEvent::Edit(src) if src.trim_start().starts_with("stopTwo = CardHeader(") && src.contains("07:00 instead of 08:00")),
         "edit payload: {:?}",
         edits[0]
     );

@@ -1206,6 +1206,112 @@ fn image_place(
     }
 }
 
+/// Captioned galleries are navigable without adding application state or
+/// changing the document. The scoped node key keeps the selection stable
+/// across edits, just like Carousel.
+fn captioned_album<S: HostState + 'static>(
+    images: &[Value],
+    pal: &Palette,
+    ui: &crate::OpenUiState,
+    key: &str,
+    width: f32,
+) -> Option<El> {
+    if images.is_empty() || images.len() > 6 {
+        return None;
+    }
+    let mut photos = Vec::new();
+    for image in images {
+        let Value::Map(m) = image else { return None };
+        let (Value::Str(src), Value::Str(alt), Value::Str(caption)) =
+            (m.get("src")?, m.get("alt")?, m.get("caption")?)
+        else {
+            return None;
+        };
+        photos.push((src.as_str(), alt.as_str(), caption.as_str()));
+    }
+    let active = ui
+        .carousel
+        .get(key)
+        .copied()
+        .unwrap_or(0)
+        .min(photos.len() - 1);
+    let (src, alt, caption) = photos[active];
+    // Reserve the preview without fading a loading message over
+    // the arriving photo. Errors still use the normal policy panel.
+    let preview_key = format!("{key}/preview");
+    let preview = if matches!(
+        ui.controller.asset_view(src),
+        crate::assets::AssetView::Loading
+    ) {
+        col()
+            .key(preview_key)
+            .role("img")
+            .label(format!("Loading: {alt}"))
+            .radius(8.)
+            .fill(pal.t.text.alpha(0.05))
+    } else {
+        image_place(pal, ui, src, alt, &preview_key, ImgFit::Fill)
+    }
+    .w_full()
+    .h(if width < 540. { 195. } else { 244. });
+    let mut strip = row().w_full().gap(6.);
+    for (i, &(url, description, title)) in photos.iter().enumerate() {
+        let id = key.to_owned();
+        let selected = i == active;
+        // Show error details only in the large preview. A thumbnail
+        // can be narrower than a single word on a small screen.
+        let thumb_key = format!("{key}/img#{i}");
+        let thumb = if matches!(
+            ui.controller.asset_view(url),
+            crate::assets::AssetView::Ready(_)
+        ) {
+            image_place(pal, ui, url, description, &thumb_key, ImgFit::Fill)
+        } else {
+            col()
+                .key(thumb_key)
+                .radius(8.)
+                .fill(pal.accent(3).alpha(0.18))
+        }
+        .w_full()
+        .h(if width < 540. { 44. } else { 56. });
+        strip = strip.child(
+            col()
+                .key(format!("{key}/pick#{i}"))
+                .role("button")
+                .label(format!("Show {title}"))
+                .focusable(true)
+                .focus_selected(selected)
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .padding(2.)
+                .radius(10.)
+                .fill(if selected {
+                    pal.accent(0)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |st: &mut S| {
+                    st.openui().carousel.insert(id.clone(), i);
+                })
+                .child(thumb),
+        );
+    }
+    Some(
+        col()
+            .key(key.to_string())
+            .w_full()
+            .gap(8.)
+            .child(preview)
+            .child(strip)
+            .child(
+                txt(pal, caption.to_owned(), type_::LABEL, pal.t.text)
+                    .key(format!("{key}/caption"))
+                    .wrap(),
+            ),
+    )
+}
+
 fn render_image_like(pal: &Palette, ui: &crate::OpenUiState, el: &Element, key: &str) -> El {
     let src = s(el, "src");
     let alt = s(el, "alt");
@@ -1697,6 +1803,11 @@ fn render_rest<S: HostState + 'static>(
         "ImageGallery" => {
             let mut c = row().key(key.to_string()).w_full().gap(8.0).flex_wrap();
             if let Some(Value::List(imgs)) = el.props.get("images") {
+                // A short captioned album gets a large preview and an
+                // interactive strip. Bare URL lists keep the wrapping grid.
+                if let Some(album) = captioned_album::<S>(imgs, pal, ui, key, vp.width) {
+                    return album;
+                }
                 for (i, im) in imgs.iter().enumerate() {
                     let (src, alt) = match im {
                         Value::Map(m) => (

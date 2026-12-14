@@ -103,7 +103,7 @@ pub const INFO: &[ComponentInfo] = &[
         name: "ImageGallery",
         support: Native,
         props: &["images"],
-        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, loopback http when the host opts in, or embedded data: URIs under the same caps); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); thumbnails in a wrapping row",
+        notes: "raster (PNG/JPEG/GIF/WebP/BMP) and SVG pixels fetched and decoded off-thread under host policy (https host allowlist, loopback http when the host opts in, or embedded data: URIs under the same caps); loading/blocked/failed panels keep alt text; SVG via resvg/usvg — shapes, gradients and embedded raster render, SVG text elements do not (no font stack loaded); wrapping thumbnails or a selectable preview for up to six captioned images",
     },
     ComponentInfo {
         name: "CodeBlock",

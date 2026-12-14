@@ -90,3 +90,15 @@
 
 The five `[patch.crates-io]` entries point at the same Rune git rev
 (their vendored forks live inside the Rune repo). No other patches.
+
+## Kyoto travel photography
+
+These five photographs are embedded in the Travel demo, not covered by the
+code license. Each was cropped, resized and JPEG-compressed; each derivative
+retains the license linked beside it. Originals via Wikimedia Commons:
+
+- [inari.jpg](https://commons.wikimedia.org/wiki/File:Fushimi-Inari-Shrine-Senbon-Torii-2018-Luka-Peternel.jpg) — Luka Peternel, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+- [bamboo.jpg](https://commons.wikimedia.org/wiki/File:2021_Sagano_Bamboo_forest_in_Arashiyama%2C_Kyoto%2C_Japan.jpg) — Naokijp, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+- [gold.jpg](https://commons.wikimedia.org/wiki/File:Kinkakuji_%28Golden_Pavilion%29%2C_Kyoto%2C_Japan_-_34036736784.jpg) — Ray in Manila, [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/).
+- [market.jpg](https://commons.wikimedia.org/wiki/File:Tsukemono_shop_by_Gavin_Anderson_in_Nishiki_Ichiba%2C_Kyoto.jpg) — Gavin Anderson, [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/).
+- [lanterns.jpg](https://commons.wikimedia.org/wiki/File:Streets_of_Kyoto_%2852411757065%29.jpg) — Sergiy Galyonkin, [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/).

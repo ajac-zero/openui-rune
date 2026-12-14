@@ -377,6 +377,14 @@ impl Controller {
         &mut self.policy
     }
 
+    /// Register a trusted, compiled-in image before streaming a document.
+    /// Only this exact asset: identifier is resolved. No path or network
+    /// lookup is performed. The usual worker decode and cache limits apply.
+    /// Panics on duplicate keys, other schemes or oversized blobs.
+    pub fn register_image(&mut self, uri: &'static str, bytes: &'static [u8]) {
+        self.assets.register(uri, bytes);
+    }
+
     /// Snapshot of one image URL for the renderer: blocked by policy,
     /// still loading, ready pixels, or a secret-free failure.
     pub fn asset_view(&self, url: &str) -> assets::AssetView {
