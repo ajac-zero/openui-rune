@@ -3,13 +3,11 @@
 mod paper;
 mod trace;
 
-use crate::showcase::{
-    InspectorOpts, extended, header, hex, icon, inspector, label, mono, skin, status_strip,
-};
+use crate::showcase::{extended, hex, icon, label, mono, skin};
 use crate::{Controller, DemoScene, Mode, Phase, State, status_line, switch_scene};
 use openui_lang::{Library, Value};
 use openui_rune::render::{ROW_STACK_MIN_WIDTH, render_with};
-use rune::{Color, Cx, El, ScrollSpec, col, el, row, text};
+use rune::{Color, El, ScrollSpec, col, el, row, text};
 use std::sync::{Arc, LazyLock};
 
 pub fn controller() -> Controller {
@@ -128,7 +126,7 @@ fn case_summary(s: &State) -> El {
         )
 }
 
-fn accent(act: DemoScene) -> Color {
+pub fn accent(act: DemoScene) -> Color {
     hex(match act {
         DemoScene::Analyst => AMBER,
         DemoScene::Refund => MINT,
@@ -251,7 +249,7 @@ fn route(s: &State, w: f32) -> El {
 /// Task guidance stays in the always-visible app strip. The
 /// retry hint is guidance, not telemetry: it appears exactly when
 /// the gateway timeout actually failed the refund.
-fn desk_hint(s: &State) -> String {
+pub fn desk_hint(s: &State) -> String {
     if s.scene == DemoScene::Refund && s.refund_failed {
         "No refund issued · turn off the timeout and try again.".into()
     } else {
@@ -265,8 +263,9 @@ fn desk_hint(s: &State) -> String {
     }
 }
 
-/// Streaming/patch beats are technical evidence and now live in the
-/// Source inspector (same strings and keys as the old player bar).
+/// Streaming/patch beats are task guidance, so they live in the
+/// generated-app area (the cue strip under the prompt), not in the
+/// neutral Source dock (same strings and keys as the old player bar).
 /// Patch arrival is not evidence of user edits: beat 2 only claims
 /// retained edits when the controller actually holds edited fields.
 fn desk_beats(s: &State) -> Option<El> {
@@ -347,20 +346,11 @@ fn desk_beats(s: &State) -> Option<El> {
     Some(col_el)
 }
 
-fn desk_opts(s: &State) -> InspectorOpts {
-    InspectorOpts {
-        extra_status: desk_beats(s),
-        seek: None,
-    }
-}
-
-pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let (w, h) = cx.window_size();
+pub fn body(s: &State, w: f32, h: f32) -> (El, Vec<El>, Option<String>) {
     let short = h < 735.;
     let pad = if short { 9. } else { 16. };
     let full = (w - if w < 900. { 32. } else { 72. }).clamp(240., 1160.);
-    let split = s.source_open && full >= 1060.;
-    let stage = if split { full - 320. } else { full };
+    let stage = full;
     let column = if stage >= ROW_STACK_MIN_WIDTH {
         (stage - 24.) * 0.5
     } else {
@@ -377,13 +367,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         };
         Some(inner.key(key.to_owned()))
     });
-    let mut root = col()
-        .w_full()
-        .h_full()
-        .key("incident-desk")
-        .fill(pal.t.bg)
-        .child(header(s, w, tint, cx.titlebar_inset(), short))
-        .child(el().h(1.).w_full().fill(hex(0x2a2b2f)));
+    // Task route, prompt, beat checklist and case summary are app
+    // content: they scroll with the generated app. The Source dock
+    // lives in the shared shell beside this body, never inside it.
     let mut body = col().w(full).gap(pad).py(pad).child(route(s, full)).child(
         row()
             .w_full()
@@ -403,43 +389,30 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .wrap(),
             ),
     );
+    if let Some(beats) = desk_beats(s) {
+        body = body.child(beats);
+    }
     if case_complete(s) {
         body = body.child(case_summary(s));
     }
-    if s.source_open && !split {
-        body = body.child(inspector(s, full, 560., &pal, tint, desk_opts(s)));
-    }
-    let mut content = row()
+    let content = row()
         .w(full)
         .gap(20.)
         .child(col().key("generated-pane").w(stage).min_w(0.).child(doc));
-    if split {
-        content = content.child(inspector(
-            s,
-            300.,
-            (h - 286.).clamp(560., 720.),
-            &pal,
-            tint,
-            desk_opts(s),
-        ));
-    }
     body = body.child(content);
-    root = root
-        .child(
-            col()
-                .key(format!("case/{}", s.scene.key()))
-                .w_full()
-                .grow(1.)
-                .shrink()
-                .min_h(0.)
-                .items_center()
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(body),
-        )
-        .child(status_strip(s, &pal, Some(desk_hint(s))));
-    rune_kit::root(root, layer)
+    let scroll = col()
+        .key(format!("case/{}", s.scene.key()))
+        .w_full()
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .min_h(0.)
+        .items_center()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(body);
+    (scroll, layer, Some(desk_hint(s)))
 }
 
 fn number(v: Option<&Value>) -> usize {

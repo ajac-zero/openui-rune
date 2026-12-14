@@ -345,7 +345,10 @@ fn studio_cues_follow_real_edit_state() {
     );
     tap(&mut rt, "toggle-source");
     let done = inspector_text(&rt);
-    assert!(done.contains("Patch"), "patch arrival named: {done}");
+    assert!(
+        done.contains("Follow-up patch applied"),
+        "patch arrival named: {done}"
+    );
     assert!(
         done.contains("your edits stay yours"),
         "retained edits named from real state: {done}"
@@ -367,7 +370,7 @@ fn studio_cues_follow_real_edit_state() {
     rt2.frame(0.);
     tap(&mut rt2, "toggle-source");
     let plain = inspector_text(&rt2);
-    assert!(plain.contains("Patch applied"), "{plain}");
+    assert!(plain.contains("Follow-up patch applied"), "{plain}");
     assert!(
         !plain.contains("stay yours"),
         "patch arrival alone claims no edits: {plain}"
@@ -525,7 +528,9 @@ fn case_summary_stays_inside_panel_at_narrow_widths() {
     for size in [(700.0, 800.0), (520.0, 800.0)] {
         let mut rt = complete_runtime(DemoScene::Analyst, size);
         rt.poll = Some(poll);
-        rt.frame(0.0);
+        tap(&mut rt, "toggle-source");
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.source_open, "dock closed for the drive");
         complete_act1(&mut rt, 220.0);
         assert!(rt.state.act1_done, "{size:?}");
         scroll_tap_key(&mut rt, "handoffBtn");
@@ -878,17 +883,10 @@ fn inspector_is_common_and_closed_by_default() {
             "{scene:?}: Replay keeps its full label (width {}), not icon-only",
             replay[2]
         );
-        if scene == DemoScene::Studio {
-            assert!(
-                find_key(&open, "byte-trace").is_some(),
-                "studio inspector carries the seek waveform"
-            );
-        } else {
-            assert!(
-                find_key(&open, "byte-trace").is_none(),
-                "{scene:?}: waveform seek stays Studio-only"
-            );
-        }
+        assert!(
+            find_key(&open, "byte-trace").is_none(),
+            "{scene:?}: no seek waveform in any Source dock"
+        );
         tap(&mut rt, "toggle-source");
         rt.frame(1.0 / 60.0);
         assert!(
@@ -1071,7 +1069,7 @@ fn inspector_diagnostics_and_network_failure_surface() {
         insp.contains("Runtime issues"),
         "diagnostics section: {insp}"
     );
-    tap_action(&mut rt, "Problem details");
+    tap(&mut rt, "toggle-problems");
     rt.frame(1.0 / 60.0);
     assert!(
         find_key(&rt.accessibility_json(), "problem-detail").is_some(),
@@ -1242,6 +1240,302 @@ fn shared_playback_controls_drive_pause_step_resume_replay() {
             rt.state.phase,
             Phase::Streaming,
             "{scene:?} replay streams again"
+        );
+    }
+}
+
+/// One persistent shell: at any given window size every destination
+/// shows the same header (same height, same Source position, same
+/// nav order) with exactly its own destination marked selected, and
+/// no legacy sidebar anywhere.
+#[test]
+fn shared_header_is_stable_with_correct_active_state_everywhere() {
+    use rune::{Env, Runtime as UiRuntime};
+    let expected = [
+        (DemoScene::Studio, "scene-studio"),
+        (DemoScene::Analyst, "scene-analyst"),
+        (DemoScene::Refund, "scene-analyst"),
+        (DemoScene::Contract, "scene-analyst"),
+        (DemoScene::Gallery, "scene-gallery"),
+        (DemoScene::Travel, "scene-travel"),
+        (DemoScene::Functions, "scene-functions"),
+    ];
+    let nav_keys = [
+        "scene-studio",
+        "scene-analyst",
+        "scene-gallery",
+        "scene-travel",
+        "scene-functions",
+    ];
+    for size in [(1240.0, 800.0), (700.0, 800.0)] {
+        let mut reference: Option<[f64; 4]> = None;
+        for (scene, active_key) in expected {
+            let mut s = init();
+            switch_scene(&mut s, scene);
+            let mut rt = UiRuntime::new(
+                s,
+                view,
+                size,
+                Env {
+                    system_dark: true,
+                    scale: 1.,
+                },
+            );
+            rt.poll = Some(poll);
+            rt.on_key = Some(on_key);
+            rt.frame(0.);
+            let tree = rt.accessibility_json();
+            assert!(
+                find_key(&tree, "sidebar").is_none(),
+                "{scene:?}@{size:?}: no legacy sidebar"
+            );
+            for key in nav_keys {
+                assert!(
+                    find_by_key(&tree, key).is_some(),
+                    "{scene:?}@{size:?}: nav {key} present"
+                );
+            }
+            // Exactly the current destination is marked selected.
+            let els = rt.elements();
+            for key in nav_keys {
+                let el = els
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("{key} element {scene:?}"));
+                assert_eq!(
+                    el.item_selected,
+                    key == active_key,
+                    "{scene:?}@{size:?}: {key} selected={} want={}",
+                    el.item_selected,
+                    key == active_key
+                );
+            }
+            // Header geometry is identical across destinations:
+            // same Source toggle bounds at the same window size.
+            let src_btn = bounds_by_key(&tree, "toggle-source");
+            match reference {
+                None => reference = Some(src_btn),
+                Some(r) => assert!(
+                    (src_btn[0] - r[0]).abs() <= 1.5
+                        && (src_btn[1] - r[1]).abs() <= 1.5
+                        && (src_btn[2] - r[2]).abs() <= 1.5
+                        && (src_btn[3] - r[3]).abs() <= 1.5,
+                    "{scene:?}@{size:?}: Source toggle bounds {src_btn:?} \
+                     differ from first destination {r:?}"
+                ),
+            }
+        }
+    }
+}
+
+/// The dock is flush with the window edge, spans the body height
+/// (wide) or full width at bounded height (narrow), never overlaps
+/// the generated pane, and scrolls independently of it.
+#[test]
+fn source_dock_is_flush_outside_app_scroll() {
+    use rune::Runtime as UiRuntime;
+    // Wide: right dock flush right, top under header, bottom at strip.
+    let rt = complete_runtime(DemoScene::Gallery, (1240.0, 800.0));
+    let tree = rt.accessibility_json();
+    let dock = bounds_by_key(&tree, "source-inspector");
+    let pane = bounds_by_key(&tree, "generated-pane");
+    let strip = bounds_by_key(&tree, "demo-footer");
+    assert!(
+        (dock[0] + dock[2] - 1240.).abs() <= 1.5,
+        "wide: dock flush right {dock:?}"
+    );
+    assert!(
+        (dock[1] + dock[3] - strip[1]).abs() <= 1.5,
+        "wide: dock bottom meets strip top {dock:?} strip {strip:?}"
+    );
+    assert!(
+        dock[0] >= pane[0] + pane[2] - 1.5,
+        "wide: no overlap with pane {pane:?} dock {dock:?}"
+    );
+    assert!(find_key(&tree, "dock-splitter").is_some(), "wide splitter");
+    // Narrow: bottom dock full width, bottom at strip, below pane.
+    let rt = complete_runtime(DemoScene::Gallery, (700.0, 800.0));
+    let tree = rt.accessibility_json();
+    let dock = bounds_by_key(&tree, "source-inspector");
+    let strip = bounds_by_key(&tree, "demo-footer");
+    assert!(
+        dock[0] <= 1.5 && dock[2] >= 698.,
+        "narrow: full width {dock:?}"
+    );
+    assert!(
+        (dock[1] + dock[3] - strip[1]).abs() <= 1.5,
+        "narrow: dock bottom meets strip top {dock:?} strip {strip:?}"
+    );
+    assert!(
+        find_key(&tree, "dock-splitter").is_some(),
+        "narrow splitter"
+    );
+
+    // Independent scrolling at narrow width: wheeling the dock
+    // moves code but not the app; wheeling the app moves the app
+    // but not the dock.
+    let mut rt = complete_runtime(DemoScene::Gallery, (700.0, 800.0));
+    let line_y = |rt: &UiRuntime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key
+                        .as_ref()
+                        .is_some_and(|k| k.ends_with("source-line#115"))
+            })
+            .expect("last source line")
+            .rect[1]
+    };
+    let card_y = |rt: &UiRuntime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_ref().is_some_and(|k| k.contains("Card@introCard")))
+            .expect("intro card")
+            .rect[1]
+    };
+    let (code_x, code_y) = {
+        let b = bounds_by_key(&rt.accessibility_json(), "source-lines");
+        ((b[0] + b[2] / 2.) as f32, (b[1] + b[3] / 2.) as f32)
+    };
+    let line_before = line_y(&rt);
+    let card_before = card_y(&rt);
+    for _ in 0..6 {
+        rt.wheel(code_x, code_y, 600.0);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        line_y(&rt) > line_before + 10.,
+        "dock scroll moved through code history ({} -> {})",
+        line_before,
+        line_y(&rt)
+    );
+    assert!(
+        (card_y(&rt) - card_before).abs() <= 1.5,
+        "dock scroll left the app untouched ({} -> {})",
+        card_before,
+        card_y(&rt)
+    );
+    let line_after_dock = line_y(&rt);
+    let (pane_x, pane_y) = {
+        let b = bounds_by_key(&rt.accessibility_json(), "generated-pane");
+        (
+            (b[0] + b[2] / 2.) as f32,
+            ((b[1] + 40.).min(b[1] + b[3] - 5.)) as f32,
+        )
+    };
+    for _ in 0..6 {
+        rt.wheel(pane_x, pane_y, 600.0);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        (card_y(&rt) - card_before).abs() > 10.,
+        "app scroll moved the app ({} -> {})",
+        card_before,
+        card_y(&rt)
+    );
+    assert!(
+        (line_y(&rt) - line_after_dock).abs() <= 1.5,
+        "app scroll left the dock untouched ({} -> {})",
+        line_after_dock,
+        line_y(&rt)
+    );
+}
+
+/// The splitter drags the dock size (wide width and narrow height),
+/// the choice persists across scene switches, and the shell clamps
+/// outrageous values so the app keeps usable space.
+#[test]
+fn dock_splitter_resizes_and_clamps() {
+    let mut rt = complete_runtime(DemoScene::Gallery, (1240.0, 800.0));
+    let split = bounds_by_key(&rt.accessibility_json(), "dock-splitter");
+    let (cx, cy) = (
+        (split[0] + split[2] / 2.) as f32,
+        (split[1] + split[3] / 2.) as f32,
+    );
+    let w0 = rt.state.dock_w;
+    rt.pointer_down(cx, cy);
+    rt.pointer_move(cx - 80., cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(cx - 160., cy);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(cx - 160., cy);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.dock_w > w0 + 100.,
+        "drag left widened dock ({} -> {})",
+        w0,
+        rt.state.dock_w
+    );
+    let widened = bounds_by_key(&rt.accessibility_json(), "source-inspector");
+    assert!(
+        widened[2] > 400.,
+        "dock visibly widened: {widened:?} (was {w0})"
+    );
+    // Persisted across a scene switch.
+    let kept = rt.state.dock_w;
+    tap(&mut rt, "scene-analyst");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.dock_w, kept, "size persists across scenes");
+
+    // Outrageous stored sizes clamp at layout: wide dock leaves the
+    // app at least 380px; bottom dock stays within its bound.
+    let mut rt = complete_runtime(DemoScene::Gallery, (1240.0, 800.0));
+    rt.update(|st: &mut State, _: &mut Tx| st.dock_w = 9999.);
+    rt.frame(1.0 / 60.0);
+    let dock = bounds_by_key(&rt.accessibility_json(), "source-inspector");
+    assert!(
+        dock[2] <= 860.5 && dock[2] >= 280.,
+        "wide dock clamped: {dock:?}"
+    );
+    let mut rt = complete_runtime(DemoScene::Gallery, (700.0, 800.0));
+    rt.update(|st: &mut State, _: &mut Tx| st.dock_h = 9999.);
+    rt.frame(1.0 / 60.0);
+    let dock = bounds_by_key(&rt.accessibility_json(), "source-inspector");
+    assert!(
+        dock[3] <= 496.5 && dock[3] >= 340.,
+        "bottom dock clamped: {dock:?}"
+    );
+}
+
+/// The Source dock structure is identical in every scene and in
+/// streaming and done states; Desk task beats stay in the app body.
+#[test]
+fn source_dock_structure_is_identical_across_scenes() {
+    let keys = [
+        "source-inspector",
+        "source-title",
+        "source-meta",
+        "source-controls",
+        "play-replay",
+        "close-source",
+        "source-progress",
+        "source-lines",
+        "toggle-connection",
+        "source-diagnostics",
+    ];
+    for scene in [DemoScene::Studio, DemoScene::Analyst, DemoScene::Gallery] {
+        // Done state (complete_runtime opens the dock).
+        let rt = complete_runtime(scene, (1240.0, 800.0));
+        let tree = rt.accessibility_json();
+        let dock_node = find_by_key(&tree, "source-inspector").expect("dock");
+        for key in keys {
+            assert!(
+                find_by_key(dock_node, key).is_some(),
+                "{scene:?} done: dock shows {key}"
+            );
+        }
+        assert!(
+            find_by_key(dock_node, "byte-trace").is_none(),
+            "{scene:?}: no seek waveform in dock"
+        );
+        assert!(
+            find_by_key(dock_node, "cue-strip").is_none(),
+            "{scene:?}: task beats are not inside the dock"
+        );
+        assert!(
+            find_by_key(dock_node, "connection-settings").is_none(),
+            "{scene:?}: Connection collapsed by default"
         );
     }
 }

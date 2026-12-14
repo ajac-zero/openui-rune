@@ -2,18 +2,15 @@
 //! Navigation and transport are host chrome. The entire workspace inside
 //! it, including the layout and every edit and action, comes over the wire.
 mod art;
-mod deck;
 mod print;
 use print::{Cover, Export};
 
 use super::{Controller, DemoScene, Mode, Phase, State, push_up_to, switch_scene};
-use crate::showcase::{
-    InspectorOpts, header, hex, icon, inspector, label, mono, skin, status_strip,
-};
+use crate::showcase::{hex, icon, label, mono, skin};
 use art::{Ink, Plate, Press};
 use openui_lang::{Element, Library, Value};
 use openui_rune::render::{ROW_STACK_MIN_WIDTH, render_with};
-use rune::{Cx, El, ScrollSpec, Tx, col, el, row, text};
+use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
 use std::sync::{Arc, LazyLock};
 
 pub const PROGRAM: &str = include_str!("side-a.oui");
@@ -130,81 +127,35 @@ fn sleeve(press: &Press, node: &Element, key: &str, side: f32) -> (El, Cover) {
     (preview, print)
 }
 
-/// Studio patch/typing evidence, shown inside the Source inspector
-/// (the old transport-bar message, minus the technical chrome that
-/// now lives there permanently). Read from real controller state:
-/// "your edits stay yours" only when the edited set is non-empty.
-fn studio_extra(s: &State, width: f32) -> Option<El> {
-    if s.mode != Mode::Replay {
-        return None;
-    }
-    let narrow = width < 430.;
-    let user_edited = !s.ui.edited_fields.is_empty();
-    let msg = if s.edit_applied {
-        if user_edited {
-            if narrow {
-                "Patch · your edits stay yours"
-            } else {
-                "Patch added \u{201c}Press vinyl\u{201d} · your edits stay yours"
-            }
-        } else if narrow {
-            "Patch applied"
-        } else {
-            "Patch added \u{201c}Press vinyl\u{201d}"
-        }
-    } else if matches!(s.phase, Phase::EditPending(_)) {
-        "Adding vinyl\u{2026}"
-    } else if user_edited && matches!(s.phase, Phase::Streaming | Phase::Held) {
-        if narrow {
-            "Type now · edits stay yours"
-        } else {
-            "You can type now · your edits stay yours as source arrives"
-        }
-    } else {
-        return None;
-    };
-    Some(
-        label(msg, 12., 540., hex(0xedeff2))
-            .key("studio-patch-status")
-            .w_full()
-            .min_w(0.)
-            .wrap(),
-    )
-}
-
 /// The typing-early invitation is task guidance, so it stays in
 /// the always-visible app strip while the stream is still arriving.
-fn studio_hint(s: &State) -> Option<String> {
+pub fn hint(s: &State) -> Option<String> {
     if s.mode == Mode::Replay
         && !s.ui.edited_fields.is_empty()
         && matches!(s.phase, Phase::Streaming | Phase::Held)
     {
-        Some("You can type now · your edits stay yours".into())
+        Some("You can type now \u{b7} your edits stay yours".into())
     } else {
         None
     }
 }
 
-fn studio_opts(s: &State, width: f32, accent: rune::Color) -> InspectorOpts {
-    InspectorOpts {
-        extra_status: studio_extra(s, width),
-        seek: Some(deck::waveform(s, width, accent)),
-    }
-}
-
-pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let (w, h) = cx.window_size();
+/// Side A's accent follows the sleeve ink binding, so the shared
+/// header, dock highlights and app skin move together.
+pub fn accent(s: &State) -> Color {
     let ink = Ink::parse(&openui_rune::value_display(
         &s.ui.controller.state_value("$ink"),
     ));
-    let accent = hex(ink.accent());
+    hex(ink.accent())
+}
+
+pub fn body(s: &State, w: f32, h: f32) -> (El, Vec<El>, Option<String>) {
+    let accent = accent(s);
     let pal = skin(accent);
     let short = h < 730.;
     let margin = if w < 660. { 16. } else { 36. };
     let full = (w - margin * 2.).clamp(200., 1160.);
-    let split = s.source_open && full >= 1060.;
-    let source_w = if split { 320. } else { 0. };
-    let stage_w = full - source_w;
+    let stage_w = full;
     let available = if stage_w >= ROW_STACK_MIN_WIDTH {
         (stage_w - 32.) * 0.5
     } else {
@@ -240,58 +191,28 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(cover) = first_cover.into_inner() {
         prompt = prompt.child(s.studio.export.button(cover, w < 650.));
     }
-    let mut content = col().w(stage_w).min_w(0.).gap(14.);
-    if s.source_open && !split {
-        content = content.child(inspector(
-            s,
-            stage_w,
-            600.,
-            &pal,
-            accent,
-            studio_opts(s, stage_w, accent),
-        ));
-    }
-    content = content.child(doc);
-    let mut stage = row().gap(20.).w(full).child(content);
-    if split {
-        stage = stage.child(inspector(
-            s,
-            source_w - 20.,
-            side.max(600.),
-            &pal,
-            accent,
-            studio_opts(s, source_w - 20., accent),
-        ));
-    }
-    let mut root = col()
-        .w_full()
-        .h_full()
+    // The generated app scrolls on its own; the Source dock lives
+    // in the shared shell beside this body, never inside it.
+    let scroll = col()
         .key("side-a")
-        .fill(pal.t.bg)
-        .child(header(s, w, accent, cx.titlebar_inset(), short))
-        .child(el().w_full().h(1.).fill(hex(0x2a2b2f)));
-    root = root
+        .w_full()
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .min_h(0.)
+        .items_center()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .child(
             col()
-                .grow(1.)
-                .min_h(0.)
-                .shrink()
-                .w_full()
-                .items_center()
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(
-                    col()
-                        .w(full)
-                        .py(if short { 9. } else { 22. })
-                        .gap(if short { 9. } else { 18. })
-                        .child(prompt)
-                        .child(stage),
-                ),
-        )
-        .child(status_strip(s, &pal, studio_hint(s)));
-    rune_kit::root(root, layer)
+                .w(full)
+                .py(if short { 9. } else { 22. })
+                .gap(if short { 9. } else { 18. })
+                .child(prompt)
+                .child(doc),
+        );
+    (scroll, layer, hint(s))
 }
 
 // Reproducible visual checkpoints use the same push / merge / view path.

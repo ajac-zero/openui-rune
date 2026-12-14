@@ -32,6 +32,31 @@ fn studio_stream_is_editable_before_the_patch_and_after_seeking() {
     let title = rt.state.ui.controller.state_value("$title");
     assert_eq!(title, Value::Str("Solstice 01".into()));
     assert!(has_label(&rt, |n| n == "SOLSTICE 01"));
+    // Playback in the Source dock is the same neutral row in every
+    // scene (no waveform, no scrubbing anywhere): pause freezes,
+    // step advances one chunk while held, resume continues — none
+    // of it loses the early edit.
+    tap(&mut rt, "toggle-source");
+    assert!(rt.state.source_open);
+    assert!(find_key(&rt.accessibility_json(), "byte-trace").is_none());
+    tap(&mut rt, "pause-replay");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.phase, Phase::Held);
+    let sent_before_pause = rt.state.sent;
+    for _ in 0..6 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.sent, sent_before_pause, "held: no progress");
+    tap(&mut rt, "step-replay");
+    assert!(rt.state.sent > sent_before_pause, "step advances");
+    assert_eq!(rt.state.phase, Phase::Held, "still held after a step");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$title"),
+        title,
+        "early edit survives pause/step"
+    );
+    tap(&mut rt, "pause-replay");
+    assert_eq!(rt.state.phase, Phase::Streaming, "resume streams");
     run_hands_off(&mut rt, 500);
     assert!(rt.state.edit_applied);
     assert_eq!(rt.state.ui.controller.state_value("$title"), title);
@@ -62,23 +87,6 @@ fn studio_stream_is_editable_before_the_patch_and_after_seeking() {
         rt.state.ui.controller.state_value("$tilt"),
         Value::List(vec![Value::Num(-18.)])
     );
-    // Playback (waveform seek, step, pause) now lives in the
-    // Source inspector; opening it must not lose the edit above.
-    tap(&mut rt, "toggle-source");
-    tap(&mut rt, "byte-trace");
-    assert_eq!(rt.state.phase, Phase::Held);
-    assert!(!rt.state.edit_applied);
-    assert!(!has_label(&rt, |n| n == "Press vinyl"));
-    let cursor = rt.state.sent;
-    assert!((800..900).contains(&cursor));
-    assert_eq!(rt.state.ui.controller.source(), &studio::PROGRAM[..cursor]);
-    tap(&mut rt, "step-replay");
-    assert!(rt.state.sent > cursor);
-    tap(&mut rt, "pause-replay");
-    run_hands_off(&mut rt, 500);
-    assert_eq!(rt.state.phase, Phase::Done);
-    assert!(rt.state.edit_applied);
-    assert!(has_label(&rt, |n| n == "SOLSTICE 01"));
     assert!(rt.next_wake().is_none());
     tap(&mut rt, "Button@reset");
     assert_eq!(
@@ -86,7 +94,7 @@ fn studio_stream_is_editable_before_the_patch_and_after_seeking() {
         Value::Str("Ember".into())
     );
     assert_eq!(rt.state.ui.controller.state_value("$title"), title);
-    // (Source was opened above for the waveform; it stays open.)
+    // (Source was opened above for playback; it stays open.)
     assert!(rt.state.source_open);
     assert!(find_key(&rt.accessibility_json(), "source-inspector").is_some());
     tap(&mut rt, "scene-analyst");
@@ -316,13 +324,15 @@ fn source_toggle_while_streaming_preserves_draft_and_progress() {
     );
 }
 
-/// Waveform seeking stays restricted to the keyless local Studio
-/// replay: in network mode the trace still renders inside Source
-/// but tapping it cannot move the stream.
+/// No scene offers scrubbing: Studio in network mode shows the
+/// same neutral Source (no waveform), and its progress reports
+/// actual received bytes without an invented total or percent.
 #[test]
-fn studio_seek_is_inert_in_network_mode() {
+fn studio_network_source_has_no_waveform_and_reports_bytes() {
     let mut s = init();
     s.mode = Mode::Network;
+    s.net_origin = "http://127.0.0.1:18765/studio/sse".into();
+    s.net_done = true;
     s.source_open = true;
     let mut rt = Runtime::new(
         s,
@@ -335,12 +345,16 @@ fn studio_seek_is_inert_in_network_mode() {
     );
     rt.poll = Some(poll);
     rt.frame(0.);
-    assert!(find_key(&rt.accessibility_json(), "byte-trace").is_some());
-    let sent_before = rt.state.sent;
-    tap(&mut rt, "byte-trace");
-    rt.frame(1.0 / 60.0);
-    assert_eq!(
-        rt.state.sent, sent_before,
-        "network mode: waveform tap must not seek"
+    let tree = rt.accessibility_json();
+    assert!(find_key(&tree, "byte-trace").is_none(), "no waveform");
+    let progress = find_by_key(&tree, "source-progress").expect("progress line");
+    let text = progress
+        .get("name")
+        .and_then(|n| n.as_str())
+        .unwrap_or_default();
+    assert!(
+        text.contains("bytes received"),
+        "live progress reports actual bytes: {text}"
     );
+    assert!(!text.contains('%'), "no invented percent: {text}");
 }

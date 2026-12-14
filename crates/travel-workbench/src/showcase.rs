@@ -6,7 +6,9 @@ use crate::{
 };
 use openui_lang::{Library, ordered::OJ};
 use openui_rune::render::Palette;
-use rune::{Color, El, ScrollSpec, Span, TextStyle, col, el, row, text};
+use rune::{
+    Color, Drag, El, Phase as DragPhase, ScrollSpec, Span, TextStyle, Tx, col, el, row, text,
+};
 use rune_kit::{ButtonMetrics, Kit, PaletteSeed};
 use std::sync::Arc;
 
@@ -135,62 +137,83 @@ pub fn header(s: &State, w: f32, accent: Color, inset: f32, short: bool) -> El {
             hex(0xadaeb6),
         ));
     }
+    // Active destination is exactly the scene family on screen:
+    // Side A only in Studio, Incident Desk in any act, each
+    // developer destination only in itself. focus_selected marks
+    // it in the accessibility tree as well as the fill.
+    let on_studio = s.scene == DemoScene::Studio;
+    let on_gallery = s.scene == DemoScene::Gallery;
+    let on_travel = s.scene == DemoScene::Travel;
+    let on_functions = s.scene == DemoScene::Functions;
     bar.child(el().grow(1.))
-        .child(tool(
-            "scene-studio",
-            "Side A",
-            "disc-3",
-            !desk,
-            compact,
-            |s| switch_scene(s, DemoScene::Studio),
-        ))
-        .child(tool(
-            if desk { "desk-home" } else { "scene-analyst" },
-            "Incident Desk",
-            "activity",
-            desk,
-            compact,
-            |s| {
-                if s.scene.act_step().is_none() {
-                    switch_scene(s, DemoScene::Analyst)
-                }
-            },
-        ))
-        .child(tool(
-            "scene-gallery",
-            "Gallery",
-            "layout-grid",
-            false,
-            compact,
-            |s| switch_scene(s, DemoScene::Gallery),
-        ))
-        .child(tool(
-            "scene-travel",
-            "Travel",
-            "plane",
-            s.scene == DemoScene::Travel,
-            compact,
-            |s| switch_scene(s, DemoScene::Travel),
-        ))
-        .child(tool(
-            "scene-functions",
-            "Functions",
-            "braces",
-            s.scene == DemoScene::Functions,
-            compact,
-            |s| switch_scene(s, DemoScene::Functions),
-        ))
+        .child(
+            tool(
+                "scene-studio",
+                "Side A",
+                "disc-3",
+                on_studio,
+                compact,
+                |s| switch_scene(s, DemoScene::Studio),
+            )
+            .focus_selected(on_studio),
+        )
+        .child(
+            tool(
+                "scene-analyst",
+                "Incident Desk",
+                "activity",
+                desk,
+                compact,
+                |s| {
+                    if s.scene.act_step().is_none() {
+                        switch_scene(s, DemoScene::Analyst)
+                    }
+                },
+            )
+            .focus_selected(desk),
+        )
+        .child(
+            tool(
+                "scene-gallery",
+                "Gallery",
+                "layout-grid",
+                on_gallery,
+                compact,
+                |s| switch_scene(s, DemoScene::Gallery),
+            )
+            .focus_selected(on_gallery),
+        )
+        .child(
+            tool("scene-travel", "Travel", "plane", on_travel, compact, |s| {
+                switch_scene(s, DemoScene::Travel)
+            })
+            .focus_selected(on_travel),
+        )
+        .child(
+            tool(
+                "scene-functions",
+                "Functions",
+                "braces",
+                on_functions,
+                compact,
+                |s| switch_scene(s, DemoScene::Functions),
+            )
+            .focus_selected(on_functions),
+        )
         .child(el().grow(1.))
         // No standalone HTTP/SSE entry: Source is the single entry
         // point, and Connection settings live inside it.
-        .child(tool(
-            "toggle-source",
-            "Source",
-            "code-xml",
-            s.source_open,
-            w < 500.,
-            |s| s.source_open = !s.source_open,
-        ))
+        .child(
+            tool(
+                "toggle-source",
+                "Source",
+                "code-xml",
+                s.source_open,
+                w < 500.,
+                |s| s.source_open = !s.source_open,
+            )
+            .focus_selected(s.source_open),
+        )
 }
 
 // Use the same lexer as the evaluator. Its offsets are UTF-8 byte
@@ -290,46 +313,25 @@ pub fn patch_status(s: &State) -> Option<String> {
     }
 }
 
-pub struct InspectorOpts {
-    /// Scene-specific status element (Desk beats, Studio patch
-    /// message). The common patch line is suppressed when set.
-    pub extra_status: Option<El>,
-    /// Studio-only seek waveform, shown under the controls.
-    pub seek: Option<El>,
-}
-
-/// Scene-specific playback/status extras for the common shell.
-impl Default for InspectorOpts {
-    fn default() -> Self {
-        Self {
-            extra_status: None,
-            seek: None,
-        }
-    }
-}
-
-/// The one Source inspector every scene shares: header with
-/// bounded metadata, common Replay/Pause/Step controls, streaming
-/// progress and patch status, highlighted OpenUI code in its own
-/// bottom-sticking scroll, explicit bytes/lines, connection
-/// settings, and runtime diagnostics. Opening or closing it is a
-/// pure view toggle; playback and drafts live in state, not here.
-/// Height 0 means stretch to the parent (wide side-by-side use).
-pub fn inspector(
-    s: &State,
-    width: f32,
-    height: f32,
-    pal: &Palette,
-    accent: Color,
-    opts: InspectorOpts,
-) -> El {
+/// The one Source dock every scene shares, structurally identical
+/// in Studio, Desk acts and the developer scenes: compact toolbar
+/// (title, metadata, close), common Replay/Pause/Step controls,
+/// one-line streaming progress and patch status, highlighted
+/// OpenUI code in its own bottom-sticking scroll, explicit
+/// bytes/lines, a collapsed-by-default Connection disclosure, and
+/// runtime diagnostics. This is a docked developer panel, not a
+/// card: flush edges, no radius, compact padding; the shell owns
+/// the divider and the size. Opening, closing or resizing it is a
+/// pure view change; playback and drafts live in state, not here.
+/// Height 0 means stretch to the parent (wide right dock use).
+pub fn inspector(s: &State, width: f32, height: f32, pal: &Palette, accent: Color) -> El {
     let mut root = col()
         .key("source-inspector")
         .w(width)
-        .padding(14.)
-        .gap(10.)
-        .fill(pal.t.card)
-        .radius(12.);
+        .px(10.)
+        .py(8.)
+        .gap(8.)
+        .fill(pal.t.card);
     root = if height > 0.0 {
         root.h(height)
     } else {
@@ -351,7 +353,10 @@ pub fn inspector(
                     .min_w(0.)
                     .wrap_anywhere(),
             )
-            .child(el().grow(1.)),
+            .child(el().grow(1.))
+            .child(tool("close-source", "Close", "x", false, false, |s| {
+                s.source_open = false
+            })),
     );
     header = header.child(
         text(source_meta(s))
@@ -372,9 +377,6 @@ pub fn inspector(
             .center_y()
             .child(playback_controls(s, pal)),
     );
-    if let Some(seek) = opts.seek {
-        root = root.child(seek);
-    }
     let mut status = col().key("source-status").w_full().gap(4.);
     status = status.child(
         label(status_line(s), 12., 540., pal.t.text_secondary)
@@ -383,9 +385,7 @@ pub fn inspector(
             .min_w(0.)
             .wrap(),
     );
-    if let Some(extra) = opts.extra_status {
-        status = status.child(extra);
-    } else if let Some(patch) = patch_status(s) {
+    if let Some(patch) = patch_status(s) {
         status = status.child(
             label(patch, 12., 540., accent)
                 .key("source-patch-status")
@@ -418,7 +418,7 @@ pub fn inspector(
                 .key("source-lines")
                 .w_full()
                 .grow(1.)
-                .min_h(160.)
+                .min_h(0.)
                 .shrink()
                 .scroll(ScrollSpec { stick_bottom: true })
                 .child(source_lines(s, accent)),
@@ -509,6 +509,59 @@ pub fn inspector(
     }
     root = root.child(diagnostics);
     root
+}
+
+/// Drag handle on the dock edge. `vertical` is the wide right
+/// dock (a vertical bar; dragging left widens `dock_w`); otherwise
+/// the bottom dock's horizontal bar (dragging up grows `dock_h`).
+/// The chosen size persists in state across scene switches; the
+/// shell clamps the effective size so the app keeps usable space.
+pub fn dock_splitter(vertical: bool, pal: &Palette) -> El {
+    let drag = move |s: &mut State, d: &mut Drag, _: &mut Tx| {
+        if d.cancelled() {
+            return;
+        }
+        match d.phase {
+            DragPhase::Down => {
+                d.data = if vertical { s.dock_w } else { s.dock_h };
+            }
+            _ => {
+                let v = if vertical {
+                    d.data - d.dx
+                } else {
+                    d.data - d.dy
+                };
+                if vertical {
+                    s.dock_w = v.clamp(280., 640.);
+                } else {
+                    s.dock_h = v.clamp(340., 560.);
+                }
+            }
+        }
+    };
+    if vertical {
+        row()
+            .key("dock-splitter")
+            .role("button")
+            .label("Resize Source panel")
+            .focusable(true)
+            .w(10.)
+            .h_full()
+            .justify_center()
+            .on_drag(drag)
+            .child(el().w(2.).h_full().fill(pal.t.separator))
+    } else {
+        col()
+            .key("dock-splitter")
+            .role("button")
+            .label("Resize Source panel")
+            .focusable(true)
+            .w_full()
+            .h(10.)
+            .items_center()
+            .on_drag(drag)
+            .child(el().w_full().h(2.).fill(pal.t.separator))
+    }
 }
 
 /// The compact, always-visible disclosure strip at the foot of the
@@ -645,9 +698,6 @@ pub fn controls(s: &State, narrow: bool) -> El {
             narrow,
             restart,
         ));
-        if !narrow && s.mode == Mode::Replay && s.scene == DemoScene::Studio {
-            buttons = buttons.child(label("Drag to seek", 12., 500., hex(0xbabcc4)));
-        }
     }
     buttons
 }

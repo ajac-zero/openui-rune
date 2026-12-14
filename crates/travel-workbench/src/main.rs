@@ -17,7 +17,7 @@ use openui_rune::transport::{
 };
 use openui_rune::{Controller, HostState, OpenUiState, Policy};
 use rune::tok::{self, type_};
-use rune::{AppSpec, Color, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -84,17 +84,6 @@ impl DemoScene {
             DemoScene::Functions => functions_program::FUNCTIONS_EDIT_PATCH,
         }
     }
-    fn label(self) -> &'static str {
-        match self {
-            DemoScene::Studio => "Side A",
-            DemoScene::Analyst => "Analyst",
-            DemoScene::Contract => "Contract review",
-            DemoScene::Refund => "Refund operator",
-            DemoScene::Gallery => "Gallery",
-            DemoScene::Travel => "Travel plan",
-            DemoScene::Functions => "Host functions",
-        }
-    }
     fn key(self) -> &'static str {
         match self {
             DemoScene::Studio => "scene-studio",
@@ -128,14 +117,6 @@ impl DemoScene {
             _ => "",
         }
     }
-    fn act_subtitle(self) -> &'static str {
-        match self {
-            DemoScene::Analyst => "Checkout p95 & deploy",
-            DemoScene::Refund => "Retry-storm double charge",
-            DemoScene::Contract => "Northwind retry agreement",
-            _ => "",
-        }
-    }
     /// 1-based story position for the three acts; `None` for the
     /// developer scenes.
     fn act_step(self) -> Option<usize> {
@@ -144,16 +125,6 @@ impl DemoScene {
             DemoScene::Refund => Some(2),
             DemoScene::Contract => Some(3),
             _ => None,
-        }
-    }
-    /// Short glyph for the collapsed (narrow-window) rail.
-    fn rail_glyph(self) -> &'static str {
-        match self {
-            DemoScene::Studio => "0",
-            DemoScene::Analyst | DemoScene::Refund | DemoScene::Contract => "",
-            DemoScene::Gallery => "\u{25a6}",
-            DemoScene::Travel => "\u{2708}",
-            DemoScene::Functions => "\u{0192}",
         }
     }
     /// Label of this scene's primary save/action button, for the
@@ -231,6 +202,12 @@ pub struct State {
     /// generated UI is the product; the source opens on demand
     /// (header button or `s`) as technical proof for reviewers.
     source_open: bool,
+    /// Docked Source panel size: right-dock width at wide widths,
+    /// bottom-dock height at narrow widths. Persisted across scene
+    /// switches; the shell clamps the effective size on resize so
+    /// the generated app always keeps usable space.
+    dock_w: f32,
+    dock_h: f32,
     /// Connection disclosure inside the Source inspector expanded?
     /// Collapsed by default so the code viewport keeps its height;
     /// the endpoint text lives in `endpoint` either way, and
@@ -297,6 +274,8 @@ impl Default for State {
             net_prior_retained: false,
             endpoint: TextEdit::new("http://127.0.0.1:18765/studio/sse"),
             source_open: false,
+            dock_w: 340.,
+            dock_h: 450.,
             conn_open: false,
             show_problems: false,
             act1_done: false,
@@ -1190,9 +1169,12 @@ fn status_line(state: &State) -> String {
         if let Some(err) = &state.net_error {
             return format!("Network stream failed: {err} \u{b7} press Connect to retry");
         }
+        // Live transport has no known total: report actual
+        // received bytes, never an invented percent or seek.
+        let received = state.ui.controller.source().len();
         if state.transport.is_some() {
             return format!(
-                "Live HTTP {} stream from {} \u{b7} try typing in the form now",
+                "Live HTTP {} stream from {} \u{b7} {received} bytes received \u{b7} try typing in the form now",
                 state.net_format_label, state.net_origin
             );
         }
@@ -1204,7 +1186,7 @@ fn status_line(state: &State) -> String {
         }
         if state.net_done {
             return format!(
-                "Stream complete from {} \u{b7} try the form",
+                "Stream complete from {} \u{b7} {received} bytes received \u{b7} try the form",
                 state.net_origin
             );
         }
@@ -1297,205 +1279,98 @@ fn problem_detail(state: &State) -> String {
     }
 }
 
+/// The one application shell every destination shares: the polished
+/// Rune header (identical brand, height, navigation order and
+/// Source position at any given window size), the scene body, the
+/// compact disclosure strip, and — when Source is open — the docked
+/// developer panel outside the app's own scroll. Wide windows dock
+/// Source at the right edge full-height; narrow windows dock it at
+/// the bottom with a bounded height. Scenes supply only their body
+/// (generated app, task guidance, scene-local navigation).
 fn view(state: &State, cx: &mut Cx<State>) -> El {
-    if state.scene == DemoScene::Studio {
-        return studio::view(state, cx);
-    }
-    if state.scene.act_step().is_some() {
-        return desk::view(state, cx);
-    }
     let dark = cx.system_dark();
-    let t = tok::theme(dark);
-    let kit = Kit::neutral(dark);
-    let ui = state.openui_ref();
-
-    let (win_w, _win_h) = cx.window_size();
-    // Narrow windows collapse the sidebar to a slim icon rail.
-    let rail = win_w > 0.0 && win_w < 860.0;
-    let sidebar_w: f32 = if rail { 56.0 } else { 224.0 };
-
-    // --- Prompt-bar controls: Source toggle only. Playback lives
-    // in the Source inspector (the shared playback_controls row).
-    let source_btn = Button::new("<> Source")
-        .variant(if state.source_open {
-            ButtonVariant::Submit
-        } else {
-            ButtonVariant::Outline
-        })
-        .control_size(ControlSize::Regular)
-        .on_press(|s: &mut State, _tx: &mut Tx| {
-            s.source_open = !s.source_open;
-        })
-        .build(&kit)
-        .key("toggle-source");
-
-    // --- Sidebar rows.
-    let act_done = |scene| desk::done(state, scene);
-    let scene_row = |scene: DemoScene| -> El {
-        let active = state.scene == scene;
-        if rail {
-            let step = scene.act_step().unwrap_or(0);
-            let glyph = if step > 0 {
-                step.to_string()
-            } else {
-                scene.rail_glyph().to_string()
-            };
-            let label = if active {
-                format!("\u{2713}{glyph}")
-            } else {
-                glyph
-            };
-            return Button::new(label)
-                .variant(if active {
-                    ButtonVariant::Submit
-                } else {
-                    ButtonVariant::Neutral
-                })
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut State, _tx: &mut Tx| switch_scene(s, scene))
-                .build(&kit)
-                .key(scene.key());
-        }
-        let done = act_done(scene);
-        let title_line = match scene.act_step() {
-            Some(step) => {
-                if done {
-                    format!("\u{2713} {step} \u{b7} {}", scene.act_title())
-                } else {
-                    format!("{step} \u{b7} {}", scene.act_title())
-                }
-            }
-            None => match scene {
-                DemoScene::Gallery => "Component Gallery".to_string(),
-                DemoScene::Functions => "Host Functions".to_string(),
-                DemoScene::Travel => "Travel Plan".to_string(),
-                _ => scene.label().to_string(),
-            },
-        };
-        let subtitle = match scene.act_step() {
-            Some(_) => scene.act_subtitle().to_string(),
-            None => match scene {
-                DemoScene::Gallery => "63 native + 19 via parent".to_string(),
-                DemoScene::Functions => "custom host functions demo".to_string(),
-                DemoScene::Travel => "legacy demo scene".to_string(),
-                _ => String::new(),
-            },
-        };
-        // One left-aligned clickable row (title + subtitle share
-        // the same left edge), with an active fill — the kit
-        // Button centers its label, which misaligns against the
-        // left-aligned subtitle in a native sidebar.
-        let mut texts = col().gap(1.0).child(
-            text(title_line.clone())
-                .font(type_::LABEL)
-                .color(t.text)
-                .w_full()
-                .wrap(),
-        );
-        if !subtitle.is_empty() {
-            texts = texts.child(
-                text(subtitle)
-                    .font(type_::MONO_CAPTION)
-                    .color(t.text_secondary)
-                    .w_full()
-                    .wrap(),
-            );
-        }
-        el().key(scene.key())
-            .role("button")
-            .label(title_line)
-            .focusable(true)
-            .w_full()
-            .px(10.0)
-            .py(7.0)
-            .radius(8.0)
-            .fill(if active {
-                tok::accent(0, dark).alpha(0.18)
-            } else {
-                Color::TRANSPARENT
-            })
-            .on_press(move |s: &mut State| switch_scene(s, scene))
-            .child(texts)
+    let (win_w, win_h) = cx.window_size();
+    let accent = match state.scene {
+        DemoScene::Studio => studio::accent(state),
+        scene if scene.act_step().is_some() => desk::accent(scene),
+        _ => tok::accent(0, dark),
     };
-    // On macOS the traffic lights overlap the first 30 px of the
-    // client area. Keep the destination title visible after handoff.
-    let sidebar = if rail {
-        col()
-            .key("sidebar")
-            .w(56.0)
+    let pal = showcase::skin(accent);
+    let wide_dock = state.source_open && win_w >= 1000.;
+    let dock_w = state.dock_w.clamp(280., (win_w - 380.).max(280.));
+    let dock_h = state.dock_h.clamp(340., (win_h * 0.62).max(340.));
+    let body_w = if wide_dock {
+        (win_w - dock_w - 10.).max(280.)
+    } else {
+        win_w
+    };
+    let (body, layer, hint) = if state.scene == DemoScene::Studio {
+        studio::body(state, body_w, win_h)
+    } else if state.scene.act_step().is_some() {
+        desk::body(state, body_w, win_h)
+    } else {
+        generic_body(state, body_w, dark)
+    };
+    let assembly = if wide_dock {
+        row()
+            .key("shell-body")
+            .w_full()
+            .grow(1.)
             .shrink()
-            .min_h(0.0)
-            .gap(6.0)
-            .px(6.0)
-            .py(14.0)
-            .pt(if cx.titlebar_inset() > 0. { 34. } else { 14. })
-            .fill(t.card)
-            .child(
-                text("R")
-                    .font(type_::TITLE)
-                    .color(t.text)
-                    .w_full()
-                    .key("sidebar-title"),
-            )
-            .child(scene_row(DemoScene::Studio))
-            .child(scene_row(DemoScene::Analyst))
-            .child(scene_row(DemoScene::Refund))
-            .child(scene_row(DemoScene::Contract))
-            .child(el().w_full().h(1.0).fill(t.separator))
-            .child(scene_row(DemoScene::Gallery))
-            .child(scene_row(DemoScene::Functions))
-            .child(scene_row(DemoScene::Travel))
+            .min_w(0.)
+            .min_h(0.)
+            .child(body)
+            .child(showcase::dock_splitter(true, &pal))
+            .child(showcase::inspector(state, dock_w, 0., &pal, accent))
+    } else if state.source_open {
+        col()
+            .key("shell-body")
+            .w_full()
+            .grow(1.)
+            .shrink()
+            .min_w(0.)
+            .min_h(0.)
+            .child(body)
+            .child(showcase::dock_splitter(false, &pal))
+            .child(showcase::inspector(state, win_w, dock_h, &pal, accent))
     } else {
         col()
-            .key("sidebar")
-            .w(224.0)
+            .key("shell-body")
+            .w_full()
+            .grow(1.)
             .shrink()
-            .min_h(0.0)
-            .gap(8.0)
-            .px(14.0)
-            .py(16.0)
-            .pt(if cx.titlebar_inset() > 0. { 34. } else { 16. })
-            .fill(t.card)
-            .child(
-                text("Rune")
-                    .font(type_::TITLE)
-                    .color(t.text)
-                    .w_full()
-                    .key("sidebar-title"),
-            )
-            .child(scene_row(DemoScene::Studio))
-            .child(
-                text("INC-2048 \u{b7} Checkout Spike")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .w_full()
-                    .wrap(),
-            )
-            .child(
-                text("INCIDENT TIMELINE")
-                    .font(type_::MONO_CAPTION)
-                    .color(t.text_secondary)
-                    .w_full()
-                    .pt(6.0),
-            )
-            .child(scene_row(DemoScene::Analyst))
-            .child(scene_row(DemoScene::Refund))
-            .child(scene_row(DemoScene::Contract))
-            .child(el().w_full().h(1.0).fill(t.separator).mt(6.0))
-            .child(
-                text("DEVELOPER")
-                    .font(type_::MONO_CAPTION)
-                    .color(t.text_secondary)
-                    .w_full()
-                    .pt(2.0),
-            )
-            .child(scene_row(DemoScene::Gallery))
-            .child(scene_row(DemoScene::Functions))
-            .child(scene_row(DemoScene::Travel))
+            .min_w(0.)
+            .min_h(0.)
+            .child(body)
     };
+    rune_kit::root(
+        col()
+            .key("travel-workbench")
+            .w_full()
+            .h_full()
+            .fill(pal.t.bg)
+            .child(showcase::header(
+                state,
+                win_w,
+                accent,
+                cx.titlebar_inset(),
+                win_h < 730.,
+            ))
+            .child(el().w_full().h(1.).fill(pal.t.separator))
+            .child(assembly)
+            .child(showcase::status_strip(state, &pal, hint)),
+        layer,
+    )
+}
 
-    // --- Prompt bar: the active user prompt + compact controls.
-    let mut prompt_bar = row()
+/// Body for the developer scenes (Gallery, Travel, Functions): the
+/// scene prompt and the scrolling generated pane. Navigation and
+/// the Source toggle live in the shared shell header now; there is
+/// no second sidebar or prompt-bar navigation system.
+fn generic_body(state: &State, w: f32, dark: bool) -> (El, Vec<El>, Option<String>) {
+    let t = tok::theme(dark);
+    let ui = state.openui_ref();
+    let prompt_bar = row()
         .key("prompt-bar")
         .w_full()
         .gap(8.0)
@@ -1512,18 +1387,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 .wrap()
                 .key("scene-prompt"),
         );
-    prompt_bar = prompt_bar.child(source_btn);
 
     // Generated native UI (modal layers mount at the app root).
     // The renderer receives the pane's real width so horizontal
     // Stacks share width on wide panes and stack on narrow ones.
-    let source_stacked = win_w > 0.0 && win_w < 900.0;
-    let source_w: f32 = if state.source_open && !source_stacked {
-        414.0
-    } else {
-        0.0
-    };
-    let pane_width = (win_w - sidebar_w - source_w - 64.0).max(280.0);
+    let pane_width = (w - 64.).max(280.0);
     let (generated, layer) = if ui.controller.tree().is_none() {
         (
             text(if state.mode == Mode::Network {
@@ -1552,32 +1420,9 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         })
         .child(col().w_full().padding(14.0).gap(14.0).child(generated));
 
-    // Right: the shared Source inspector (controls, progress,
-    // highlighted code, connection and diagnostics). Wide windows
-    // keep it side-by-side; narrow windows stack it under the
-    // generated UI at full width. The generated pane stays the
-    // flexible one in both orientations.
-    let narrow = source_stacked;
-    let insp_pal = openui_rune::render::Palette::new(dark);
-    let insp_accent = tok::accent(0, dark);
-    let insp_opts = showcase::InspectorOpts::default();
-    let source_pane = if narrow {
-        showcase::inspector(
-            state,
-            (win_w - sidebar_w - 32.).max(280.),
-            500.,
-            &insp_pal,
-            insp_accent,
-            insp_opts,
-        )
-    } else {
-        showcase::inspector(state, 400., 0., &insp_pal, insp_accent, insp_opts)
-    };
-
-    // Footer: the shared compact disclosure strip. Task guidance
-    // (latest event, last submission, or which button to press)
-    // stays here; technical progress/diagnostics live in the
-    // Source inspector, and failures surface as a strip warning.
+    // Task guidance for the strip: latest event, last submission,
+    // or which button to press. Technical progress/diagnostics
+    // live in the Source dock; failures surface as a strip warning.
     let hint = if !state.last_event.is_empty() {
         state.last_event.clone()
     } else if let Some(last) = ui.submissions.last() {
@@ -1585,37 +1430,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     } else {
         format!("press \u{201c}{}\u{201d}", state.scene.save_label())
     };
-    let footer = showcase::status_strip(state, &insp_pal, Some(hint));
-
-    // --- Assembly: sidebar | (prompt bar, stage, footer).
-    let mut stage = col()
-        .key("stage-body")
-        .w_full()
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .gap(14.0);
-    stage = if narrow {
-        let mut b = stage.child(main_pane);
-        if state.source_open {
-            b = b.child(source_pane);
-        }
-        b
-    } else {
-        let mut b = row()
-            .key("stage-body")
-            .w_full()
-            .grow(1.0)
-            .shrink()
-            .min_h(0.0)
-            .gap(14.0)
-            .child(main_pane);
-        if state.source_open {
-            b = b.child(source_pane);
-        }
-        b
-    };
-    let mut main_stage = col()
+    let body = col()
         .key("main-stage")
         .grow(1.0)
         .shrink()
@@ -1624,19 +1439,9 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .gap(8.0)
         .px(16.0)
         .py(12.0)
-        .child(prompt_bar);
-    main_stage = main_stage.child(stage).child(footer);
-
-    rune_kit::root(
-        row()
-            .key("travel-workbench")
-            .w_full()
-            .h_full()
-            .fill(t.bg)
-            .child(sidebar)
-            .child(main_stage),
-        layer,
-    )
+        .child(prompt_bar)
+        .child(main_pane);
+    (body, layer, Some(hint))
 }
 
 fn init() -> State {
@@ -2400,12 +2205,21 @@ mod tests {
             bounds_of(&wide, "source-inspector"),
         );
         assert!(
-            src[0] > gen_b[0],
-            "wide: source right of generated (gen={gen_b:?} src={src:?})"
+            src[0] >= gen_b[0] + gen_b[2] - 1.5,
+            "wide: dock right of generated pane, no overlap \
+             (gen={gen_b:?} src={src:?})"
         );
         assert!(
-            (390.0..410.0).contains(&src[2]),
-            "wide: source pane ~400px wide: {src:?}"
+            (330.0..350.0).contains(&src[2]),
+            "wide: right dock at the persisted default width: {src:?}"
+        );
+        assert!(
+            (src[0] + src[2] - 1240.).abs() <= 1.5,
+            "wide: dock flush with the window right edge: {src:?}"
+        );
+        assert!(
+            src[3] > 600.0,
+            "wide: dock spans the full body height: {src:?}"
         );
 
         let narrow_rt = complete_at((700.0, 820.0));
@@ -2414,14 +2228,15 @@ mod tests {
             bounds_of(&narrow_rt, "source-inspector"),
         );
         assert!(
-            src[1] > gen_b[1],
-            "narrow: source below generated (gen={gen_b:?} src={src:?})"
+            src[1] >= gen_b[1] + gen_b[3] - 1.5,
+            "narrow: bottom dock below generated pane, no overlap \
+             (gen={gen_b:?} src={src:?})"
         );
-        assert!(src[2] > 600.0, "narrow: source pane full width: {src:?}");
+        assert!(src[2] > 690.0, "narrow: bottom dock full width: {src:?}");
         assert!(
-            (490.0..510.0).contains(&src[3]),
-            "narrow: source inspector fixed ~500px tall so the code \
-             viewport keeps a usable height: {src:?}"
+            (440.0..460.0).contains(&src[3]),
+            "narrow: bottom dock at its bounded default height so \
+             the code viewport keeps a usable height: {src:?}"
         );
         // Header controls stay inside the 700px window (they wrap
         // rather than overflowing off the right edge), and the
@@ -2438,10 +2253,19 @@ mod tests {
                 "narrow: {frag} inside window: {b:?}"
             );
         }
-        assert!(
-            has_label(&narrow_rt, |n| n == "\u{2713}\u{2708}"),
-            "active scene button marked with a checkmark"
-        );
+        // Active destination is marked selected in the runtime
+        // tree, not only by fill: Travel is current here.
+        let nav = |key: &str| {
+            narrow_rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("nav element {key}"))
+                .item_selected
+        };
+        assert!(nav("scene-travel"), "active scene button marked selected");
+        assert!(!nav("scene-gallery"), "inactive scene button unmarked");
+        assert!(!nav("scene-analyst"), "inactive desk button unmarked");
     }
 
     #[test]
@@ -4197,10 +4021,10 @@ mod tests {
         ] {
             let rt = complete_runtime(scene, (1240.0, 820.0));
             let tree = rt.accessibility_json();
-            // Desk completion beats live in the Source inspector;
+            // Desk completion beats live in the app body (cue-strip);
             // generic guidance stays in the app strip.
             let seek_key = if scene.act_step().is_some() {
-                "source-inspector"
+                "cue-strip"
             } else {
                 "demo-footer"
             };
