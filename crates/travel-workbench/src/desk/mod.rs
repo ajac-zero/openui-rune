@@ -392,6 +392,13 @@ pub fn body(s: &State, w: f32, h: f32) -> (El, Vec<El>, Option<String>) {
     if let Some(beats) = desk_beats(s) {
         body = body.child(beats);
     }
+    body = body.child(
+        label(desk_hint(s), 12., 540., pal.t.text_secondary)
+            .key("task-hint")
+            .w_full()
+            .min_w(0.)
+            .wrap(),
+    );
     if case_complete(s) {
         body = body.child(case_summary(s));
     }

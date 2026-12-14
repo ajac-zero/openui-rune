@@ -191,6 +191,22 @@ pub fn body(s: &State, w: f32, h: f32) -> (El, Vec<El>, Option<String>) {
     if let Some(cover) = first_cover.into_inner() {
         prompt = prompt.child(s.studio.export.button(cover, w < 650.));
     }
+    // Task guidance lives in the app area, under the prompt.
+    let mut content = col()
+        .w(full)
+        .py(if short { 9. } else { 22. })
+        .gap(if short { 9. } else { 18. })
+        .child(prompt);
+    if let Some(h) = hint(s) {
+        content = content.child(
+            label(h, 12., 540., pal.t.text_secondary)
+                .key("task-hint")
+                .w_full()
+                .min_w(0.)
+                .wrap(),
+        );
+    }
+    content = content.child(doc);
     // The generated app scrolls on its own; the Source dock lives
     // in the shared shell beside this body, never inside it.
     let scroll = col()
@@ -204,14 +220,7 @@ pub fn body(s: &State, w: f32, h: f32) -> (El, Vec<El>, Option<String>) {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(
-            col()
-                .w(full)
-                .py(if short { 9. } else { 22. })
-                .gap(if short { 9. } else { 18. })
-                .child(prompt)
-                .child(doc),
-        );
+        .child(content);
     (scroll, layer, hint(s))
 }
 

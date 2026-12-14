@@ -319,9 +319,9 @@ fn studio_cues_follow_real_edit_state() {
         rt.frame(rt.next_wake().expect("replay wake").as_secs_f64());
     }
     assert!(
-        !footer_text(&rt).contains("stay yours"),
+        !hint_text(&rt).contains("stay yours"),
         "no edits yet: {footer_text}",
-        footer_text = footer_text(&rt)
+        footer_text = hint_text(&rt)
     );
     tap(&mut rt, "FormControl@album#0/Input");
     type_text(&mut rt, " 01");
@@ -329,7 +329,7 @@ fn studio_cues_follow_real_edit_state() {
         rt.state.ui.controller.state_value("$title"),
         Value::Str("Solstice 01".into())
     );
-    let mid = footer_text(&rt);
+    let mid = hint_text(&rt);
     assert!(
         mid.contains("stay yours"),
         "early typing is cued from the real edit: {mid}"
@@ -339,9 +339,9 @@ fn studio_cues_follow_real_edit_state() {
     // Patch evidence is technical chrome now: it lives in the
     // Source inspector, not the always-visible strip.
     assert!(
-        !footer_text(&rt).contains("Patch added"),
+        !hint_text(&rt).contains("Patch added"),
         "strip stays free of transport detail: {}",
-        footer_text(&rt)
+        hint_text(&rt)
     );
     tap(&mut rt, "toggle-source");
     let done = inspector_text(&rt);
@@ -837,22 +837,34 @@ fn inspector_is_common_and_closed_by_default() {
                 "{scene:?}: no {absent} chrome by default"
             );
         }
-        let strip = footer_text(&rt);
+        // No always-on footer: no demo-footer node, and the
+        // transport disclosure only exists inside the dock.
         assert!(
-            strip.contains("Local replay"),
-            "{scene:?} disclosure: {strip}"
+            find_key(&closed, "demo-footer").is_none(),
+            "{scene:?}: no footer strip"
+        );
+        assert!(
+            find_key(&closed, "mode-disclosure").is_none(),
+            "{scene:?}: disclosure lives in Source, not the shell"
         );
         if scene == DemoScene::Studio {
-            assert!(!strip.contains("Simulated"), "{scene:?}: {strip}");
             assert!(
                 find_key(&closed, "byte-trace").is_none(),
                 "closed: no waveform"
             );
-        } else {
-            assert!(strip.contains("Simulated tools"), "{scene:?}: {strip}");
         }
         tap(&mut rt, "toggle-source");
         rt.frame(1.0 / 60.0);
+        let insp = inspector_text(&rt);
+        assert!(
+            insp.contains("Local replay"),
+            "{scene:?} dock disclosure: {insp}"
+        );
+        if scene == DemoScene::Studio {
+            assert!(!insp.contains("Simulated"), "{scene:?}: {insp}");
+        } else {
+            assert!(insp.contains("Simulated tools"), "{scene:?}: {insp}");
+        }
         let open = rt.accessibility_json();
         for present in [
             "source-inspector",
@@ -1032,19 +1044,21 @@ fn inspector_diagnostics_and_network_failure_surface() {
     );
     rt.poll = Some(poll);
     rt.frame(0.);
-    // Failure while closed: concise strip warning, no inspector.
+    // Healthy: no header indicator, no footer.
+    assert!(find_key(&rt.accessibility_json(), "source-warn-open").is_none());
+    assert!(find_key(&rt.accessibility_json(), "demo-footer").is_none());
+    // Failure while closed: header indicator warns, no inspector.
     rt.update(|st: &mut State, _: &mut Tx| {
         st.mode = Mode::Network;
         st.net_error = Some("connection refused".into());
     });
     rt.frame(1.0 / 60.0);
-    let strip = footer_text(&rt);
     assert!(
-        strip.contains("Connection failed"),
-        "closed strip warns on failure: {strip}"
+        find_key(&rt.accessibility_json(), "source-warn-open").is_some(),
+        "closed header indicator warns on failure"
     );
     assert!(find_key(&rt.accessibility_json(), "source-inspector").is_none());
-    // The strip warning opens Source with Connection expanded:
+    // The header warning opens Source with Connection expanded:
     // the failure's remedy (endpoint field) is one tap away, and
     // Source -> Connection is the only network entry point.
     tap(&mut rt, "source-warn-open");
@@ -1267,7 +1281,7 @@ fn shared_header_is_stable_with_correct_active_state_everywhere() {
         "scene-travel",
         "scene-functions",
     ];
-    for size in [(1240.0, 800.0), (700.0, 800.0)] {
+    for size in [(1240.0, 800.0), (700.0, 800.0), (520.0, 800.0)] {
         let mut reference: Option<[f64; 4]> = None;
         for (scene, active_key) in expected {
             let mut s = init();
@@ -1288,6 +1302,10 @@ fn shared_header_is_stable_with_correct_active_state_everywhere() {
             assert!(
                 find_key(&tree, "sidebar").is_none(),
                 "{scene:?}@{size:?}: no legacy sidebar"
+            );
+            assert!(
+                find_key(&tree, "demo-footer").is_none(),
+                "{scene:?}@{size:?}: no footer strip"
             );
             for key in nav_keys {
                 assert!(
@@ -1339,14 +1357,17 @@ fn source_dock_is_flush_outside_app_scroll() {
     let tree = rt.accessibility_json();
     let dock = bounds_by_key(&tree, "source-inspector");
     let pane = bounds_by_key(&tree, "generated-pane");
-    let strip = bounds_by_key(&tree, "demo-footer");
+    assert!(
+        find_key(&tree, "demo-footer").is_none(),
+        "wide: no footer strip reclaiming height"
+    );
     assert!(
         (dock[0] + dock[2] - 1240.).abs() <= 1.5,
         "wide: dock flush right {dock:?}"
     );
     assert!(
-        (dock[1] + dock[3] - strip[1]).abs() <= 1.5,
-        "wide: dock bottom meets strip top {dock:?} strip {strip:?}"
+        (dock[1] + dock[3] - 800.).abs() <= 1.5,
+        "wide: dock bottom flush with window bottom {dock:?}"
     );
     assert!(
         dock[0] >= pane[0] + pane[2] - 1.5,
@@ -1357,14 +1378,13 @@ fn source_dock_is_flush_outside_app_scroll() {
     let rt = complete_runtime(DemoScene::Gallery, (700.0, 800.0));
     let tree = rt.accessibility_json();
     let dock = bounds_by_key(&tree, "source-inspector");
-    let strip = bounds_by_key(&tree, "demo-footer");
     assert!(
         dock[0] <= 1.5 && dock[2] >= 698.,
         "narrow: full width {dock:?}"
     );
     assert!(
-        (dock[1] + dock[3] - strip[1]).abs() <= 1.5,
-        "narrow: dock bottom meets strip top {dock:?} strip {strip:?}"
+        (dock[1] + dock[3] - 800.).abs() <= 1.5,
+        "narrow: dock bottom flush with window bottom {dock:?}"
     );
     assert!(
         find_key(&tree, "dock-splitter").is_some(),
@@ -1538,4 +1558,304 @@ fn source_dock_structure_is_identical_across_scenes() {
             "{scene:?}: Connection collapsed by default"
         );
     }
+}
+
+/// The common scrubber seeks every bundled scene family: pointer
+/// drag backward pauses at the new position, resume continues,
+/// click jumps, keyboard End lands the finished replay (patch
+/// included), Home rewinds to zero.
+#[test]
+fn scrubber_drag_click_and_keyboard_seek_in_every_scene_family() {
+    use rune::{Key, KeyEvent};
+    for scene in [
+        DemoScene::Studio,
+        DemoScene::Analyst,
+        DemoScene::Gallery,
+        DemoScene::Travel,
+        DemoScene::Functions,
+    ] {
+        let mut rt = complete_runtime(scene, (1240.0, 800.0));
+        rt.poll = Some(poll);
+        rt.on_key = Some(on_key);
+        rt.frame(0.);
+        let total = rt.state.source().len();
+        assert_eq!(rt.state.sent, total, "{scene:?} starts complete");
+        // Land the follow-up patch exactly as a seek to the end does.
+        rt.update(|st: &mut State, _: &mut Tx| seek_to(st, usize::MAX));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.edit_applied, "{scene:?} patch landed");
+        let bar = bounds_by_key(&rt.accessibility_json(), "source-scrubber");
+        let x0 = bar[0] as f32;
+        let bw = bar[2] as f32;
+        let y = (bar[1] + bar[3] / 2.) as f32;
+        let at = |f: f32| x0 + bw * f;
+        // Drag backward: pauses at the selected position, patch gone.
+        rt.pointer_down(at(0.9), y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_move(at(0.3), y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(at(0.3), y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.phase, Phase::Held, "{scene:?} seek pauses");
+        assert!(!rt.state.edit_applied, "{scene:?} rewind removed the patch");
+        let expect = (total as f32 * 0.3) as i64;
+        assert!(
+            (rt.state.sent as i64 - expect).abs() < (total as i64) / 10,
+            "{scene:?} drag landed near 30% (sent {}, total {})",
+            rt.state.sent,
+            total
+        );
+        assert_eq!(
+            rt.state.ui.controller.source().len(),
+            rt.state.sent,
+            "{scene:?} displayed source matches position"
+        );
+        // Resume continues forward from the scrubbed position.
+        tap(&mut rt, "pause-replay");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.phase, Phase::Streaming, "{scene:?} resumes");
+        let resumed = rt.state.sent;
+        for _ in 0..3 {
+            match rt.next_wake() {
+                Some(d) => {
+                    rt.frame(d.as_secs_f64());
+                }
+                None => break,
+            }
+        }
+        assert!(rt.state.sent > resumed, "{scene:?} advances after resume");
+        // Click jumps (press+release at a point seeks there).
+        rt.pointer_down(at(0.75), y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(at(0.75), y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.phase, Phase::Held, "{scene:?} click pauses");
+        let expect = (total as f32 * 0.75) as i64;
+        assert!(
+            (rt.state.sent as i64 - expect).abs() < (total as i64) / 10,
+            "{scene:?} click landed near 75% (sent {})",
+            rt.state.sent
+        );
+        // Keyboard: End lands the finished replay, patch included.
+        rt.key(KeyEvent::from(Key::End));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.sent, total, "{scene:?} End seeks to end");
+        assert_eq!(rt.state.phase, Phase::Done, "{scene:?} End is Done");
+        assert!(rt.state.edit_applied, "{scene:?} End lands the patch");
+        // Home rewinds to zero, paused.
+        rt.key(KeyEvent::from(Key::Home));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.sent, 0, "{scene:?} Home seeks to start");
+        assert_eq!(rt.state.phase, Phase::Held, "{scene:?} Home pauses");
+        assert!(!rt.state.edit_applied, "{scene:?} Home drops the patch");
+    }
+}
+
+/// Seeking clamps to the timeline and to UTF-8 boundaries.
+#[test]
+fn seek_clamps_to_boundary_and_total() {
+    let mut rt = complete_runtime(DemoScene::Gallery, (1240.0, 800.0));
+    let total = rt.state.source().len();
+    rt.update(|st: &mut State, _: &mut Tx| seek_to(st, usize::MAX));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.sent, total, "out-of-range clamps to end");
+    assert_eq!(rt.state.phase, Phase::Done);
+    let src = rt.state.source().to_string();
+    let (pos, ch) = src
+        .char_indices()
+        .find(|(_, c)| c.len_utf8() > 1)
+        .expect("a multibyte char in the gallery source");
+    rt.update(|st: &mut State, _: &mut Tx| seek_to(st, pos + 1));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        src.is_char_boundary(rt.state.sent) && rt.state.sent <= pos,
+        "sent {} must floor to a boundary at or before {pos} ({ch:?})",
+        rt.state.sent
+    );
+    assert_eq!(
+        rt.state.ui.controller.source().len(),
+        rt.state.sent,
+        "controller source is the exact prefix"
+    );
+}
+
+/// Rewind keeps the user's dirty drafts (rebound on the way
+/// forward); forward seeks re-resolve deterministic queries
+/// without inventing act completions.
+#[test]
+fn seek_rewind_preserves_drafts_and_restores_queries() {
+    use rune::{Env, Runtime as UiRuntime};
+    // Studio: typed early, patch lands, then scrub back and forth.
+    let s = init();
+    let mut rt = UiRuntime::new(
+        s,
+        view,
+        (1280., 800.),
+        Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.);
+    for _ in 0..100 {
+        if rt.state.sent >= studio::PROGRAM.find("artPanel =").unwrap() {
+            break;
+        }
+        rt.frame(rt.next_wake().expect("replay wake").as_secs_f64());
+    }
+    tap(&mut rt, "FormControl@album#0/Input");
+    type_text(&mut rt, " 01");
+    run_hands_off(&mut rt, 500);
+    assert!(rt.state.edit_applied);
+    assert!(has_label(&rt, |n| n == "Press vinyl"));
+    let total = rt.state.source().len();
+    rt.update(|st: &mut State, _: &mut Tx| seek_to(st, 200));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.ui.controller.state_value("$title"),
+        Value::Str("Solstice 01".into()),
+        "dirty draft binding survives rewind"
+    );
+    assert!(
+        !has_label(&rt, |n| n == "Press vinyl"),
+        "patch rewound away"
+    );
+    assert!(!rt.state.edit_applied);
+    rt.update(|st: &mut State, _: &mut Tx| seek_to(st, usize::MAX));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.phase, Phase::Done);
+    assert!(rt.state.edit_applied, "patch restored at end");
+    assert!(has_label(&rt, |n| n == "Press vinyl"));
+    assert_eq!(
+        rt.state.ui.controller.state_value("$title"),
+        Value::Str("Solstice 01".into()),
+        "draft still intact at end"
+    );
+    assert_eq!(rt.state.sent, total);
+
+    // Analyst: the metrics query re-resolves after a round trip,
+    // and scrubbing never manufactures the threshold save.
+    let mut rt = complete_runtime(DemoScene::Analyst, (1240.0, 820.0));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    assert!(
+        has_label(&rt, |n| n.contains("231 ms")),
+        "fixture query answered at load"
+    );
+    let total = rt.state.source().len();
+    rt.update(|st: &mut State, _: &mut Tx| seek_to(st, 300));
+    rt.frame(1.0 / 60.0);
+    rt.update(|st: &mut State, _: &mut Tx| seek_to(st, total));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has_label(&rt, |n| n.contains("231 ms")),
+        "fixture query re-resolved after scrub round trip"
+    );
+    assert!(!rt.state.act1_done, "scrubbing completes no act");
+    assert!(rt.state.case_threshold_ms.is_none());
+    assert_eq!(
+        rt.state.ui.controller.state_value("$threshold"),
+        Value::List(vec![Value::Num(250.)]),
+        "default threshold binding intact"
+    );
+}
+
+/// Scrubbing while a refund mutation is pending fences it: no
+/// stale success lands after the deadline, and scrubbing to the
+/// end does not replay the mutation.
+#[test]
+fn seek_fences_pending_mutation_without_success() {
+    let mut rt = complete_runtime(DemoScene::Refund, (1240.0, 820.0));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    tap_action(&mut rt, "Approve $84.50 refund");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.ui.controller.pending_fetch_count(),
+        1,
+        "approve issued the deferred mutation"
+    );
+    assert!(rt.state.mutation_due.is_some(), "deadline armed");
+    let mid = rt.state.sent / 2;
+    rt.update(|st: &mut State, _: &mut Tx| seek_to(st, mid));
+    assert_eq!(
+        rt.state.ui.controller.pending_fetch_count(),
+        0,
+        "scrub cancelled the pending mutation fetch"
+    );
+    assert!(rt.state.mutation_due.is_none(), "deadline fenced");
+    // Let the old deadline pass: nothing lands.
+    for _ in 0..4 {
+        rt.frame(2.0);
+    }
+    assert!(!rt.state.act2_done, "no stale success after scrub");
+    assert!(rt.state.case_receipt.is_none(), "no stale receipt");
+    assert!(!rt.state.refund_failed, "fence is not a gateway failure");
+    // Scrub to the end: the mutation is not replayed.
+    let total = rt.state.source().len();
+    rt.update(|st: &mut State, _: &mut Tx| seek_to(st, total));
+    rt.frame(1.0 / 60.0);
+    for _ in 0..3 {
+        rt.frame(2.0);
+    }
+    assert!(!rt.state.act2_done, "scrub to end replays no mutation");
+    assert!(rt.state.case_receipt.is_none());
+    assert_eq!(rt.state.ui.controller.pending_fetch_count(), 0);
+}
+
+/// Live HTTP/SSE: same scrubber structure, visibly unavailable,
+/// and pointer/keyboard scrubbing changes nothing.
+#[test]
+fn live_scrubber_is_inert() {
+    use rune::{Env, Key, KeyEvent, Runtime as UiRuntime};
+    let mut s = init();
+    switch_scene(&mut s, DemoScene::Gallery);
+    s.mode = Mode::Network;
+    s.net_origin = "http://127.0.0.1:18765/gallery/sse".into();
+    s.net_done = true;
+    s.source_open = true;
+    let mut rt = UiRuntime::new(
+        s,
+        view,
+        (1240., 800.),
+        Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.);
+    let tree = rt.accessibility_json();
+    assert!(
+        find_key(&tree, "source-scrubber").is_some(),
+        "same structure"
+    );
+    assert!(
+        find_key(&tree, "scrubber-note").is_some(),
+        "live explanation shown"
+    );
+    let sent0 = rt.state.sent;
+    let src0 = rt.state.ui.controller.source().len();
+    let bar = bounds_by_key(&tree, "source-scrubber");
+    let y = (bar[1] + bar[3] / 2.) as f32;
+    rt.pointer_down(bar[0] as f32 + 5., y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move((bar[0] + bar[2] * 0.8) as f32, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up((bar[0] + bar[2] * 0.8) as f32, y);
+    rt.frame(1.0 / 60.0);
+    rt.key(KeyEvent::from(Key::End));
+    rt.frame(1.0 / 60.0);
+    rt.key(KeyEvent::from(Key::Home));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.sent, sent0, "live drag/keys move nothing");
+    assert_eq!(
+        rt.state.ui.controller.source().len(),
+        src0,
+        "transport source untouched"
+    );
+    assert_eq!(rt.state.mode, Mode::Network);
 }

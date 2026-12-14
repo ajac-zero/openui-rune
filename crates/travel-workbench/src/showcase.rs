@@ -1,13 +1,14 @@
 //! Shared, native navigation, inspector and styling for the two showcases.
 //! The host adds leaves to its own library, never to the stock registry.
 use crate::{
-    DemoScene, Mode, Phase, State, net_row, problem_detail, restart, status_line, step_once,
-    switch_scene, toggle_pause,
+    DemoScene, Mode, Phase, State, net_row, problem_detail, restart, seek_to, status_line,
+    step_once, switch_scene, toggle_pause,
 };
 use openui_lang::{Library, ordered::OJ};
 use openui_rune::render::Palette;
 use rune::{
-    Color, Drag, El, Phase as DragPhase, ScrollSpec, Span, TextStyle, Tx, col, el, row, text,
+    Color, Drag, El, Key, KeyEvent, Phase as DragPhase, ScrollSpec, Span, TextStyle, Tx, col, el,
+    row, text,
 };
 use rune_kit::{ButtonMetrics, Kit, PaletteSeed};
 use std::sync::Arc;
@@ -111,6 +112,56 @@ pub fn tool(
     button
 }
 
+/// Conditional header indicator for actionable failures, visible
+/// even with the dock closed. Absent when healthy. Opens Source at
+/// the remedy: expanded Connection for a connection failure,
+/// problem details for a runtime issue.
+fn header_warn(s: &State) -> El {
+    let net_failure = s.net_error.is_some();
+    let failing = net_failure
+        || s.ui
+            .controller
+            .reportable_problems()
+            .iter()
+            .any(|p| !p.warning);
+    if !failing {
+        return el().w(0.).h(0.);
+    }
+    tool(
+        "source-warn-open",
+        if net_failure { "Connection" } else { "Issues" },
+        "triangle-alert",
+        true,
+        true,
+        move |s| {
+            s.source_open = true;
+            if net_failure {
+                s.conn_open = true;
+            } else {
+                s.show_problems = true;
+            }
+        },
+    )
+    .focus_selected(s.source_open)
+}
+
+/// Truthful transport disclosure, shown compactly inside the dock
+/// (there is no always-on footer any more).
+fn mode_disclosure(s: &State) -> String {
+    let simulated = s.scene != DemoScene::Studio;
+    if s.mode == Mode::Network {
+        if simulated {
+            "Live HTTP/SSE \u{b7} tools simulated".to_string()
+        } else {
+            "Live HTTP/SSE".to_string()
+        }
+    } else if simulated {
+        "Local replay \u{b7} Simulated tools".to_string()
+    } else {
+        "Local replay".to_string()
+    }
+}
+
 pub fn header(s: &State, w: f32, accent: Color, inset: f32, short: bool) -> El {
     // Don't put the brand under the native macOS window controls.
     let desk = s.scene.act_step().is_some();
@@ -201,6 +252,10 @@ pub fn header(s: &State, w: f32, accent: Color, inset: f32, short: bool) -> El {
             .focus_selected(on_functions),
         )
         .child(el().grow(1.))
+        // Conditional failure indicator: only present while a
+        // connection/runtime failure needs attention, and it opens
+        // Source at the remedy. No always-on footer replaces it.
+        .child(header_warn(s))
         // No standalone HTTP/SSE entry: Source is the single entry
         // point, and Connection settings live inside it.
         .child(
@@ -324,6 +379,103 @@ pub fn patch_status(s: &State) -> Option<String> {
 /// the divider and the size. Opening, closing or resizing it is a
 /// pure view change; playback and drafts live in state, not here.
 /// Height 0 means stretch to the parent (wide right dock use).
+/// The common replay scrubber: one thin track with a visible
+/// thumb in every scene's dock, reflecting actual replay position
+/// as it streams. Clicking or dragging seeks (and pauses there);
+/// arrow/Home/End keys seek when focused. No waveform, no percent
+/// text. Live HTTP/SSE renders the same bar inert with a concise
+/// explanation — there is no known total to scrub.
+fn scrubber(s: &State, width: f32, pal: &Palette, accent: Color) -> El {
+    let live = s.mode == Mode::Network;
+    let total = s.source().len();
+    let frac = if total > 0 {
+        (s.sent as f32 / total as f32).clamp(0., 1.)
+    } else {
+        0.
+    };
+    let ink = if live { pal.t.text_secondary } else { accent };
+    let track = if live {
+        pal.t.separator
+    } else {
+        pal.t.text_secondary
+    };
+    let inner = (width - 20.).max(60.);
+    let thumb_w = 11.;
+    let filled = (frac * (inner - thumb_w)).max(0.);
+    let mut bar = row()
+        .key("source-scrubber")
+        .role("slider")
+        .label(if live {
+            "Live stream position (not seekable)"
+        } else {
+            "Seek replay position"
+        })
+        .w_full()
+        .h(18.)
+        .center_y()
+        .child(el().w(filled).h(3.).radius(1.5).fill(ink))
+        .child(el().w(thumb_w).h(thumb_w).radius(6.).fill(ink))
+        .child(el().grow(1.).h(3.).radius(1.5).fill(track));
+    if !live {
+        bar = bar
+            .focusable(true)
+            .on_drag(|s: &mut State, d: &mut Drag, _: &mut Tx| {
+                if d.w > 0. && !d.cancelled() {
+                    let total = s.source().len();
+                    let target = ((d.x / d.w).clamp(0., 1.) * total as f32).round() as usize;
+                    seek_to(s, target);
+                }
+            })
+            .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| -> bool {
+                if s.mode != Mode::Replay {
+                    return false;
+                }
+                let total = s.source().len();
+                let step = (total / 20).max(1);
+                match ev.key {
+                    Key::Left => {
+                        seek_to(s, s.sent.saturating_sub(step));
+                        true
+                    }
+                    Key::Right => {
+                        seek_to(s, (s.sent + step).min(total));
+                        true
+                    }
+                    Key::Home => {
+                        seek_to(s, 0);
+                        true
+                    }
+                    Key::End => {
+                        seek_to(s, total);
+                        true
+                    }
+                    _ => false,
+                }
+            });
+    }
+    if live {
+        col()
+            .key("source-scrubber-wrap")
+            .w_full()
+            .gap(2.)
+            .child(bar)
+            .child(
+                label(
+                    "Live stream \u{b7} scrubbing unavailable",
+                    11.,
+                    510.,
+                    pal.t.text_secondary,
+                )
+                .key("scrubber-note")
+                .w_full()
+                .min_w(0.)
+                .wrap_anywhere(),
+            )
+    } else {
+        bar
+    }
+}
+
 pub fn inspector(s: &State, width: f32, height: f32, pal: &Palette, accent: Color) -> El {
     let mut root = col()
         .key("source-inspector")
@@ -377,6 +529,7 @@ pub fn inspector(s: &State, width: f32, height: f32, pal: &Palette, accent: Colo
             .center_y()
             .child(playback_controls(s, pal)),
     );
+    root = root.child(scrubber(s, width, pal, accent));
     let mut status = col().key("source-status").w_full().gap(4.);
     status = status.child(
         label(status_line(s), 12., 540., pal.t.text_secondary)
@@ -456,6 +609,13 @@ pub fn inspector(s: &State, width: f32, height: f32, pal: &Palette, accent: Colo
                 true,
                 |s| s.conn_open = !s.conn_open,
             )),
+    );
+    root = root.child(
+        label(mode_disclosure(s), 11., 510., pal.t.text_secondary)
+            .key("mode-disclosure")
+            .w_full()
+            .min_w(0.)
+            .wrap_anywhere(),
     );
     let reportable = s.ui.controller.reportable_problems();
     let n_problems = reportable.iter().filter(|p| !p.warning).count();
@@ -562,90 +722,6 @@ pub fn dock_splitter(vertical: bool, pal: &Palette) -> El {
             .on_drag(drag)
             .child(el().w_full().h(2.).fill(pal.t.separator))
     }
-}
-
-/// The compact, always-visible disclosure strip at the foot of the
-/// demo body: truthful mode/tool disclosure, concise failure
-/// warnings with a way into the inspector, and the scene's task
-/// guidance `hint`. No playback, progress percentages, byte
-/// counters, or issue counts here; those live in the inspector.
-pub fn status_strip(s: &State, pal: &Palette, hint: Option<String>) -> El {
-    let simulated = s.scene != DemoScene::Studio;
-    let disclosure = if s.mode == Mode::Network {
-        if simulated {
-            "Live HTTP/SSE · tools simulated".to_string()
-        } else {
-            "Live HTTP/SSE".to_string()
-        }
-    } else if simulated {
-        "Local replay · Simulated tools".to_string()
-    } else {
-        "Local replay".to_string()
-    };
-    let mut row_el = row().w_full().center_y().gap(10.).child(
-        text(disclosure)
-            .font(mono(10.))
-            .color(pal.t.text_secondary)
-            .key("mode-pill")
-            .shrink()
-            .min_w(0.)
-            .wrap_anywhere(),
-    );
-    let failing = s.net_error.is_some()
-        || s.ui
-            .controller
-            .reportable_problems()
-            .iter()
-            .any(|p| !p.warning);
-    if failing {
-        let net_failure = s.net_error.is_some();
-        let warning = if net_failure {
-            "Connection failed — open Source to retry"
-        } else {
-            "Runtime issue — open Source for details"
-        };
-        row_el = row_el
-            .child(icon("triangle-alert", 14., hex(0xffb454)))
-            .child(
-                label(warning, 12., 560., hex(0xffb454))
-                    .key("strip-warning")
-                    .shrink()
-                    .min_w(0.)
-                    .wrap_anywhere(),
-            )
-            .child(tool(
-                "source-warn-open",
-                "Source",
-                "code-xml",
-                s.source_open,
-                true,
-                move |s| {
-                    s.source_open = true;
-                    if net_failure {
-                        s.conn_open = true;
-                    } else {
-                        s.show_problems = true;
-                    }
-                },
-            ));
-    }
-    row_el = row_el.child(el().grow(1.));
-    if let Some(hint) = hint {
-        row_el = row_el.child(
-            label(hint, 12., 520., pal.t.text_secondary)
-                .key("strip-hint")
-                .shrink()
-                .min_w(0.)
-                .wrap_anywhere(),
-        );
-    }
-    col()
-        .key("demo-footer")
-        .w_full()
-        .px(14.)
-        .py(8.)
-        .fill(pal.t.card)
-        .child(row_el)
 }
 
 /// The one playback row every scene's inspector shares: full

@@ -524,6 +524,115 @@ fn drain_host_events(state: &mut State) -> bool {
     true
 }
 
+/// Scrub the local replay timeline to `target` bytes (clamped to
+/// a UTF-8 boundary at or before the target). This is the one seek
+/// path for every bundled scene; live HTTP/SSE is not seekable.
+///
+/// Backward: the controller source is replaced with the prefix, so
+/// later statements (and a landed follow-up patch) leave the tree
+/// while retained dirty bindings survive in the edit state and
+/// rebind on the way forward. Timeline-derived outcomes of the
+/// current act are revoked with the future they came from, and any
+/// pending mutation is fenced off so its result can never land as a
+/// stale success. Forward: chunks push through the normal path and
+/// deterministic queries re-resolve; mutations are never replayed
+/// (they only ever come from user actions, which scrubbing does
+/// not dispatch). Landing exactly at the end applies the follow-up
+/// patch immediately, so end-of-timeline is the finished replay,
+/// never a stranded EditPending. Every seek pauses (Held), except
+/// at the end (Done).
+fn seek_to(state: &mut State, target: usize) {
+    if state.mode != Mode::Replay {
+        return;
+    }
+    // Fence pending mutations first: a scrub abandons the timeline
+    // position the user action was taken at, so its result must
+    // never land afterwards as a stale success (and the deferred
+    // machinery must not re-arm it). Completing them as failed
+    // removes the pending fetch and stops the waiting plan; the
+    // user can press again from the new position.
+    {
+        use openui_lang::runtime::Effect;
+        let generation = state.ui.controller.generation();
+        let available = tool_names(state);
+        let pending: Vec<u64> = state
+            .ui
+            .controller
+            .pending_fetches()
+            .iter()
+            .filter_map(|fx| match fx {
+                Effect::Fetch {
+                    id, mutation: true, ..
+                } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        for id in pending {
+            state.ui.controller.complete_fetch(
+                generation,
+                id,
+                openui_rune::FetchOutcome::Failed(
+                    "Timeline scrubbed before the gateway answered".into(),
+                ),
+                &available,
+                0,
+            );
+        }
+        state.mutation_due = None;
+    }
+    let total = state.source().len();
+    let target = state.source().floor_char_boundary(target.min(total));
+    if target < state.sent {
+        state.mutation_due = None;
+        state.edit_applied = false;
+        state.review_copied = None;
+        match state.scene {
+            DemoScene::Analyst => {
+                state.act1_done = false;
+                state.case_threshold_ms = None;
+            }
+            DemoScene::Refund => {
+                state.act2_done = false;
+                state.case_receipt = None;
+                state.refund_failed = false;
+            }
+            DemoScene::Contract => {
+                state.act3_done = false;
+                state.case_reviewer = None;
+                state.case_decision = None;
+            }
+            _ => {}
+        }
+        state
+            .ui
+            .controller
+            .set_source(&state.source()[..target], target == total);
+        state.ui.sync_edits();
+        state.sent = target;
+    } else if target > state.sent {
+        state.mutation_due = None;
+        push_up_to(state, target);
+        // Answer deterministic queries for statements that just
+        // arrived (resolve stops at mutations and never answers
+        // them, and never dispatches user actions).
+        resolve(state);
+    }
+    if target >= total {
+        if !state.edit_applied {
+            let patch = state.edit_patch();
+            if !patch.is_empty() {
+                state.ui.controller.apply_edit(patch);
+                state.ui.sync_edits();
+                state.edit_applied = true;
+            }
+        }
+        state.phase = Phase::Done;
+    } else {
+        state.phase = Phase::Held;
+    }
+    state.next_at = 0.;
+}
+
 /// Push everything up to `target` bytes (as one chunk), for scenes/tests.
 fn push_up_to(state: &mut State, target: usize) {
     let source = state.source();
@@ -1022,6 +1131,19 @@ fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
     match &ev.key {
         rune::Key::Text(t) if t == " " => toggle_pause(state),
         rune::Key::Right => step_once(state),
+        rune::Key::Left if state.source_open && state.mode == Mode::Replay => {
+            let total = state.source().len();
+            seek_to(state, state.sent.saturating_sub((total / 20).max(1)));
+            true
+        }
+        rune::Key::Home if state.source_open && state.mode == Mode::Replay => {
+            seek_to(state, 0);
+            true
+        }
+        rune::Key::End if state.source_open && state.mode == Mode::Replay => {
+            seek_to(state, state.source().len());
+            true
+        }
         rune::Key::Text(t) if t == "0" => {
             switch_scene(state, DemoScene::Studio);
             true
@@ -1192,12 +1314,12 @@ fn status_line(state: &State) -> String {
         }
         return "Network mode \u{b7} press Connect".to_string();
     }
-    let total = state.source().len();
-    let pct = (state.sent * 100).checked_div(total).unwrap_or(0);
+    // Compact state only — position lives in the scrubber, and no
+    // textual percent is printed anywhere.
     match state.phase {
         Phase::Idle => "Ready".to_string(),
-        Phase::Held if state.sent < total => format!("Paused at {pct}%"),
-        Phase::Streaming | Phase::Held => format!("Streaming\u{2026} {pct}%"),
+        Phase::Held if state.sent < state.source().len() => "Paused".to_string(),
+        Phase::Streaming | Phase::Held => "Playing".to_string(),
         Phase::EditPending(_) => "Streamed \u{b7} follow-up edit landing".to_string(),
         Phase::Done => "Done".to_string(),
     }
@@ -1304,7 +1426,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     } else {
         win_w
     };
-    let (body, layer, hint) = if state.scene == DemoScene::Studio {
+    let (body, layer, _hint) = if state.scene == DemoScene::Studio {
         studio::body(state, body_w, win_h)
     } else if state.scene.act_step().is_some() {
         desk::body(state, body_w, win_h)
@@ -1357,8 +1479,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 win_h < 730.,
             ))
             .child(el().w_full().h(1.).fill(pal.t.separator))
-            .child(assembly)
-            .child(showcase::status_strip(state, &pal, hint)),
+            .child(assembly),
         layer,
     )
 }
@@ -1440,6 +1561,13 @@ fn generic_body(state: &State, w: f32, dark: bool) -> (El, Vec<El>, Option<Strin
         .px(16.0)
         .py(12.0)
         .child(prompt_bar)
+        .child(
+            showcase::label(hint.clone(), 12., 520., t.text_secondary)
+                .key("task-hint")
+                .w_full()
+                .min_w(0.)
+                .wrap(),
+        )
         .child(main_pane);
     (body, layer, Some(hint))
 }
@@ -1834,9 +1962,10 @@ mod tests {
         }
         walk(&rt.accessibility_json(), &pred)
     }
-    /// Text actually rendered inside the demo footer node (the
-    /// user-visible line), as opposed to controller state.
-    fn footer_text(rt: &Runtime<State>) -> String {
+    /// Text actually rendered inside the task-hint node (the
+    /// user-visible guidance line in the scene body), as opposed
+    /// to controller state. Empty when the scene shows no hint.
+    fn hint_text(rt: &Runtime<State>) -> String {
         fn names(node: &serde_json::Value, out: &mut String) {
             if let Some(n) = node.get("name").and_then(|v| v.as_str()) {
                 out.push_str(n);
@@ -1849,9 +1978,11 @@ mod tests {
             }
         }
         let tree = rt.accessibility_json();
-        let footer = find_by_key(&tree, "demo-footer").expect("demo-footer rendered");
+        let Some(node) = find_by_key(&tree, "task-hint") else {
+            return String::new();
+        };
         let mut text = String::new();
-        names(footer, &mut text);
+        names(node, &mut text);
         text
     }
     fn tap(rt: &mut Runtime<State>, frag: &str) {
@@ -4007,7 +4138,7 @@ mod tests {
     /// said press "Save preferences" (travel wording). The idle
     /// footer hint must name the active scene's save button.
     #[test]
-    fn footer_hint_names_active_scene_save_button() {
+    fn task_hint_names_active_scene_save_button() {
         for (scene, want, other) in [
             (DemoScene::Travel, "Save preferences", "Save thresholds"),
             (DemoScene::Analyst, "Save thresholds", "Save preferences"),
@@ -4026,7 +4157,7 @@ mod tests {
             let seek_key = if scene.act_step().is_some() {
                 "cue-strip"
             } else {
-                "demo-footer"
+                "task-hint"
             };
             let footer =
                 find_by_key(&tree, seek_key).unwrap_or_else(|| panic!("{seek_key} {scene:?}"));
@@ -4242,9 +4373,9 @@ mod tests {
         // The rendered footer line itself carries the host event
         // (regression: the real window kept showing the idle hint).
         assert!(
-            footer_text(&rt).contains("link allowed by host policy (not auto-opened)"),
+            hint_text(&rt).contains("link allowed by host policy (not auto-opened)"),
             "footer renders allowed host event: {:?}",
-            footer_text(&rt)
+            hint_text(&rt)
         );
         let links = rt.find_all_by_role("link", "the blocked link");
         assert_eq!(links.len(), 1, "one blocked link: {links:?}");
@@ -4262,9 +4393,9 @@ mod tests {
             rt.state.last_event
         );
         assert!(
-            footer_text(&rt).contains("Blocked open_url / link"),
+            hint_text(&rt).contains("Blocked open_url / link"),
             "footer renders blocked host event: {:?}",
-            footer_text(&rt)
+            hint_text(&rt)
         );
     }
 
@@ -4312,9 +4443,9 @@ mod tests {
             rt.state.last_event
         );
         assert!(
-            footer_text(&rt).contains("gallery list item opened"),
+            hint_text(&rt).contains("gallery list item opened"),
             "rendered footer shows the list host event: {:?}",
-            footer_text(&rt)
+            hint_text(&rt)
         );
         // Select column: open the tier dropdown, pick Plus.
         let rows_key = rt
@@ -5013,12 +5144,11 @@ mod tests {
                 r[0] >= l[0] + l[2] - 1.0,
                 "{scene:?} wide: right column beside left: L={l:?} R={r:?}"
             );
-            let footer = bounds_frag(&wide, "demo-footer");
             for frag in [visual, action_key(&wide, action).as_str()] {
                 let b = bounds_frag(&wide, frag);
                 assert!(
-                    b[3] >= 28. && b[1] + b[3] <= footer[1],
-                    "{scene:?} must show {frag} above the fold: {b:?}, footer {footer:?}"
+                    b[3] >= 28. && b[1] + b[3] <= 800.,
+                    "{scene:?} must show {frag} above the fold: {b:?}"
                 );
             }
             let esc = escapes(&wide, &format!("{scene:?}@1280"));
