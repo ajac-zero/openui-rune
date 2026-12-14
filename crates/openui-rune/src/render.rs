@@ -379,6 +379,19 @@ fn inline_txt(
     text(content.into()).font(style).color(color).wrap()
 }
 
+/// Compact label for fixed-size badge/circle containers (step
+/// dots, carousel dots and arrows): intrinsic width, no wrapping,
+/// so centering aligns the glyph box itself. `txt`'s w_full box
+/// centers the box instead and leaves the glyphs at its left edge.
+fn badge_txt(
+    _pal: &Palette,
+    content: impl Into<String>,
+    style: rune::TextStyle,
+    color: Color,
+) -> El {
+    text(content.into()).font(style).color(color)
+}
+
 fn heading(pal: &Palette, content: impl Into<String>) -> El {
     txt(pal, content, type_::TITLE, pal.t.text)
 }
@@ -1068,7 +1081,12 @@ fn component<S: HostState + 'static>(
                         .radius(11.0)
                         .center()
                         .fill(pal.accent(0))
-                        .child(txt(pal, format!("{}", i + 1), type_::LABEL, Color::WHITE)),
+                        .child(badge_txt(
+                            pal,
+                            format!("{}", i + 1),
+                            type_::LABEL,
+                            Color::WHITE,
+                        )),
                 );
                 let mut tc =
                     col()
@@ -2729,7 +2747,7 @@ fn render_carousel<S: HostState + 'static>(
                 .on_press(move |st: &mut S| {
                     st.openui().carousel.insert(mk.clone(), target);
                 })
-                .child(txt(pal, glyph.to_string(), type_::LABEL, pal.t.text)),
+                .child(badge_txt(pal, glyph.to_string(), type_::LABEL, pal.t.text)),
         )
     };
     if show_arrows && pages.len() > 1 {
@@ -2768,7 +2786,7 @@ fn render_carousel<S: HostState + 'static>(
                     .on_press(move |st: &mut S| {
                         st.openui().carousel.insert(dk2.clone(), i);
                     })
-                    .child(txt(
+                    .child(badge_txt(
                         pal,
                         format!("{}", i + 1),
                         type_::LABEL,

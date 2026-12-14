@@ -400,13 +400,20 @@ fn gallery_exercises_every_missing_schema_with_fixture_transport() {
     );
 
     // Pressing the composite card runs its block action plan.
-    // scroll_to stops at the window's bottom edge, so nudge once
-    // more to bring the tap point clear of the footer.
+    // scroll_to usually stops at the window's bottom edge, so
+    // nudge once more to bring the tap point clear of the footer
+    // (with the Gallery pane following the stream bottom,
+    // scroll_to may already land it mid-window; only nudge then
+    // when it actually sits near the footer).
     let item_key = find_key(&rt.accessibility_json(), "CompositeCardItem@compositeItem")
         .expect("composite item rendered");
     scroll_to(&mut rt, &item_key);
-    rt.wheel(500.0, 400.0, -300.0);
-    rt.frame(1.0 / 60.0);
+    if let Some((_, y)) = rt.find(&item_key)
+        && y > 650.0
+    {
+        rt.wheel(500.0, 400.0, -300.0);
+        rt.frame(1.0 / 60.0);
+    }
     tap(&mut rt, &item_key);
     rt.frame(1.0 / 60.0);
     assert_eq!(
@@ -581,4 +588,168 @@ fn case_summary_stays_inside_panel_at_narrow_widths() {
             escapes.join("\n")
         );
     }
+}
+
+/// Gallery streaming follow (Rune `stick_bottom`, Gallery pane
+/// only): while attached, newly arrived cards stay visible at the
+/// pane bottom; wheeling up detaches without fighting the user;
+/// wheeling back to the bottom re-attaches; after completion a
+/// detached reader is not yanked by interactions; Replay from
+/// detached-at-top follows again once content regrows. Driven on real scroll geometry.
+#[test]
+fn gallery_streaming_follows_until_user_detaches() {
+    use rune::{Env, Runtime as UiRuntime};
+    let mut s = init();
+    switch_scene(&mut s, DemoScene::Gallery);
+    let mut rt = UiRuntime::new(
+        s,
+        view,
+        (1240., 820.),
+        Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.);
+
+    let sent_at = |rt: &Runtime<State>, stmt: &str| -> usize {
+        rt.state
+            .source()
+            .find(stmt)
+            .unwrap_or_else(|| panic!("statement {stmt}"))
+    };
+    let advance_until = |rt: &mut Runtime<State>, target: usize| {
+        for _ in 0..9000 {
+            if rt.state.sent >= target {
+                return;
+            }
+            let dt = rt
+                .next_wake()
+                .map(|w| w.as_secs_f64())
+                .unwrap_or(1.0 / 60.0);
+            rt.frame(dt);
+        }
+        panic!(
+            "stream never reached byte {target} (sent {})",
+            rt.state.sent
+        );
+    };
+    let rect_of = |rt: &Runtime<State>, frag: &str| -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_ref().is_some_and(|k| k.contains(frag)))
+            .unwrap_or_else(|| panic!("element {frag} at sent {}", rt.state.sent))
+            .rect
+    };
+    let pane = |rt: &Runtime<State>| -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key
+                        .as_ref()
+                        .is_some_and(|k| k.ends_with("generated-pane"))
+            })
+            .expect("generated pane")
+            .rect
+    };
+    let at_bottom = |rt: &Runtime<State>, frag: &str| -> bool {
+        let p = pane(rt);
+        let r = rect_of(rt, frag);
+        r[1] < p[1] + p[3] && r[1] + r[3] <= p[1] + p[3] + 1.5
+    };
+    let wheel = |rt: &mut Runtime<State>, dy: f32| {
+        let p = pane(rt);
+        rt.wheel(p[0] + p[2] / 2.0, p[1] + p[3] / 2.0, dy);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+    };
+
+    // Attached from the start: once the Media card has fully
+    // arrived (Controls statements begin), it sits at the bottom.
+    let controls_at = sent_at(&rt, "controlsCard =");
+    advance_until(&mut rt, controls_at);
+    assert!(
+        at_bottom(&rt, "Card@mediaCard"),
+        "following keeps the newest card visible: pane={:?} media={:?}",
+        pane(&rt),
+        rect_of(&rt, "Card@mediaCard")
+    );
+
+    // Wheel up: detach. Further growth must not move the anchor.
+    let anchor_before = rect_of(&rt, "Card@introCard")[1];
+    for _ in 0..4 {
+        wheel(&mut rt, 600.0);
+    }
+    let anchor = rect_of(&rt, "Card@introCard")[1];
+    assert!(
+        anchor > anchor_before + 100.0,
+        "wheel-up actually scrolled (anchor {anchor_before} -> {anchor})"
+    );
+    let blocks_at = sent_at(&rt, "blocksCard =");
+    advance_until(&mut rt, blocks_at);
+    let anchor_after = rect_of(&rt, "Card@introCard")[1];
+    assert!(
+        (anchor_after - anchor).abs() <= 1.5,
+        "detached: streaming did not yank the reader (anchor {anchor} -> {anchor_after})"
+    );
+    assert!(
+        !at_bottom(&rt, "Card@controlsCard"),
+        "detached: newest card stays below the fold"
+    );
+
+    // Wheel back down to the bottom: re-attach and follow again.
+    let modal_at = sent_at(&rt, "galleryModal =");
+    let mut reattached = false;
+    for _ in 0..40 {
+        if at_bottom(&rt, "Card@controlsCard") {
+            reattached = true;
+            break;
+        }
+        wheel(&mut rt, -600.0);
+    }
+    assert!(reattached, "wheel-down returned to the bottom");
+    advance_until(&mut rt, modal_at);
+    assert!(
+        at_bottom(&rt, "Card@blocksCard"),
+        "re-attached: growth follows to the bottom again"
+    );
+
+    // Completion while attached ends at the bottom (edit included).
+    let _ = run_hands_off(&mut rt, 9000);
+    assert_eq!(rt.state.phase, Phase::Done, "stream completed");
+    assert!(
+        at_bottom(&rt, "Card@blocksCard"),
+        "completed stream rests at the bottom"
+    );
+
+    // Detached after completion: interacting (opening the help
+    // modal) must not yank the pane.
+    for _ in 0..4 {
+        wheel(&mut rt, 600.0);
+    }
+    let anchor = rect_of(&rt, "Card@introCard")[1];
+    tap(&mut rt, "helpBtn");
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    let after = rect_of(&rt, "Card@introCard")[1];
+    assert!(
+        (after - anchor).abs() <= 1.5,
+        "completed+detached interaction did not jump the pane ({anchor} -> {after})"
+    );
+
+    // Replay while detached-at-top: content restarts short, the
+    // offset clamps to the bottom, and follow engages again as
+    // the stream grows past the viewport.
+    tap(&mut rt, "play-replay");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.scene, DemoScene::Gallery);
+    assert!(rt.state.sent < controls_at, "replay restarted the stream");
+    advance_until(&mut rt, controls_at);
+    assert!(
+        at_bottom(&rt, "Card@mediaCard"),
+        "after Replay the pane follows again"
+    );
 }

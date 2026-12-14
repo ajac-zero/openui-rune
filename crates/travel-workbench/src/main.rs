@@ -253,6 +253,12 @@ pub struct State {
     case_receipt: Option<String>,
     case_reviewer: Option<String>,
     case_decision: Option<String>,
+    /// Last host restart counter (`net_gen`) whose Gallery
+    /// generated-pane scroll was reset to the bottom (see
+    /// `poll`): Replay/scene-entry re-attaches the streaming
+    /// follow predictably instead of inheriting a detached
+    /// offset from the previous run.
+    pane_scroll_seq: u64,
     /// The scene's incremental follow-up edit has landed. This is
     /// patch *arrival* only; whether the user has edits of their own
     /// is read from `OpenUiState::edited_fields`, never asserted
@@ -299,6 +305,7 @@ impl Default for State {
             case_receipt: None,
             case_reviewer: None,
             case_decision: None,
+            pane_scroll_seq: 0,
             edit_applied: false,
             mutation_due: None,
         }
@@ -1104,6 +1111,15 @@ fn poll(state: &mut State, t: f64, tx: &mut Tx) -> bool {
         state.act1_done = false;
         state.case_threshold_ms = None;
     }
+    // Gallery Replay/scene-entry is a fresh stream: put its pane
+    // back at the bottom (instant; a stick_bottom viewport that
+    // lands at its end follows again) so the follow state never
+    // leaks from a detached offset in the previous run. Other
+    // scenes keep their existing scroll behavior.
+    if state.scene == DemoScene::Gallery && state.pane_scroll_seq != state.net_gen {
+        state.pane_scroll_seq = state.net_gen;
+        tx.scroll_to_bottom_instant("generated-pane");
+    }
     // Same revocation for a contract Reset after sign-off.
     let unsigned = state.scene == DemoScene::Contract
         && state.mode == Mode::Replay
@@ -1587,8 +1603,12 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .shrink()
         .min_h(0.0)
         .min_w(0.0)
+        // Gallery streaming follows new content while the pane is
+        // at the bottom (Rune stick_bottom detaches on scroll-up
+        // and re-attaches at the bottom); other scenes keep the
+        // plain top-anchored pane they had before.
         .scroll(ScrollSpec {
-            stick_bottom: false,
+            stick_bottom: state.scene == DemoScene::Gallery,
         })
         .child(col().w_full().padding(14.0).gap(14.0).child(generated));
 
@@ -2042,6 +2062,29 @@ fn scene_network(s: &mut State) {
 /// Capture-only: an EditableTable whose string column holds long
 /// prose, so multiline cell layout can be eyeballed (top-aligned
 /// wrapping with balanced vertical padding, no clipped last line).
+/// Capture-only: Steps dots and Carousel dots/arrows at reading
+/// size, so badge-number centering can be eyeballed.
+fn scene_badges(s: &mut State) {
+    s.scene = DemoScene::Gallery;
+    restart(s);
+    s.phase = Phase::Done;
+    let prog = r#"
+root = Stack([stepsCard, carCard], "column", "m")
+stepsCard = Card([CardHeader("Steps", "Numbered circles"), tourSteps])
+tourSteps = Steps([stepPick, stepSave])
+stepPick = StepsItem("Pick", "Choose something")
+stepSave = StepsItem("Save", "Confirm the choice")
+carCard = Card([CardHeader("Carousel", "Arrows and numbered dots"), tourCarousel])
+tourCarousel = Carousel([[carPage1], [carPage2], [carPage3]])
+carPage1 = TextContent("Carousel page one", "default")
+carPage2 = TextContent("Carousel page two", "default")
+carPage3 = TextContent("Carousel page three", "default")
+"#;
+    s.ui.controller.set_source(prog, true);
+    s.ui.sync_edits();
+    resolve(s);
+}
+
 fn scene_table_prose(s: &mut State) {
     s.scene = DemoScene::Gallery;
     restart(s);
@@ -2100,6 +2143,7 @@ fn main() {
             ("network", scene_network as fn(&mut State)),
             ("showcase", scene_showcase as fn(&mut State)),
             ("table-prose", scene_table_prose as fn(&mut State)),
+            ("badges", scene_badges as fn(&mut State)),
             (
                 "analyst-streaming",
                 scene_analyst_streaming as fn(&mut State),

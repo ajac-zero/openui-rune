@@ -1888,3 +1888,76 @@ et = EditableTable("rows", [{header: "City", type: "string"}, {header: "Notes", 
     let city = rt.state.ui.edits[&format!("{rows_key}/r1/0")].text.clone();
     assert_eq!(city, "Osaka", "pristine city follows model edit");
 }
+
+/// Badge numbers (Steps dots, Carousel dots/arrows) must be
+/// optically centered in their fixed circles: the glyph box is
+/// intrinsic-width and centered on both axes, at wide and narrow
+/// widths, for active and inactive dots. Navigation still works.
+#[test]
+fn badge_numbers_are_centered_in_circles() {
+    fn app_at(prog: &str, size: (f32, f32)) -> Runtime<App> {
+        let mut ui = OpenUiState::new();
+        ui.controller.set_source(prog, true);
+        ui.sync_edits();
+        let mut rt = Runtime::new(App { ui }, view, size, Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+    fn centered(rt: &Runtime<App>, container_frag: &str, tag: &str) {
+        let els = rt.elements();
+        let idx = els
+            .iter()
+            .position(|e| !e.exiting && e.key.as_ref().is_some_and(|k| k.contains(container_frag)))
+            .unwrap_or_else(|| panic!("{tag} container {container_frag}"));
+        let c = els[idx].rect;
+        let child = els[idx + 1..]
+            .iter()
+            .find(|e| e.parent == Some(idx))
+            .unwrap_or_else(|| panic!("{tag} glyph child"));
+        let g = child.rect;
+        assert!(
+            g[2] < c[2] * 0.65,
+            "{tag}: glyph box must be intrinsic, not full-width: glyph={g:?} container={c:?}"
+        );
+        let dx = (g[0] + g[2] / 2.0) - (c[0] + c[2] / 2.0);
+        let dy = (g[1] + g[3] / 2.0) - (c[1] + c[3] / 2.0);
+        assert!(
+            dx.abs() <= 1.5 && dy.abs() <= 1.5,
+            "{tag}: glyph centered (dx={dx} dy={dy}) glyph={g:?} container={c:?}"
+        );
+    }
+    let prog = r#"
+root = Stack([steps, car])
+steps = Steps([s1, s2])
+s1 = StepsItem("Pick", "Choose something")
+s2 = StepsItem("Save", "Confirm the choice")
+car = Carousel([[p1], [p2], [p3]])
+p1 = TextContent("Carousel page one", "default")
+p2 = TextContent("Carousel page two", "default")
+p3 = TextContent("Carousel page three", "default")
+"#;
+    for size in [(800.0, 600.0), (400.0, 600.0)] {
+        let mut rt = app_at(prog, size);
+        centered(&rt, "step-dot#0", "step 1");
+        centered(&rt, "step-dot#1", "step 2");
+        centered(&rt, "dot#0", "carousel active dot");
+        centered(&rt, "dot#1", "carousel inactive dot");
+        centered(&rt, "dot#2", "carousel third dot");
+        centered(&rt, "/prev", "previous arrow");
+        centered(&rt, "/next", "next arrow");
+        // Navigation still lands: dot 3, then next clamps at end,
+        // then prev returns.
+        tap(&mut rt, "dot#2");
+        rt.frame(1.0 / 60.0);
+        assert!(
+            has_label(&rt, |n| n == "Carousel page three"),
+            "dot navigation shows page three at {size:?}"
+        );
+        tap(&mut rt, "/prev");
+        rt.frame(1.0 / 60.0);
+        assert!(
+            has_label(&rt, |n| n == "Carousel page two"),
+            "prev arrow returns to page two at {size:?}"
+        );
+    }
+}
