@@ -1,0 +1,584 @@
+//! Clarity/completeness regressions: the closing case summary may
+//! only quote outcomes that genuinely happened, follow-up cues must
+//! distinguish patch arrival from real user edits, the §7 evidence
+//! correction must never overwrite the reviewer's retained ratings,
+//! and the gallery must exercise every previously missing schema.
+
+use super::*;
+use openui_lang::Value;
+
+fn texts_under(node: &serde_json::Value) -> String {
+    let mut out = String::new();
+    fn walk(node: &serde_json::Value, out: &mut String) {
+        if let Some(name) = node.get("name").and_then(|v| v.as_str()) {
+            out.push_str(name);
+            out.push(' ');
+        }
+        if let Some(cs) = node.get("children").and_then(|c| c.as_array()) {
+            for c in cs {
+                walk(c, out);
+            }
+        }
+    }
+    walk(node, &mut out);
+    out
+}
+
+fn summary_text(rt: &Runtime<State>) -> Option<String> {
+    let tree = rt.accessibility_json();
+    find_by_key(&tree, "case-summary").map(texts_under)
+}
+
+/// Drive Act 1 with a valid email and a non-default threshold, then
+/// save. Returns once Act 1 is genuinely complete.
+fn complete_act1(rt: &mut Runtime<State>, threshold_ms: f64) {
+    let email_key = draft_of(rt, "alertEmail");
+    rt.update(|st: &mut State, _: &mut Tx| {
+        let slider_key = draft_of_state(st, "threshold");
+        st.ui.on_field_chosen(
+            Some("thresholds"),
+            "Slider",
+            "threshold",
+            &slider_key,
+            Value::List(vec![Value::Num(threshold_ms)]),
+            Some("$threshold"),
+        );
+        st.ui
+            .edits
+            .get_mut(&email_key)
+            .expect("email draft")
+            .replace_text("night-ops@example.com".to_string());
+        st.ui.on_field_typed(
+            Some("thresholds"),
+            "Input",
+            "alertEmail",
+            &email_key,
+            Some("$alertEmail"),
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    tap_scrolled(rt, "saveBtn");
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn case_summary_waits_for_genuine_outcomes_then_shows_actual_values() {
+    let mut rt = complete_runtime(DemoScene::Analyst, (1280.0, 800.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(summary_text(&rt).is_none(), "no summary before any act");
+
+    complete_act1(&mut rt, 220.0);
+    assert!(rt.state.act1_done);
+    assert_eq!(rt.state.case_threshold_ms, Some(220.0));
+    assert!(
+        summary_text(&rt).is_none(),
+        "saving thresholds alone never closes the case"
+    );
+
+    // Act 1 -> Act 2.
+    tap_scrolled(&mut rt, "handoffBtn");
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.scene, DemoScene::Refund);
+    rt.update(|st: &mut State, _: &mut Tx| {
+        let total = st.source().len();
+        push_up_to(st, total);
+        st.phase = Phase::Done;
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.case_threshold_ms,
+        Some(220.0),
+        "snapshot survives the normal Act 1 -> Act 2 handoff"
+    );
+
+    // Timeout first: no receipt, no summary, no false success.
+    tap_scrolled(&mut rt, "/switch#0");
+    rt.frame(1.0 / 60.0);
+    tap_action(&mut rt, "Approve $84.50 refund");
+    rt.frame(1.0 / 60.0);
+    let _ = run_hands_off(&mut rt, 2000);
+    assert!(rt.state.refund_failed);
+    assert!(!rt.state.act2_done, "timeout does not complete Act 2");
+    assert_eq!(rt.state.case_receipt, None, "timeout issued no receipt");
+    assert!(summary_text(&rt).is_none());
+
+    // Retry with the timeout off: the real simulated receipt lands.
+    tap_scrolled(&mut rt, "/switch#0");
+    rt.frame(1.0 / 60.0);
+    tap_action(&mut rt, "Retry $84.50 refund");
+    rt.frame(1.0 / 60.0);
+    let _ = run_hands_off(&mut rt, 2000);
+    assert!(rt.state.act2_done);
+    assert_eq!(rt.state.case_receipt.as_deref(), Some("RF-4821-001"));
+    assert!(summary_text(&rt).is_none(), "Act 3 still outstanding");
+
+    // Act 2 -> Act 3 with an approve decision (not the default).
+    tap_action(&mut rt, "Review Northwind SLA \u{2192}");
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.scene, DemoScene::Contract);
+    rt.update(|st: &mut State, _: &mut Tx| {
+        let total = st.source().len();
+        push_up_to(st, total);
+        st.phase = Phase::Done;
+        st.ui
+            .controller
+            .write("$reviewer", Value::Str("Morgan Lee".to_string()));
+        st.ui
+            .controller
+            .write("$decision", Value::Str("approve".to_string()));
+        let mut attest = openui_lang::Map::new();
+        attest.insert("accurate".to_string(), Value::Bool(true));
+        st.ui.controller.write("$attest", Value::Map(attest));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        summary_text(&rt).is_none(),
+        "no summary before the review is actually signed off"
+    );
+
+    tap_action(&mut rt, "Sign off review");
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.act3_done);
+    let summary = summary_text(&rt).expect("summary after all three acts");
+    for needle in [
+        "220 ms",
+        "$84.50",
+        "RF-4821-001",
+        "Morgan Lee",
+        "decision: approve",
+        "not the agreement",
+    ] {
+        assert!(
+            summary.contains(needle),
+            "summary missing {needle:?}: {summary}"
+        );
+    }
+    assert!(
+        !summary.contains("request-changes"),
+        "summary must show the chosen decision, not assume one: {summary}"
+    );
+    assert!(
+        has_label(&rt, |n| n.contains("Case closed")),
+        "route reports closure only with the genuine summary"
+    );
+}
+
+#[test]
+fn reset_and_replay_revoke_stale_case_snapshots() {
+    // In-UI Reset on Act 1 revokes flag + snapshot via poll.
+    let mut rt = complete_runtime(DemoScene::Analyst, (1280.0, 800.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    complete_act1(&mut rt, 300.0);
+    assert!(rt.state.act1_done && rt.state.case_threshold_ms == Some(300.0));
+    tap_action(&mut rt, "Reset");
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.act1_done, "reset un-completes Act 1");
+    assert_eq!(
+        rt.state.case_threshold_ms, None,
+        "reset revokes the snapshot"
+    );
+
+    // Replay (restart) of Acts 2/3 revokes their snapshots too.
+    let mut s = init();
+    switch_scene(&mut s, DemoScene::Refund);
+    s.act2_done = true;
+    s.case_receipt = Some("RF-4821-001".to_string());
+    restart(&mut s);
+    assert!(!s.act2_done && s.case_receipt.is_none());
+
+    switch_scene(&mut s, DemoScene::Contract);
+    s.act3_done = true;
+    s.case_reviewer = Some("Morgan Lee".to_string());
+    s.case_decision = Some("approve".to_string());
+    restart(&mut s);
+    assert!(!s.act3_done && s.case_reviewer.is_none() && s.case_decision.is_none());
+}
+
+#[test]
+fn contract_correction_keeps_edited_seven_rating_and_redline_text() {
+    let mut s = State {
+        ui: OpenUiState {
+            controller: desk::controller(),
+            ..OpenUiState::new()
+        },
+        scene: DemoScene::Contract,
+        phase: Phase::Held,
+        ..Default::default()
+    };
+    push_up_to(&mut s, contract_program::CONTRACT_PROGRAM.len());
+    // The reviewer rates §7 high and asks for 120 days — neither the
+    // old evidence (medium/30) nor the new (low/60) may overwrite it.
+    let table_key = draft_of_state(&s, "redlines");
+    s.ui.on_table_cell_edited_typed(
+        None,
+        "redlines",
+        &table_key,
+        &format!("{table_key}/f2/1"),
+        "f2",
+        1,
+        "high",
+        "select",
+    );
+    s.ui.on_table_cell_edited_typed(
+        None,
+        "redlines",
+        &table_key,
+        &format!("{table_key}/f2/2"),
+        "f2",
+        2,
+        "Require 120 days notice",
+        "string",
+    );
+    s.ui.controller
+        .apply_edit(contract_program::CONTRACT_EDIT_PATCH);
+    s.ui.sync_edits();
+
+    let rows = s.ui.controller.field_value(None, "redlines");
+    let Value::List(list) = &rows else {
+        panic!("redline rows: {rows:?}");
+    };
+    let f2 = list.iter().find(|r| format!("{r:?}").contains("\"f2\""));
+    let f2 = f2.expect("§7 row still present after the patch");
+    let row_text = format!("{f2:?}");
+    assert!(row_text.contains("high"), "retained rating: {row_text}");
+    assert!(
+        row_text.contains("Require 120 days notice"),
+        "retained redline text: {row_text}"
+    );
+
+    let text = format!("{:?}", s.ui.controller.tree().expect("tree"));
+    assert!(text.contains("low (corrected)"), "§7 evidence downgraded");
+    assert!(
+        text.contains("30 to 60 days"),
+        "evidence states its before/after"
+    );
+    assert!(
+        text.contains("Evidence updated"),
+        "tag names the evidence visually"
+    );
+    assert!(
+        text.contains("Updated evidence vs your retained review"),
+        "verdict separates evidence from the retained review"
+    );
+}
+
+#[test]
+fn studio_cues_follow_real_edit_state() {
+    use rune::{Env, Runtime as UiRuntime};
+    // Mid-stream: typing early is invited only once the user has
+    // actually edited, and the patch cue names their real edits.
+    let s = init();
+    assert_eq!(s.scene, DemoScene::Studio);
+    let mut rt = UiRuntime::new(
+        s,
+        view,
+        (1280., 800.),
+        Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.);
+    for _ in 0..100 {
+        if rt.state.sent >= studio::PROGRAM.find("artPanel =").unwrap() {
+            break;
+        }
+        rt.frame(rt.next_wake().expect("replay wake").as_secs_f64());
+    }
+    assert!(
+        !footer_text(&rt).contains("stay yours"),
+        "no edits yet: {footer_text}",
+        footer_text = footer_text(&rt)
+    );
+    tap(&mut rt, "FormControl@album#0/Input");
+    type_text(&mut rt, " 01");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$title"),
+        Value::Str("Solstice 01".into())
+    );
+    let mid = footer_text(&rt);
+    assert!(
+        mid.contains("stay yours"),
+        "early typing is cued from the real edit: {mid}"
+    );
+    run_hands_off(&mut rt, 500);
+    assert!(rt.state.edit_applied);
+    let done = footer_text(&rt);
+    assert!(done.contains("Patch added"), "patch arrival named: {done}");
+    assert!(
+        done.contains("your edits stay yours"),
+        "retained edits named from real state: {done}"
+    );
+    assert!(has_label(&rt, |n| n == "SOLSTICE 01"));
+
+    // No user edits at all: the patch cue must not invent any.
+    let mut s2 = init();
+    studio::edited(&mut s2);
+    let mut rt2 = UiRuntime::new(
+        s2,
+        view,
+        (1280., 800.),
+        Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt2.frame(0.);
+    let plain = footer_text(&rt2);
+    assert!(plain.contains("Patch added"), "{plain}");
+    assert!(
+        !plain.contains("stay yours"),
+        "patch arrival alone claims no edits: {plain}"
+    );
+}
+
+#[test]
+fn gallery_exercises_every_missing_schema_with_fixture_transport() {
+    let used = openui_rune::registry::components_used_in(gallery_program::GALLERY_PROGRAM);
+    for name in [
+        "ImageGallery",
+        "LineChart",
+        "DatePicker",
+        "EntityList",
+        "ImageTextLarge",
+        "OverviewCardBlock",
+        "OverviewCardItem",
+        "CompositeCardBlock",
+        "CompositeCardItem",
+        "VisualCardBlock",
+        "VisualCardItem",
+        "Slice",
+    ] {
+        assert!(used.contains(&name), "gallery must exercise {name}");
+    }
+
+    let mut rt = complete_runtime(DemoScene::Gallery, (1280.0, 800.0));
+    rt.poll = Some(poll);
+    for needle in [
+        "Large image card",
+        "Order #4821",
+        "Checkout p95",
+        "Northwind SLA",
+        "Kyoto nights",
+        "Visit date",
+    ] {
+        assert!(
+            has_label(&rt, |n| n == needle),
+            "gallery renders {needle:?}"
+        );
+    }
+    assert!(
+        find_key(&rt.accessibility_json(), "ImageGallery").is_some(),
+        "ImageGallery renders its embedded media"
+    );
+
+    // Date selection writes the bound value.
+    let date_key = draft_of(&rt, "visitDate");
+    rt.update(|st: &mut State, _: &mut Tx| {
+        st.ui.on_field_chosen(
+            None,
+            "DatePicker",
+            "visitDate",
+            &date_key,
+            Value::Str("2026-05-01".into()),
+            Some("$visitDate"),
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.ui.controller.state_value("$visitDate"),
+        Value::Str("2026-05-01".into())
+    );
+
+    // Pressing the composite card runs its block action plan.
+    // scroll_to stops at the window's bottom edge, so nudge once
+    // more to bring the tap point clear of the footer.
+    let item_key = find_key(&rt.accessibility_json(), "CompositeCardItem@compositeItem")
+        .expect("composite item rendered");
+    scroll_to(&mut rt, &item_key);
+    rt.wheel(500.0, 400.0, -300.0);
+    rt.frame(1.0 / 60.0);
+    tap(&mut rt, &item_key);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.ui.controller.state_value("$itemOpened"),
+        Value::Bool(true),
+        "composite block action set $itemOpened"
+    );
+    assert!(
+        rt.state.last_event.contains("composite card opened"),
+        "composite block action reached the host: {:?}",
+        rt.state.last_event
+    );
+
+    // The Line tab mounts the LineChart pane.
+    tap_action(&mut rt, "Line");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        find_key(&rt.accessibility_json(), "LineChart").is_some(),
+        "LineChart pane renders after its tab is tapped"
+    );
+
+    // Real HTTP/SSE fixture: same additions, media swapped to loopback.
+    assert!(
+        !gallery_program::gallery_fixture_url_program().contains("data:image/png"),
+        "fixture variant swaps embedded media for loopback URLs"
+    );
+    let (base, mut server) = spawn_fixture();
+    use std::io::{Read, Write as _};
+    let host = base.strip_prefix("http://").expect("base url");
+    let mut stream = std::net::TcpStream::connect(host).expect("connect fixture");
+    stream
+        .write_all(b"GET /gallery/sse HTTP/1.0\r\nHost: x\r\n\r\n")
+        .expect("write request");
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes).expect("read response");
+    let body = String::from_utf8_lossy(&bytes).into_owned();
+    let _ = server.kill();
+    let _ = server.wait();
+    for needle in [
+        "ImageGallery(",
+        "DatePicker(",
+        "Slice(",
+        "EntityList(",
+        "img.png",
+    ] {
+        assert!(body.contains(needle), "gallery SSE serves {needle:?}");
+    }
+    assert!(
+        !body.contains("data:image/png"),
+        "gallery SSE uses fixture media URLs, not embedded data"
+    );
+}
+
+/// The case summary is host chrome outside the generated pane, so
+/// the generated-pane fit test never sees it. Drive all three acts
+/// genuinely at narrow widths with a long reviewer name and require
+/// every summary line to stay inside the case panel.
+#[test]
+fn case_summary_stays_inside_panel_at_narrow_widths() {
+    const LONG_NAME: &str = "Alexandria Featherstonehaugh-Willoughby III";
+    // scroll_to wheels over a fixed point that can miss the pane at
+    // narrow widths; wheel over the element's own centre instead.
+    fn tap_centered(rt: &mut Runtime<State>, name: &str, win_w: f32) {
+        let key = action_key(rt, name);
+        for _ in 0..240 {
+            let (x, y) = rt.find(&key).unwrap_or_else(|| panic!("rect for {name}"));
+            if (150.0..650.0).contains(&y) {
+                break;
+            }
+            let dy = if y > 650.0 { -300.0 } else { 300.0 };
+            rt.wheel(x.clamp(10.0, win_w - 10.0), 400.0, dy);
+            rt.frame(1.0 / 60.0);
+        }
+        tap(rt, &key);
+    }
+    for size in [(700.0, 800.0), (520.0, 800.0)] {
+        let mut rt = complete_runtime(DemoScene::Analyst, size);
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        complete_act1(&mut rt, 220.0);
+        assert!(rt.state.act1_done, "{size:?}");
+        tap_scrolled(&mut rt, "handoffBtn");
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.scene, DemoScene::Refund, "{size:?}");
+        rt.update(|st: &mut State, _: &mut Tx| {
+            let total = st.source().len();
+            push_up_to(st, total);
+            st.phase = Phase::Done;
+        });
+        rt.frame(1.0 / 60.0);
+        tap_centered(&mut rt, "Approve $84.50 refund", size.0);
+        rt.frame(1.0 / 60.0);
+        let _ = run_hands_off(&mut rt, 2000);
+        assert!(rt.state.act2_done, "{size:?}");
+        tap_centered(&mut rt, "Review Northwind SLA \u{2192}", size.0);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.scene, DemoScene::Contract, "{size:?}");
+        rt.update(|st: &mut State, _: &mut Tx| {
+            let total = st.source().len();
+            push_up_to(st, total);
+            st.phase = Phase::Done;
+            st.ui
+                .controller
+                .write("$reviewer", Value::Str(LONG_NAME.to_string()));
+            st.ui
+                .controller
+                .write("$decision", Value::Str("approve".to_string()));
+            let mut attest = openui_lang::Map::new();
+            attest.insert("accurate".to_string(), Value::Bool(true));
+            st.ui.controller.write("$attest", Value::Map(attest));
+        });
+        rt.frame(1.0 / 60.0);
+        tap_centered(&mut rt, "Sign off review", size.0);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.act3_done, "{size:?}");
+
+        let summary = summary_text(&rt).unwrap_or_else(|| panic!("summary at {size:?}"));
+        assert!(summary.contains(LONG_NAME), "actual reviewer: {summary}");
+        assert!(summary.contains("RF-4821-001"), "{summary}");
+        assert!(summary.contains("220 ms"), "{summary}");
+
+        // Every descendant of the summary panel stays inside the
+        // panel (and the window) horizontally.
+        fn scan(
+            node: &serde_json::Value,
+            panel: [f64; 4],
+            win_w: f64,
+            label: &str,
+            out: &mut Vec<String>,
+        ) {
+            let key = node.get("key").and_then(|v| v.as_str()).unwrap_or("");
+            let name = node.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(b) = node_bounds(node)
+                && key != "case-summary"
+                && (b[0] < panel[0] - 1.0
+                    || b[0] + b[2] > panel[0] + panel[2] + 1.0
+                    || b[0] < -1.0
+                    || b[0] + b[2] > win_w + 1.0)
+            {
+                out.push(format!(
+                    "{label}: key={key} name={name:?} bounds={b:?} panel={panel:?}"
+                ));
+            }
+            if let Some(cs) = node.get("children").and_then(|c| c.as_array()) {
+                for c in cs {
+                    scan(c, panel, win_w, label, out);
+                }
+            }
+        }
+        let tree = rt.accessibility_json();
+        let panel_node = find_by_key(&tree, "case-summary")
+            .unwrap_or_else(|| panic!("case-summary node at {size:?}"));
+        let panel = node_bounds(panel_node).expect("summary panel bounds");
+        assert!(
+            panel[0] >= 0.0 && panel[0] + panel[2] <= f64::from(size.0) + 1.0,
+            "panel itself escapes the window at {size:?}: {panel:?}"
+        );
+        let mut escapes = Vec::new();
+        scan(
+            panel_node,
+            panel,
+            f64::from(size.0),
+            &format!("case-summary@{size:?}"),
+            &mut escapes,
+        );
+        assert!(
+            escapes.is_empty(),
+            "summary lines escape the panel at {size:?}:\n{}",
+            escapes.join("\n")
+        );
+    }
+}

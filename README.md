@@ -117,21 +117,23 @@ incremental-edit ending). It groups, in titled scrollable sections:
   column whose choice writes back to state (Save shows the validated
   payload, tiers included, in the footer), beside a `ListItem` with
   an unlabeled whole-item action that reveals a callout.
-- **Charts**: a `RadarChart` with vertex labels, a plain `PieChart`
-  and a donut `PieChart`, plus area, horizontal-bar, scatter, radial
-  and single-stacked charts one tab at a time.
-- **Media**: an embedded PNG (`Image`, `ImageText`) and an embedded
-  SVG (`ImageBlock`) as `data:` URIs, so they render with no server
-  running, plus Lucide `Icon` glyphs and one small deliberate
-  failed-image demo. Only the `/gallery/sse` fixture variant swaps
-  the embedded URIs for loopback URLs (`/img.png`, `/vec.svg`).
+- **Charts**: a `RadarChart` with vertex labels, plain, donut and
+  `Slice`-element `PieChart`s, plus area, line, horizontal-bar,
+  scatter, radial and single-stacked charts one tab at a time.
+- **Media**: an embedded PNG (`Image`, `ImageText`, `ImageTextLarge`,
+  `ImageGallery`) and an embedded SVG (`ImageBlock`) as `data:` URIs,
+  so they render with no server running, plus Lucide `Icon` glyphs
+  and one small deliberate failed-image demo. Only the `/gallery/sse`
+  fixture variant swaps the embedded URIs for loopback URLs
+  (`/img.png`, `/vec.svg`).
 - **The rest of the registry in one page**: radio group, chips,
-  option cards, text area, icon button, tabs, accordion, carousel,
-  steps, modal, tags, callout variants, code block, headings, text
-  components, separator and card blocks.
+  option cards, text area, date picker, entity list, icon button,
+  tabs, accordion, carousel, steps, modal, tags, callout variants,
+  code block, headings, text components, separator and card block
+  families (snippet, overview, context, composite, visual).
 
 <!-- gallery:generated:start -->
-Components exercised by the gallery scene (generated from `gallery_program.rs`): Card, CardHeader, TextContent, MarkDownRenderer, Callout, TextCallout, Image, ImageBlock, CodeBlock, InlineHeader, EditableTable, AreaChart, RadarChart, HorizontalBarChart, Series, PieChart, RadialChart, SingleStackedBarChart, ScatterChart, ScatterSeries, Point, Form, Label, TextArea, RadioGroup, RadioItem, ChipItem, Chips, OptionCard, OptionCards, Button, Buttons, IconButton, Stack, Tabs, TabItem, Accordion, AccordionItem, Steps, StepsItem, Carousel, Separator, TagBlock, Tag, Icon, ListBlock, ListItem, Text, BoldText, IconText, ImageText, SnippetCardItem, SnippetCardBlock, ContextCardItem, ContextCardBlock, Modal.
+Components exercised by the gallery scene (generated from `gallery_program.rs`): Card, CardHeader, TextContent, MarkDownRenderer, Callout, TextCallout, Image, ImageBlock, ImageGallery, CodeBlock, InlineHeader, EditableTable, LineChart, AreaChart, RadarChart, HorizontalBarChart, Series, PieChart, RadialChart, SingleStackedBarChart, Slice, ScatterChart, ScatterSeries, Point, Form, Label, TextArea, DatePicker, RadioGroup, RadioItem, ChipItem, Chips, OptionCard, OptionCards, Button, Buttons, IconButton, Stack, Tabs, TabItem, Accordion, AccordionItem, Steps, StepsItem, Carousel, Separator, TagBlock, Tag, Icon, EntityList, ListBlock, ListItem, Text, BoldText, IconText, ImageText, ImageTextLarge, SnippetCardItem, SnippetCardBlock, OverviewCardItem, OverviewCardBlock, ContextCardItem, ContextCardBlock, CompositeCardItem, CompositeCardBlock, VisualCardItem, VisualCardBlock, Modal.
 <!-- gallery:generated:end -->
 
 ## Prerequisites
@@ -480,10 +482,10 @@ classification change; a registry test fails when the block is stale.
 <!-- coverage:generated:start -->
 | Class | Count | Components |
 |---|---|---|
-| Native | 63 | Card(T/A/G/C/R/S/F), CardHeader(T/G/F), TextContent(T/A/G/C/R/S/F), MarkDownRenderer(G), Callout(T/A/G/C/R), TextCallout(G), Image(G), ImageBlock(G), ImageGallery, CodeBlock(G), InlineHeader(G), Table(T/A), EditableTable(G/C), BarChart(T/A), LineChart, AreaChart(G), RadarChart(G), HorizontalBarChart(G), PieChart(G), RadialChart(G), SingleStackedBarChart(G), ScatterChart(G), Form(T/A/G/C), FormControl(T/A/C/R/S), Label(G), Input(T/A/C/S/F), TextArea(G), Select(T/A/C/R), DatePicker, Slider(T/A/S), CheckBoxGroup(T/C), RadioGroup(G), SwitchGroup(T/R), Chips(G), OptionCards(G), Button(T/A/G/C/R/S), Buttons(T/A/G/C/R/S), IconButton(G), Stack(T/A/G/C/R/S/F), Tabs(A/G/C), Accordion(G/C), Steps(G), Carousel(G), Separator(G), TagBlock(G), Tag(G/C), Icon(G/C), EntityList, ListBlock(G), ListItem(G), Text(G), BoldText(G), IconText(G), ImageText(G), ImageTextLarge, MetricIndicatorInline(A), MetricIndicatorWithStrikethrough(A), SnippetCardBlock(G), OverviewCardBlock, ContextCardBlock(G), CompositeCardBlock, VisualCardBlock, Modal(T/G) |
+| Native | 63 | Card(T/A/G/C/R/S/F), CardHeader(T/G/F), TextContent(T/A/G/C/R/S/F), MarkDownRenderer(G), Callout(T/A/G/C/R), TextCallout(G), Image(G), ImageBlock(G), ImageGallery(G), CodeBlock(G), InlineHeader(G), Table(T/A), EditableTable(G/C), BarChart(T/A), LineChart(G), AreaChart(G), RadarChart(G), HorizontalBarChart(G), PieChart(G), RadialChart(G), SingleStackedBarChart(G), ScatterChart(G), Form(T/A/G/C), FormControl(T/A/C/R/S), Label(G), Input(T/A/C/S/F), TextArea(G), Select(T/A/C/R), DatePicker(G), Slider(T/A/S), CheckBoxGroup(T/C), RadioGroup(G), SwitchGroup(T/R), Chips(G), OptionCards(G), Button(T/A/G/C/R/S), Buttons(T/A/G/C/R/S), IconButton(G), Stack(T/A/G/C/R/S/F), Tabs(A/G/C), Accordion(G/C), Steps(G), Carousel(G), Separator(G), TagBlock(G), Tag(G/C), Icon(G/C), EntityList(G), ListBlock(G), ListItem(G), Text(G), BoldText(G), IconText(G), ImageText(G), ImageTextLarge(G), MetricIndicatorInline(A), MetricIndicatorWithStrikethrough(A), SnippetCardBlock(G), OverviewCardBlock(G), ContextCardBlock(G), CompositeCardBlock(G), VisualCardBlock(G), Modal(T/G) |
 | Partial | 0 | — none |
 | Diagnostic | 0 | — none |
-| Via parent | 19 | Col(T/A), Series(T/A/G), Slice, ScatterSeries(G), Point(G), SelectItem(T/A/C/R), CheckBoxItem(T/C), RadioItem(G), SwitchItem(T/R), ChipItem(G), OptionCard(G), TabItem(A/G/C), AccordionItem(G/C), StepsItem(G), SnippetCardItem(G), OverviewCardItem, ContextCardItem(G), CompositeCardItem, VisualCardItem |
+| Via parent | 19 | Col(T/A), Series(T/A/G), Slice(G), ScatterSeries(G), Point(G), SelectItem(T/A/C/R), CheckBoxItem(T/C), RadioItem(G), SwitchItem(T/R), ChipItem(G), OptionCard(G), TabItem(A/G/C), AccordionItem(G/C), StepsItem(G), SnippetCardItem(G), OverviewCardItem(G), ContextCardItem(G), CompositeCardItem(G), VisualCardItem(G) |
 
 Scene suffixes (generated from demo sources): (S) Side A, (A) Analyst, (R) Refund, (C) Contract, (G) Gallery, (T) Travel, (F) Host functions. No suffix means no example uses this component. Host extensions are not counted in the stock catalog.
 

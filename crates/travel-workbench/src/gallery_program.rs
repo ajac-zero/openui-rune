@@ -30,7 +30,8 @@ $itemOpened = false
 $showGalleryHelp = false
 $layout = "grid"
 $note = ""
-root = Stack([introCard, markdownCard, tableCard, chartsCard, moreChartsCard, mediaCard, controlsCard, blocksCard, galleryModal], "column", "m")
+$visitDate = "2026-04-15"
+root = Stack([introCard, markdownCard, tableCard, chartsCard, moreChartsCard, moreMediaCard, listsCard, cardFamiliesCard, mediaCard, controlsCard, blocksCard, galleryModal], "column", "m")
 introCard = Card([CardHeader("Gallery · renderer tour", "Features the travel and ops scenes do not show, in one deterministic replay"), introText, introTags, okTag, warnTag, introButtons])
 introText = TextContent("Scroll down: Markdown links, an editable table, charts, media and controls — all native Rune widgets streamed in as OpenUI source on the right. Click the list row in the table section and watch the callout appear.", "default")
 introTags = TagBlock(["markdown", "charts", "tables"], "sm")
@@ -52,18 +53,26 @@ itemCallout = Callout("info", "List item opened", "The unlabeled whole-item acti
 galleryButtons = Buttons([gallerySaveBtn])
 gallerySaveBtn = Button("Save gallery picks", Action([@Set($gallerySaved, true), @ToAssistant("Save gallery picks")]), "primary")
 gallerySavedCallout = Callout("success", "Gallery picks saved", "The footer shows the validated payload, including your select-column choice.", $gallerySaved)
-chartsCard = Card([CardHeader("Radar and pies", "Vertex labels on the radar; plain and donut pies"), radarChart, plainPieLabel, plainPie, donutPieLabel, donutPie])
+chartsCard = Card([CardHeader("Radar and pies", "Vertex labels on the radar; plain, donut and Slice pies"), radarChart, plainPieLabel, plainPie, donutPieLabel, donutPie, slicePieLabel, slicePie])
 radarChart = RadarChart(["Speed", "Cost", "Quality", "Risk"], [radarSeries])
 radarSeries = Series("Plan A", [3, 4, 5, 2])
 plainPieLabel = TextContent("Plain pie", "default")
 plainPie = PieChart(["Flights", "Hotels", "Food"], [4, 3, 2], null, "flat")
 donutPieLabel = TextContent("Donut pie", "default")
 donutPie = PieChart(["Flights", "Hotels", "Food"], [4, 3, 2], "donut", null)
+slicePieLabel = TextContent("Slice pie (values hold Slice elements)", "default")
+slicePie = PieChart(["Flights", "Hotels", "Food"], [sliceFlights, sliceHotels, sliceFood], "donut", null)
+sliceFlights = Slice("Flights", 4)
+sliceHotels = Slice("Hotels", 3)
+sliceFood = Slice("Food", 2)
 moreChartsCard = Card([CardHeader("More charts", "One tab pane at a time"), moreTabs])
-moreTabs = Tabs([tabArea, tabHbar, tabScatter, tabRadial, tabStack])
+moreTabs = Tabs([tabArea, tabLine, tabHbar, tabScatter, tabRadial, tabStack])
 tabArea = TabItem("area", "Area", [areaChart])
 areaChart = AreaChart(["Mon", "Tue", "Wed", "Thu"], [areaSeries], "smooth", "Day", "USD", 160)
 areaSeries = Series("Spend", [40, 65, 52, 80])
+tabLine = TabItem("line", "Line", [lineChart])
+lineChart = LineChart(["Mon", "Tue", "Wed", "Thu"], [lineSeries], "smooth", "Day", "USD", 160)
+lineSeries = Series("Spend", [40, 65, 52, 80])
 tabHbar = TabItem("hbar", "Bars", [hbarChart])
 hbarChart = HorizontalBarChart(["Kyoto", "Oslo", "Lima"], [hbarSeries], null, "City", "Nights")
 hbarSeries = Series("Nights", [3, 2, 4])
@@ -89,7 +98,27 @@ photoText = ImageText("data:image/png;base64,"##,
     include_str!("gallery_photo_b64.txt"),
     r##"", "tiny", "ImageText row", "Embedded raster thumbnail beside text", false)
 failedText = ImageText("http://127.0.0.1:18765/img-missing.png", "missing", "Failed-image demo", "Deliberately unavailable: honest failed panel, alt text kept", false)
-controlsCard = Card([CardHeader("More controls", "Radio, chips, option cards, a text area and an icon button"), layoutLabel, layoutRadio, extrasChips, planCards, noteArea, starBtn])
+moreMediaCard = Card([CardHeader("Gallery and large image", "Embedded PNG and SVG, offline in replay; fixture URLs over SSE"), galleryImgs, largeText])
+galleryImgs = ImageGallery(["data:image/png;base64,"##,
+    include_str!("gallery_photo_b64.txt"),
+    r##"", "data:image/svg+xml;base64,"##,
+    include_str!("gallery_vector_b64.txt"),
+    r##""])
+largeText = ImageTextLarge("data:image/png;base64,"##,
+    include_str!("gallery_photo_b64.txt"),
+    r##"", "Fixture photo large", "Large image card", "ImageTextLarge with an embedded raster, decoded offline", false)
+listsCard = Card([CardHeader("Entity list", "Key/value rows rendered from data"), entityRows])
+entityRows = EntityList([{left: "Order #4821", right: "$84.50"}, {left: "Receipt", right: "RF-4821-001"}, {left: "Checkout peak", right: "231 ms at 14:35"}], "sm", null, null)
+cardFamiliesCard = Card([CardHeader("Card families", "Overview, composite and visual card blocks"), overviewBlock, compositeBlock, visualBlock])
+overviewBlock = OverviewCardBlock([overviewItem], "column", true, null, "m")
+overviewItem = OverviewCardItem("ov1", TextContent("Checkout p95", "default"), TextContent("231 ms peak at 14:35", "small"))
+compositeBlock = CompositeCardBlock([compositeItem], "column", true, Action([@Set($itemOpened, true), @ToAssistant("composite card opened")]), "m")
+compositeItem = CompositeCardItem("comp1", TextContent("Northwind SLA", "default"), [TextContent("Retry cap and deletion deadline pinned in section 9.", "default")], {price: TextContent("$84.50", "default"), button: Button("Open list callout", Action([@Set($itemOpened, true)]), "secondary")})
+visualBlock = VisualCardBlock([visualItem], "column", true, null, "m")
+visualItem = VisualCardItem(TextContent("Kyoto nights", "default"), "vis1", "data:image/svg+xml;base64,"##,
+    include_str!("gallery_vector_b64.txt"),
+    r##"", Tag("offline SVG", Icon("check"), "sm", "success"), "Vector shapes SVG")
+controlsCard = Card([CardHeader("More controls", "Radio, chips, option cards, a text area, a date picker and an icon button"), layoutLabel, layoutRadio, extrasChips, planCards, noteArea, visitLabel, visitPicker, starBtn])
 layoutLabel = Label("Layout")
 layoutRadio = RadioGroup("layout", [radioGrid, radioList], "grid", null, $layout)
 radioGrid = RadioItem("Grid", "Cards in columns", "grid")
@@ -101,6 +130,8 @@ planCards = OptionCards("plan", "single", [planBasic, planPro], null, "basic")
 planBasic = OptionCard("basic", "Basic", "One traveller", null, false)
 planPro = OptionCard("pro", "Pro", "Priority support", null, false)
 noteArea = TextArea("note", "Add a gallery note", 2, null, $note)
+visitLabel = Label("Visit date")
+visitPicker = DatePicker("visitDate", null, null, $visitDate)
 starBtn = IconButton("starred", Icon("star"), Action([@Set($itemOpened, true)]), "primary", "md", "circle")
 blocksCard = Card([CardHeader("Text, steps, carousel and card blocks", "Headings, code, steps, paging cards and more callouts"), inlineHead, bodyText, boldLine, codeSample, blockSep, tourSteps, tourCarousel, tourAccordion, snippetBlock, contextBlock, infoCallout])
 inlineHead = InlineHeader("Inline header", "A heading with a description, rendered natively")
@@ -148,6 +179,6 @@ pub fn gallery_fixture_url_program() -> String {
 /// completes (changed statements only, merged by the runtime).
 pub const GALLERY_EDIT_PATCH: &str = r##"
 introCard = Card([CardHeader("Gallery · renderer tour · updated", "Features the travel and ops scenes do not show, in one deterministic replay"), introText, introTags, okTag, warnTag, introButtons])
-editNote = Callout("warning", "Model edit applied", "This banner and the new heading arrived as an incremental edit — your table edits, note draft and list state are untouched.")
-root = Stack([introCard, editNote, markdownCard, tableCard, chartsCard, moreChartsCard, mediaCard, controlsCard, blocksCard, galleryModal], "column", "m")
+editNote = Callout("warning", "Model edit applied", "This banner and the new heading arrived as an incremental edit. Your drafts stay yours — keep editing the table, note or date above.")
+root = Stack([introCard, editNote, markdownCard, tableCard, chartsCard, moreChartsCard, moreMediaCard, listsCard, cardFamiliesCard, mediaCard, controlsCard, blocksCard, galleryModal], "column", "m")
 "##;

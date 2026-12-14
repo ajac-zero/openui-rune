@@ -251,23 +251,30 @@ pub fn source_pane(s: &State, width: f32, height: f32, accent: Color) -> El {
                 .child(text("OPENUI LANG").font(mono(11.)).color(accent))
                 .child(el().grow(1.))
                 .child(
-                    text(if s.scene.act_step().is_some() {
-                        // The inspector displays the reconciled source. A patch
-                        // replaces some statements, so its length is not the
-                        // sum of the bytes delivered by the player.
-                        let bytes = if s.mode == Mode::Replay {
-                            s.sent
-                                + if s.edit_applied {
-                                    s.edit_patch().len()
-                                } else {
-                                    0
-                                }
+                    text({
+                        let patch_note = if s.mode == Mode::Replay && s.edit_applied {
+                            " · patch highlighted"
                         } else {
-                            received.len()
+                            ""
                         };
-                        format!("{bytes} bytes received")
-                    } else {
-                        format!("{total} lines")
+                        if s.scene.act_step().is_some() {
+                            // The inspector displays the reconciled source. A patch
+                            // replaces some statements, so its length is not the
+                            // sum of the bytes delivered by the player.
+                            let bytes = if s.mode == Mode::Replay {
+                                s.sent
+                                    + if s.edit_applied {
+                                        s.edit_patch().len()
+                                    } else {
+                                        0
+                                    }
+                            } else {
+                                received.len()
+                            };
+                            format!("{bytes} bytes received{patch_note}")
+                        } else {
+                            format!("{total} lines{patch_note}")
+                        }
                     })
                     .font(mono(10.))
                     .color(hex(0xa9abb2)),

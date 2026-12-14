@@ -193,7 +193,7 @@ pub const INFO: &[ComponentInfo] = &[
         name: "Slice",
         support: ViaParent,
         props: &[],
-        notes: "category+value consumed by PieChart parent shapes",
+        notes: "category+value consumed by PieChart when `values` holds Slice elements (the pinned schema types `values` as an unitemized array); numeric values keep the labels/values path",
     },
     ComponentInfo {
         name: "ScatterChart",

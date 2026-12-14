@@ -1272,17 +1272,28 @@ fn render_entity_list(
     let mut c = col().key(key.to_string()).w_full().gap(6.0);
     let small = matches!(s(el, "size").as_str(), "s" | "sm" | "small");
     let row_of = |c: El, idx: usize, left: &str, right: &str| -> El {
+        // Row children must be content-sized (`txt` is w_full and
+        // would push the right column past the pane edge).
         let r = row()
             .key(format!("{key}/row#{idx}"))
             .w_full()
             .gap(12.0)
-            .child(txt(
-                pal,
-                left.to_string(),
-                if small { type_::LABEL } else { type_::BODY },
-                pal.t.text_secondary,
-            ))
-            .child(txt(pal, right.to_string(), type_::LABEL, pal.t.text));
+            .child(
+                inline_txt(
+                    pal,
+                    left.to_string(),
+                    if small { type_::LABEL } else { type_::BODY },
+                    pal.t.text_secondary,
+                )
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+            )
+            .child(
+                inline_txt(pal, right.to_string(), type_::LABEL, pal.t.text)
+                    .shrink()
+                    .min_w(0.0),
+            );
         c.child(r)
     };
     if let Some(h) = prop_elem(el, "header") {
@@ -3594,14 +3605,13 @@ fn render_card_item<S: HostState + 'static>(
                 if let Some(price) = footer.get("price")
                     && let Value::Element(pe) = price
                 {
-                    fr = fr.child(render_named::<S>(
-                        pe,
-                        pal,
-                        ui,
-                        &node_key(key, pe.as_ref(), 0, 0),
-                        0,
-                        vp,
-                    ));
+                    // A block price element is w_full by default;
+                    // let it shrink beside the footer button.
+                    fr = fr.child(
+                        render_named::<S>(pe, pal, ui, &node_key(key, pe.as_ref(), 0, 0), 0, vp)
+                            .shrink()
+                            .min_w(0.0),
+                    );
                 }
                 if let Some(Value::Element(be)) = footer.get("button") {
                     fr = fr.child(render_named::<S>(
@@ -3998,14 +4008,47 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
             // canvas would render the pie as an ellipse in wide panes.
             vb_w = h;
             vb_h = h;
-            let vals = nums(&el.props.get("values").cloned().unwrap_or(Value::Null));
-            legend_names = labels
+            // PieChart `values` may carry Slice elements (the pinned
+            // schema types values as an unitemized array): each
+            // Slice contributes its category/value, and the labels
+            // prop is only a fallback when no slices are present.
+            let raw_values = el.props.get("values").cloned().unwrap_or(Value::Null);
+            let slices: Vec<&Element> = match &raw_values {
+                Value::List(items) => items
+                    .iter()
+                    .filter_map(|i| match i {
+                        Value::Element(e) if e.name == "Slice" => Some(e.as_ref()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let use_slices = el.name == "PieChart" && !slices.is_empty();
+            let vals: Vec<f64> = if use_slices {
+                slices
+                    .iter()
+                    .map(|e| match e.props.get("value") {
+                        Some(Value::Num(n)) => *n,
+                        other => value_display(&other.cloned().unwrap_or(Value::Null))
+                            .parse()
+                            .unwrap_or(0.0),
+                    })
+                    .collect()
+            } else {
+                nums(&raw_values)
+            };
+            let pie_labels: Vec<String> = if use_slices {
+                slices.iter().map(|e| s(e, "category")).collect()
+            } else {
+                labels.clone()
+            };
+            legend_names = pie_labels
                 .iter()
                 .zip(vals.iter())
                 .map(|(l, v)| format!("{l} · {}", tick_fmt(*v)))
                 .collect();
             if legend_names.is_empty() {
-                legend_names = labels.clone();
+                legend_names = pie_labels.clone();
             }
             let total: f64 = vals.iter().sum();
             if el.name == "PieChart" {

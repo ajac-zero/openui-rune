@@ -243,8 +243,20 @@ pub struct State {
     refund_failed: bool,
     review_copied: Option<bool>,
     act3_done: bool,
-    /// The scene's incremental follow-up edit has landed (cue
-    /// strip beat 2: "Edits preserved").
+    /// Case-outcome snapshots captured at the moment each act
+    /// genuinely completes: the saved threshold (ms), the refund
+    /// receipt id from the successful mutation result, and the
+    /// sign-off reviewer/decision. `None` until that act completes;
+    /// reset/replay of the act clears its snapshot so a stale
+    /// summary can never outlive the action that produced it.
+    case_threshold_ms: Option<f64>,
+    case_receipt: Option<String>,
+    case_reviewer: Option<String>,
+    case_decision: Option<String>,
+    /// The scene's incremental follow-up edit has landed. This is
+    /// patch *arrival* only; whether the user has edits of their own
+    /// is read from `OpenUiState::edited_fields`, never asserted
+    /// from this flag alone.
     edit_applied: bool,
     /// Pending mutation completion: (generation, fetch id, poll-clock
     /// seconds at which the host answers). Mutations are deferred so
@@ -283,6 +295,10 @@ impl Default for State {
             refund_failed: false,
             review_copied: None,
             act3_done: false,
+            case_threshold_ms: None,
+            case_receipt: None,
+            case_reviewer: None,
+            case_decision: None,
             edit_applied: false,
             mutation_due: None,
         }
@@ -400,6 +416,18 @@ fn complete_due_mutation(state: &mut State, t: f64) -> bool {
         Err(msg) => openui_rune::FetchOutcome::Failed(msg),
     };
     let succeeded = matches!(outcome, openui_rune::FetchOutcome::Value(_));
+    // The case summary may only ever show a receipt the gateway
+    // actually returned: read it out of the successful result
+    // before the outcome moves into the controller, and clear any
+    // earlier snapshot on failure so a timeout never leaves a
+    // stale receipt looking current.
+    let receipt = match &outcome {
+        openui_rune::FetchOutcome::Value(openui_lang::Value::Map(m)) => match m.get("receipt") {
+            Some(openui_lang::Value::Str(r)) if !r.is_empty() => Some(r.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
     let available = tool_names(state);
     let now_ms = (t * 1000.0) as u64;
     let done = state
@@ -410,6 +438,7 @@ fn complete_due_mutation(state: &mut State, t: f64) -> bool {
         if state.scene == DemoScene::Refund {
             state.act2_done = succeeded;
             state.refund_failed = !succeeded;
+            state.case_receipt = if succeeded { receipt } else { None };
         }
         state.ui.sync_edits();
         drain_host_events(state);
@@ -425,14 +454,33 @@ fn story_action(state: &mut State, message: &str) -> Option<DemoScene> {
     match message {
         "Save checkout alert thresholds" => {
             state.act1_done = true;
+            // Snapshot the threshold the user actually saved, so
+            // the closing summary quotes their value, not a default.
+            if let openui_lang::Value::List(v) = state.ui.controller.state_value("$threshold")
+                && let Some(openui_lang::Value::Num(ms)) = v.first()
+            {
+                state.case_threshold_ms = Some(*ms);
+            }
             None
         }
         "Refund approved for order #4821" => {
+            // The press reaches the host before the simulated
+            // gateway answers; the receipt snapshot (and therefore
+            // the case summary) only lands on genuine success in
+            // `complete_due_mutation`.
             state.act2_done = true;
             None
         }
         "Sign off contract review" => {
             state.act3_done = true;
+            // Snapshot the actual reviewer/decision being signed
+            // off; the summary must not assume "request changes".
+            if let openui_lang::Value::Str(name) = state.ui.controller.state_value("$reviewer") {
+                state.case_reviewer = Some(name);
+            }
+            if let openui_lang::Value::Str(d) = state.ui.controller.state_value("$decision") {
+                state.case_decision = Some(d);
+            }
             None
         }
         "Inspect impacted order #4821" => Some(DemoScene::Refund),
@@ -546,11 +594,24 @@ fn restart(state: &mut State) {
     state.review_copied = None;
     state.refund_failed = false;
     // Replay opens a fresh document, not a second copy of the previous
-    // receipt or signature. Keep the other steps checked on handoff.
+    // receipt or signature. Keep the other steps checked on handoff,
+    // and revoke the restarted act's case snapshot with its flag so
+    // the closing summary can never show a value from a document
+    // that replay has already discarded.
     match state.scene {
-        DemoScene::Analyst => state.act1_done = false,
-        DemoScene::Refund => state.act2_done = false,
-        DemoScene::Contract => state.act3_done = false,
+        DemoScene::Analyst => {
+            state.act1_done = false;
+            state.case_threshold_ms = None;
+        }
+        DemoScene::Refund => {
+            state.act2_done = false;
+            state.case_receipt = None;
+        }
+        DemoScene::Contract => {
+            state.act3_done = false;
+            state.case_reviewer = None;
+            state.case_decision = None;
+        }
         _ => {}
     }
 }
@@ -1030,7 +1091,8 @@ fn poll(state: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     let copied = state.studio.poll_copy(state.net_gen, tx);
     // The local Reset action clears its saved state without emitting
-    // another @ToAssistant. Don't leave a stale check on the case route.
+    // another @ToAssistant. Don't leave a stale check on the case route:
+    // revoking the act also revokes its case snapshot.
     let reset = state.scene == DemoScene::Analyst
         && state.mode == Mode::Replay
         && state.act1_done
@@ -1040,8 +1102,22 @@ fn poll(state: &mut State, t: f64, tx: &mut Tx) -> bool {
         );
     if reset {
         state.act1_done = false;
+        state.case_threshold_ms = None;
     }
-    let changed = stepped || drained || copied || reset;
+    // Same revocation for a contract Reset after sign-off.
+    let unsigned = state.scene == DemoScene::Contract
+        && state.mode == Mode::Replay
+        && state.act3_done
+        && matches!(
+            state.ui.controller.state_value("$contractSigned"),
+            openui_lang::Value::Bool(false)
+        );
+    if unsigned {
+        state.act3_done = false;
+        state.case_reviewer = None;
+        state.case_decision = None;
+    }
+    let changed = stepped || drained || copied || reset || unsigned;
     if let Some(d) = next_poll_in(state, t) {
         tx.wake_after(d);
     }
@@ -1299,7 +1375,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         let subtitle = match scene.act_step() {
             Some(_) => scene.act_subtitle().to_string(),
             None => match scene {
-                DemoScene::Gallery => "82/82 native components".to_string(),
+                DemoScene::Gallery => "63 native + 19 via parent".to_string(),
                 DemoScene::Functions => "custom host functions demo".to_string(),
                 DemoScene::Travel => "legacy demo scene".to_string(),
                 _ => String::new(),
@@ -1902,6 +1978,36 @@ fn scene_refund_edited(s: &mut State) {
     s.edit_applied = true;
 }
 
+/// Capture-only: the Incident Desk with all three acts genuinely
+/// completed, showing the closing case summary. The snapshots use
+/// the same values the three-act story captures at each validated
+/// action (see tests::clarity); this scene exists so the summary
+/// layout can be eyeballed like the other evidence scenes.
+fn scene_case_closed(s: &mut State) {
+    s.scene = DemoScene::Contract;
+    restart(s);
+    push_up_to(s, s.source().len());
+    s.phase = Phase::Done;
+    s.ui.controller
+        .write("$reviewer", openui_lang::Value::Str("Morgan Lee".into()));
+    s.ui.controller
+        .write("$decision", openui_lang::Value::Str("approve".into()));
+    let mut attest = openui_lang::Map::new();
+    attest.insert("accurate".to_string(), openui_lang::Value::Bool(true));
+    s.ui.controller
+        .write("$attest", openui_lang::Value::Map(attest));
+    s.ui.controller
+        .write("$contractSigned", openui_lang::Value::Bool(true));
+    s.ui.sync_edits();
+    s.act1_done = true;
+    s.case_threshold_ms = Some(220.0);
+    s.act2_done = true;
+    s.case_receipt = Some("RF-4821-001".into());
+    s.act3_done = true;
+    s.case_reviewer = Some("Morgan Lee".into());
+    s.case_decision = Some("approve".into());
+}
+
 /// Evidence scenes for the gallery program (capture-only, like ops).
 fn scene_gallery_streaming(s: &mut State) {
     s.scene = DemoScene::Gallery;
@@ -1995,6 +2101,7 @@ fn main() {
             ("refund-streaming", scene_refund_streaming as fn(&mut State)),
             ("refund-complete", scene_refund_complete as fn(&mut State)),
             ("refund-edited", scene_refund_edited as fn(&mut State)),
+            ("case-closed", scene_case_closed as fn(&mut State)),
             // Legacy aliases for the superseded ops capture names.
             ("ops-streaming", scene_analyst_streaming as fn(&mut State)),
             ("ops-complete", scene_analyst_complete as fn(&mut State)),
@@ -2018,6 +2125,7 @@ mod tests {
     use super::*;
     use rune::{Env, Runtime};
 
+    mod clarity;
     mod side_a;
     mod stream_motion;
 
@@ -4377,7 +4485,7 @@ mod tests {
                     .ui
                     .controller
                     .source()
-                    .contains("your table edits, note draft and list state are untouched"),
+                    .contains("Your drafts stay yours"),
                 "gallery edit event merged into the document"
             );
             assert!(
@@ -4893,8 +5001,12 @@ mod tests {
             "§7 downgraded by the correction"
         );
         assert!(
-            text.contains("Request changes before signing (corrected)"),
-            "verdict corrected by the edit"
+            text.contains("Updated evidence vs your retained review"),
+            "verdict separates updated evidence from the retained review"
+        );
+        assert!(
+            text.contains("does not rewrite your redline ratings or text"),
+            "verdict leaves the user's redlines theirs to edit"
         );
         assert!(
             !text.contains("not legal advice"),
@@ -5470,8 +5582,12 @@ mod tests {
         });
         rt.frame(1.0 / 60.0);
         assert!(
-            has_label(&rt, |n| n == "\u{2713} 2. Edits preserved"),
-            "beat 2 checks edits preserved after the patch"
+            has_label(&rt, |n| n == "\u{2713} 2. Follow-up applied"),
+            "beat 2 names patch arrival when the user has made no edits"
+        );
+        assert!(
+            !has_label(&rt, |n| n.contains("stay yours")),
+            "beat 2 must not claim preserved edits the user never made"
         );
         let email_key = draft_of(&rt, "alertEmail");
         rt.update(|st: &mut State, _: &mut Tx| {
@@ -5489,6 +5605,11 @@ mod tests {
             );
         });
         rt.frame(1.0 / 60.0);
+        assert!(
+            has_label(&rt, |n| n
+                == "\u{2713} 2. Follow-up applied \u{b7} your edits stay yours"),
+            "beat 2 names the user's real edit once one exists"
+        );
         tap_scrolled(&mut rt, "saveBtn");
         rt.frame(1.0 / 60.0);
         rt.frame(1.0 / 60.0);

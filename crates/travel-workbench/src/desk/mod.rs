@@ -39,6 +39,97 @@ pub fn done(s: &State, act: DemoScene) -> bool {
     }
 }
 
+/// The closing case summary is only truthful once all three acts
+/// genuinely completed *and* their outcome snapshots were captured
+/// from the validated actions (saved threshold, issued receipt,
+/// signed reviewer/decision). A pressed refund button, a timeout,
+/// or a reset document can never satisfy this on its own.
+pub fn case_complete(s: &State) -> bool {
+    s.act1_done
+        && s.act2_done
+        && s.act3_done
+        && s.case_threshold_ms.is_some()
+        && s.case_receipt.as_deref().is_some_and(|r| !r.is_empty())
+        && s.case_reviewer.as_deref().is_some_and(|r| !r.is_empty())
+        && s.case_decision.as_deref().is_some_and(|d| !d.is_empty())
+}
+
+fn case_summary(s: &State) -> El {
+    let threshold = s.case_threshold_ms.unwrap_or_default();
+    let threshold_text = if threshold.fract() == 0.0 {
+        format!("{}", threshold as i64)
+    } else {
+        format!("{threshold}")
+    };
+    let receipt = s.case_receipt.as_deref().unwrap_or_default();
+    let reviewer = s.case_reviewer.as_deref().unwrap_or_default();
+    let decision = s.case_decision.as_deref().unwrap_or_default();
+    col()
+        .key("case-summary")
+        .w_full()
+        .gap(6.)
+        .px(14.)
+        .py(11.)
+        .radius(12.)
+        .fill(hex(0x1d2321))
+        .child(
+            row()
+                .w_full()
+                .gap(8.)
+                .center_y()
+                .child(icon("circle-check", 17., hex(MINT)))
+                .child(
+                    label("Case outcome · INC-2048", 14., 700., hex(0xf4f3ef))
+                        .shrink()
+                        .min_w(0.)
+                        .wrap_anywhere(),
+                )
+                .child(
+                    label("simulated tools", 11., 500., hex(0xa9adb6))
+                        .shrink()
+                        .min_w(0.)
+                        .wrap_anywhere(),
+                ),
+        )
+        .child(
+            label(
+                format!(
+                    "Thresholds saved · page when checkout p95 exceeds {threshold_text} ms"
+                ),
+                13.,
+                540.,
+                hex(0xd8d5cd),
+            )
+            .w_full()
+            .min_w(0.)
+            .wrap(),
+        )
+        .child(
+            label(
+                format!("Refund issued · $84.50 · receipt {receipt} · original payment method"),
+                13.,
+                540.,
+                hex(0xd8d5cd),
+            )
+            .w_full()
+            .min_w(0.)
+            .wrap(),
+        )
+        .child(
+            label(
+                format!(
+                    "Review signed off by {reviewer} · decision: {decision} · this signs off the review, not the agreement"
+                ),
+                13.,
+                540.,
+                hex(0xd8d5cd),
+            )
+            .w_full()
+            .min_w(0.)
+            .wrap_anywhere(),
+        )
+}
+
 fn accent(act: DemoScene) -> Color {
     hex(match act {
         DemoScene::Analyst => AMBER,
@@ -54,7 +145,7 @@ fn code(value: impl Into<String>, size: f32, color: Color) -> El {
 fn route(s: &State, w: f32) -> El {
     let quiet = hex(0xa9adb6);
     let tiny = w < 510.;
-    let all = ROUTE.into_iter().all(|sc| done(s, sc));
+    let all = case_complete(s);
     let mut steps = row()
         .key("case-route")
         .w_full()
@@ -201,8 +292,15 @@ fn player(s: &State, w: f32) -> El {
         cues = cues
             .child(label(beat, 13., 550., if streamed { quiet } else { tint }).key("cue-beat-1"));
         cues = cues.child(icon("chevron-right", 14., hex(0x717479)));
+        // Patch arrival is not evidence of user edits: only claim
+        // the user's own work survives when the controller actually
+        // holds edited fields. Otherwise just name the patch.
         let edit = if s.edit_applied {
-            "✓ 2. Edits preserved"
+            if s.ui.edited_fields.is_empty() {
+                "✓ 2. Follow-up applied"
+            } else {
+                "✓ 2. Follow-up applied · your edits stay yours"
+            }
         } else {
             "2. Interact"
         };
@@ -290,7 +388,9 @@ fn player(s: &State, w: f32) -> El {
             }
             (DemoScene::Analyst, true) => "Patch · linked the retry to order #4821",
             (DemoScene::Refund, true) => "Patch · matched both charges to the statement",
-            (_, true) => "Patch · corrected the renewal risk in §7",
+            (_, true) => {
+                "Patch · §7 evidence updated (30 → 60 days) · your redlines stay yours to edit"
+            }
             (DemoScene::Analyst, _) => {
                 "Lower the threshold to 220 ms to see which minutes would page."
             }
@@ -408,6 +508,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .wrap(),
             ),
     );
+    if case_complete(s) {
+        body = body.child(case_summary(s));
+    }
     if s.source_open && !split {
         body = body.child(source_pane(s, full, 180., tint));
     }

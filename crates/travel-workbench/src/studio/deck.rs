@@ -91,16 +91,33 @@ pub fn transport(s: &State, w: f32, accent: Color) -> El {
     let source = s.ui.controller.source();
     let local = s.mode == Mode::Replay;
     let narrow = w < 730.;
+    // Cue the three beats from real events only: source arriving,
+    // fields the user has actually edited while it streams, and
+    // the follow-up patch landing. "Your edits stay yours" is read
+    // from the controller's edited set, never from patch arrival.
+    let user_edited = !s.ui.edited_fields.is_empty();
     let message = if !local {
         crate::status_line(s)
     } else if s.edit_applied {
-        if narrow {
+        if user_edited {
+            if narrow {
+                "Patch · your edits stay yours".into()
+            } else {
+                "Patch added “Press vinyl” · your edits stay yours".into()
+            }
+        } else if narrow {
             "Patch applied".into()
         } else {
             "Patch added “Press vinyl”".into()
         }
     } else if matches!(s.phase, Phase::EditPending(_)) {
         "Adding vinyl…".into()
+    } else if user_edited && matches!(s.phase, Phase::Streaming | Phase::Held) {
+        if narrow {
+            "Type now · edits stay yours".into()
+        } else {
+            "You can type now · your edits stay yours as source arrives".into()
+        }
     } else {
         crate::status_line(s)
     };

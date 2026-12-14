@@ -41,6 +41,6 @@ depServiceCol = Col("Service", metrics.deploys.service)
 depAtCol = Col("At (UTC)", metrics.deploys.at)
 
 finding = Card([diagnosisNote, handoffButtons])
-diagnosisNote = Callout("info", "Why did checkout latency spike?", "The 14:32 deploy changed the fraud check. The peak stayed under the 250 ms budget. The earlier errors need a separate look.")
+diagnosisNote = Callout("info", "Why did checkout latency spike?", "After 14:32, the new fraud check slowed checkout, but the peak stayed under the 250 ms budget. Separately and earlier, a retry at 14:15 double-charged order #4821 — inspect that order next.")
 handoffButtons = Buttons([handoffBtn])
 handoffBtn = Button("Inspect the retry →", Action([@ToAssistant("Inspect impacted order #4821")]), "secondary", null, "lg")
