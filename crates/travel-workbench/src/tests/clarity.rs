@@ -1304,6 +1304,9 @@ fn shared_header_is_stable_with_correct_active_state_everywhere() {
                 find_key(&tree, "demo-footer").is_none(),
                 "{scene:?}@{size:?}: no footer strip"
             );
+            let title = bounds_by_key(&tree, "app-title");
+            assert!(tree.to_string().contains("OpenUI-Rune"));
+            assert!(title[0] + title[2] <= bounds_by_key(&tree, "scene-studio")[0]);
             assert!(find_by_key(&tree, "scene-functions").is_none());
             assert!(
                 bounds_by_key(&tree, "scene-travel")[0] < bounds_by_key(&tree, "scene-gallery")[0]

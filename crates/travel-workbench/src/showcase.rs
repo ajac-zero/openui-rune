@@ -162,13 +162,41 @@ fn mode_disclosure(s: &State) -> String {
     }
 }
 
+pub const APP_NAME: &str = "OpenUI-Rune";
+
+fn wordmark(w: f32, accent: Color) -> El {
+    static MARK: std::sync::OnceLock<rune::OwnedIcon> = std::sync::OnceLock::new();
+    let mark = MARK.get_or_init(|| {
+        rune::OwnedIcon::from_restricted_svg(
+            "openui-rune".to_owned(),
+            include_str!("../../../assets/rune.svg"),
+        )
+        .expect("bundled Rune mark")
+    });
+    let glyph = rune::icon(mark.clone(), 26.).color(accent);
+    // Reserve room for all five controls and the optional warning.
+    // Collapse to the mark rather than clipping the product name.
+    if w < 410. {
+        return glyph.label(APP_NAME);
+    }
+    row().center_y().gap(7.).child(glyph).child(
+        label(
+            APP_NAME,
+            if w < 500. { 16. } else { 19. },
+            710.,
+            hex(0xfffaf0),
+        )
+        .key("app-title"),
+    )
+}
+
 pub fn header(s: &State, w: f32, accent: Color, inset: f32, short: bool) -> El {
     // Don't put the brand under the native macOS window controls.
     let desk = s.scene.act_step().is_some();
     let w = w - inset;
     let compact = w < 790.;
     let pad = if compact { 12. } else { 26. };
-    let mut bar = row()
+    let bar = row()
         .w_full()
         .gap(if compact { 2. } else { 7. })
         .center_y()
@@ -176,18 +204,7 @@ pub fn header(s: &State, w: f32, accent: Color, inset: f32, short: bool) -> El {
         .pr(pad)
         .h(if short { 50. } else { 64. })
         .window_drag()
-        .child(icon("audio-lines", 26., accent));
-    if w >= 350. {
-        bar = bar.child(label("Rune", 21., 760., hex(0xfffaf0)));
-    }
-    if !compact {
-        bar = bar.child(label("/", 17., 420., hex(0x74757a))).child(label(
-            "OpenUI",
-            16.,
-            510.,
-            hex(0xadaeb6),
-        ));
-    }
+        .child(wordmark(w, accent));
     // Active destination is exactly the scene family on screen:
     // Side A only in Studio, Incident Desk in any act, each
     // developer destination only in itself. focus_selected marks

@@ -1954,7 +1954,7 @@ fn main() {
         setup: Some(studio::setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("OpenUI × Rune", (1280.0, 800.0), init, view)
+        ..AppSpec::new(showcase::APP_NAME, (1280.0, 800.0), init, view)
     });
 }
 

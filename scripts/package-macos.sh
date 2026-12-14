@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build OpenUI × Rune (binary: travel-workbench) into a macOS .app bundle.
+# Build OpenUI-Rune (binary: travel-workbench) into a macOS .app bundle.
 #
 # Run this ON a Mac (it refuses elsewhere). It builds from the pinned
 # Cargo.lock, stages OpenUIRune.app/Contents/{MacOS,Resources},
@@ -127,6 +127,7 @@ chmod +x "$APP/Contents/MacOS/travel-workbench"
 # (set -e) instead of silently shipping an unattributed bundle. The
 # demo program text itself is embedded in the binary (program.rs);
 # no mislabeled .openui copy is staged.
+cp assets/OpenUIRune.icns "$APP/Contents/Resources/"
 cp THIRD_PARTY.md "$APP/Contents/Resources/"
 cp crates/openui-rune/lucide-LICENSE.txt "$APP/Contents/Resources/"
 cp crates/travel-workbench/fixtures/test-photo.png "$APP/Contents/Resources/"
@@ -139,8 +140,9 @@ cp crates/travel-workbench/fixtures/test-photo.png "$APP/Contents/Resources/"
 # Add on a nonexistent path succeeds, plutil -lint PASS), and the
 # .app dir was rm -rf'd and recreated above, so just Add directly.
 PLIST="$APP/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Add :CFBundleName string OpenUI × Rune" "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string OpenUI × Rune" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleName string OpenUI-Rune" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string OpenUI-Rune" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string OpenUIRune.icns" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string dev.local.openui-rune.incidentdesk" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string travel-workbench" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$PLIST"
