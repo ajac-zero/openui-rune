@@ -162,6 +162,28 @@ fn mode_disclosure(s: &State) -> String {
     }
 }
 
+pub fn scene_prompt(s: &State, w: f32, accent: Color) -> El {
+    row()
+        .key("prompt-bar")
+        .gap(10.)
+        .w_full()
+        .min_h(30.)
+        .center_y()
+        .child(icon("sparkles", 18., accent))
+        .child(
+            label(
+                s.visible_prompt(),
+                if w > 800. { 20. } else { 16. },
+                530.,
+                hex(0xf6f4ee),
+            )
+            .key("scene-prompt")
+            .grow(1.)
+            .min_w(0.)
+            .wrap(),
+        )
+}
+
 pub const APP_NAME: &str = "OpenUI-Rune";
 
 fn wordmark(w: f32, accent: Color) -> El {

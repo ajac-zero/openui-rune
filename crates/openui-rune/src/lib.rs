@@ -385,9 +385,24 @@ impl Controller {
         self.assets.register(uri, bytes);
     }
 
+    /// The parser closes unfinished literals for display. Never fetch or
+    /// decode a URL prefix as though the model had supplied its closing quote.
+    fn incomplete_literal(&self, url: &str) -> bool {
+        self.is_streaming()
+            && self.parse_incomplete
+            && (url.is_empty()
+                || self
+                    .source
+                    .strip_suffix(url)
+                    .is_some_and(|prefix| prefix.ends_with(['"', '\''])))
+    }
+
     /// Snapshot of one image URL for the renderer: blocked by policy,
     /// still loading, ready pixels, or a secret-free failure.
     pub fn asset_view(&self, url: &str) -> assets::AssetView {
+        if self.incomplete_literal(url) {
+            return assets::AssetView::Loading;
+        }
         self.assets.view(&self.policy, url)
     }
 
@@ -832,11 +847,12 @@ impl Controller {
             None => {}
         }
         self.problems = self.runtime.problems();
-        let needed = self
+        let mut needed = self
             .retained
             .as_ref()
             .map(assets::collect_image_srcs)
             .unwrap_or_default();
+        needed.retain(|url| !self.incomplete_literal(url));
         self.assets.observe(&self.policy, &needed);
     }
 

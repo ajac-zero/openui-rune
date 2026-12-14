@@ -638,7 +638,17 @@ fn icon_name_prop(el: &Element) -> String {
 
 /// Native Lucide glyph for `name`, or a visible diagnostic note when
 /// the name is unknown (never a silent text-name chip).
-fn glyph_or_note(pal: &Palette, name: &str, size: f32, color: Color, key: &str) -> El {
+fn glyph_or_note(
+    ui: &crate::OpenUiState,
+    pal: &Palette,
+    name: &str,
+    size: f32,
+    color: Color,
+    key: &str,
+) -> El {
+    if ui.controller.incomplete_literal(name) {
+        return rune_el().key(key.to_owned()).size(size, size);
+    }
     match crate::icons::icon_el(name, size, color) {
         Some(g) => g.key(key.to_string()).label(name.to_string()),
         None => txt(
@@ -924,6 +934,7 @@ fn component<S: HostState + 'static>(
             let iname = icon_name_prop(el);
             if !iname.is_empty() {
                 inner = inner.child(glyph_or_note(
+                    ui,
                     pal,
                     &iname,
                     glyph_size,
@@ -966,7 +977,9 @@ fn component<S: HostState + 'static>(
             // `category` names an icon set upstream; Lucide is the only
             // bundled set, so it is accepted but does not change lookup.
             let _category = resolved(ui, el, "category");
-            if name.is_empty() {
+            if ui.controller.incomplete_literal(&name) {
+                rune_el().key(key.to_owned()).size(20., 20.)
+            } else if name.is_empty() {
                 note_panel(pal, "Icon element without a name", key)
             } else {
                 match crate::icons::icon_el(&name, 20.0, pal.t.text) {
@@ -985,6 +998,7 @@ fn component<S: HostState + 'static>(
             let iname = icon_name_prop(el);
             if !iname.is_empty() {
                 r = r.child(glyph_or_note(
+                    ui,
                     pal,
                     &iname,
                     icon_size_of(&s(el, "iconSize"), 18.0),
@@ -993,6 +1007,9 @@ fn component<S: HostState + 'static>(
                 ));
             }
             let mut c = col().gap(1.0);
+            if !vertical {
+                c = c.grow(1.).shrink().min_w(0.);
+            }
             c = c.child(txt(
                 pal,
                 s(el, "title"),
@@ -1138,6 +1155,47 @@ enum ImgFit {
     Contain,
 }
 
+/// A native, reduced-motion-aware activity indicator. No timers or host
+/// state: the cycle disappears with the loading element.
+fn loading_image(pal: &Palette, key: &str, alt: &str) -> El {
+    use rune::{Cycle, DotCycle, DotCycleDot};
+    const fn dot(x: f32, phase: f32) -> DotCycleDot {
+        DotCycleDot {
+            x,
+            y: 10.,
+            size: 4.,
+            radius: 2.,
+            still: 0.7,
+            cycle: Some(Cycle {
+                period: 1.,
+                phase,
+                stops: &[(0., 0.25), (0.3, 1.), (0.6, 0.25), (1., 0.25)],
+                still: 0.7,
+                fps: 24.,
+            }),
+        }
+    }
+    const DOTS: &[DotCycleDot] = &[dot(2., 0.4), dot(10., 0.2), dot(18., 0.)];
+    rune_el()
+        .key(key.to_owned())
+        .role("status")
+        .label(if alt.is_empty() {
+            "Loading image".to_owned()
+        } else {
+            format!("Loading image: {alt}")
+        })
+        .center()
+        .radius(8.)
+        .fill(pal.t.control_off)
+        .child(rune_el().size(24., 24.).dot_cycle(DotCycle {
+            view: 24.,
+            color: pal.accent(0),
+            fps: 24.,
+            dots: DOTS,
+            essential: false,
+        }))
+}
+
 /// One image placement: real pixels when the host policy allowed the
 /// fetch and decode finished, otherwise an honest loading / blocked /
 /// failed panel that keeps the alt text.
@@ -1167,18 +1225,7 @@ fn image_place(
             };
             e
         }
-        AssetView::Loading => note_panel(
-            pal,
-            &format!(
-                "Loading image{}",
-                if alt.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {alt}")
-                }
-            ),
-            key,
-        ),
+        AssetView::Loading => loading_image(pal, key, alt),
         AssetView::Blocked(msg) => note_panel(
             pal,
             &format!(
@@ -1377,7 +1424,10 @@ fn render_image_like(pal: &Palette, ui: &crate::OpenUiState, el: &Element, key: 
             let img = image_place(pal, ui, &src, &alt, key, ImgFit::Contain)
                 .w_full()
                 .h(210.0);
-            if src.is_empty() && alt.is_empty() {
+            if src.is_empty()
+                && alt.is_empty()
+                && !(ui.controller.is_streaming() && ui.controller.parse_incomplete())
+            {
                 note_panel(pal, &format!("{} without src", el.name), key)
             } else {
                 img
@@ -1918,7 +1968,15 @@ fn render_text_field<S: HostState + 'static>(
         .radius(8.0)
         .fill(pal.t.control_off)
         .color(pal.t.text);
-    if !multi {
+    if multi {
+        // Center the empty two-row prompt; keep the full writing area
+        // available to the draft, including wrapped and pasted text.
+        input = input.py(if rows == 2 && edit.text.is_empty() {
+            19.
+        } else {
+            8.
+        });
+    } else {
         input = input.single_line().py(9.);
     }
     if s(el, "type") == "password" {
@@ -2678,6 +2736,7 @@ fn render_chips<S: HostState + 'static>(
             let chip_icon = icon_name_prop(item);
             if !chip_icon.is_empty() {
                 chip_inner = chip_inner.child(glyph_or_note(
+                    ui,
                     pal,
                     &chip_icon,
                     14.0,
@@ -3663,6 +3722,7 @@ fn render_card_item<S: HostState + 'static>(
     };
     match el.name.as_str() {
         "SnippetCardItem" => {
+            c = c.fill(pal.t.control_off);
             if let Some(lhs) = prop_elem(el, "lhs") {
                 c = render_one(c, lhs, &node_key(key, lhs, 0, 0), vp);
             }

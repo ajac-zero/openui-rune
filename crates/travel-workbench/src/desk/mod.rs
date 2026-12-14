@@ -372,25 +372,11 @@ pub fn body(s: &State, w: f32, h: f32) -> (El, Vec<El>, Option<String>) {
     // Task route, prompt, beat checklist and case summary are app
     // content: they scroll with the generated app. The Source dock
     // lives in the shared shell beside this body, never inside it.
-    let mut body = col().w(full).gap(pad).py(pad).child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(11.)
-            .child(icon("sparkles", 19., tint))
-            .child(
-                label(
-                    s.visible_prompt(),
-                    if w < 800. { 17. } else { 22. },
-                    620.,
-                    pal.t.text,
-                )
-                .key("scene-prompt")
-                .min_w(0.)
-                .grow(1.)
-                .wrap(),
-            ),
-    );
+    let mut body = col()
+        .w(full)
+        .gap(pad)
+        .py(pad)
+        .child(crate::showcase::scene_prompt(s, w, tint));
     if s.introducing() {
         return (scroll.child(body), Vec::new(), None);
     }

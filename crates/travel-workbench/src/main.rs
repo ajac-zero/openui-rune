@@ -101,7 +101,7 @@ impl DemoScene {
             DemoScene::Contract => "What should change in Northwind’s retry agreement?",
             DemoScene::Refund => "Reverse the duplicate charge on order #4821.",
             DemoScene::Gallery => "Show me the available UI components.",
-            DemoScene::Travel => "\u{201c}Plan five nights in Kyoto.\u{201d}",
+            DemoScene::Travel => "Plan five nights in Kyoto.",
         }
     }
     /// Sidebar story titles for the three INC-2048 acts.
@@ -695,7 +695,18 @@ fn scene_controller(scene: DemoScene, policy: Policy) -> Controller {
         DemoScene::Studio => studio::controller(),
         DemoScene::Analyst | DemoScene::Refund | DemoScene::Contract => desk::controller(),
         DemoScene::Travel => journal::controller(),
-        DemoScene::Gallery => Controller::new(),
+        DemoScene::Gallery => {
+            let mut c = Controller::new();
+            c.register_image(
+                "asset:kyoto/lanterns",
+                include_bytes!("../../../assets/kyoto/lanterns.jpg"),
+            );
+            c.register_image(
+                "asset:kyoto/bamboo",
+                include_bytes!("../../../assets/kyoto/bamboo.jpg"),
+            );
+            c
+        }
     };
     *c.policy_mut() = policy;
     c
@@ -1533,28 +1544,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
 fn generic_body(state: &State, w: f32, dark: bool) -> (El, Vec<El>, Option<String>) {
     let t = tok::theme(dark);
     let ui = state.openui_ref();
-    let prompt_bar = row()
-        .key("prompt-bar")
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .px(14.0)
-        .py(9.0)
-        .radius(12.0)
-        .fill(t.card)
-        .child(
-            text(state.visible_prompt())
-                .font(if state.scene == DemoScene::Travel {
-                    type_::TITLE
-                } else {
-                    type_::BODY
-                })
-                .color(t.text)
-                .grow(1.0)
-                .wrap()
-                .key("scene-prompt"),
-        );
-
+    let prompt_bar = showcase::scene_prompt(state, w, tok::accent(0, dark));
     let body = col()
         .key("main-stage")
         .grow(1.0)
@@ -1564,7 +1554,7 @@ fn generic_body(state: &State, w: f32, dark: bool) -> (El, Vec<El>, Option<Strin
         .gap(8.0)
         .px(16.0)
         .py(12.0)
-        .child(prompt_bar);
+        .child(col().w_full().px(14.).child(prompt_bar));
     if state.introducing()
         || (state.mode == Mode::Replay
             && state.phase == Phase::Streaming
@@ -1620,11 +1610,15 @@ fn generic_body(state: &State, w: f32, dark: bool) -> (El, Vec<El>, Option<Strin
             state.scene.save_label()
         )
     } else {
-        format!("press \u{201c}{}\u{201d}", state.scene.save_label())
+        format!(
+            "Choose a tier and press “{}”, or try the Kyoto walks below.",
+            state.scene.save_label()
+        )
     };
     let body = body
         .child(
-            showcase::label(hint.clone(), 12., 520., t.text_secondary)
+            showcase::label(hint.clone(), 12., 520., showcase::hex(0xadaeb6))
+                .px(14.)
                 .key("task-hint")
                 .w_full()
                 .min_w(0.)
@@ -4747,8 +4741,7 @@ mod tests {
 
     /// Regression (M1 real-window check): with only the app running
     /// (no fixture server), the gallery replay's embedded PNG and
-    /// SVG decode to real pixels offline; only the deliberate
-    /// failed-image demo reports failure.
+    /// SVG and both Context photos decode to real pixels offline.
     #[test]
     fn gallery_embedded_media_decodes_offline() {
         let mut rt = complete_runtime(DemoScene::Gallery, (1240.0, 820.0));
@@ -4758,7 +4751,7 @@ mod tests {
         let _ = run_hands_off(&mut rt, 2000);
         let png = format!("data:image/png;base64,{}", gallery_program::PHOTO_B64);
         let svg = format!("data:image/svg+xml;base64,{}", gallery_program::VECTOR_B64);
-        let missing = "http://127.0.0.1:18765/img-missing.png";
+        assert!(!gallery_program::GALLERY_PROGRAM.contains("http://127.0.0.1"));
         for (label, url) in [
             ("embedded PNG", png.as_str()),
             ("embedded SVG", svg.as_str()),
@@ -4771,17 +4764,59 @@ mod tests {
                 "{label} must decode offline"
             );
         }
-        assert!(
-            matches!(
-                rt.state.ui.controller.asset_view(missing),
-                openui_rune::assets::AssetView::Failed(_)
-            ),
-            "deliberate failure demo must fail"
-        );
+        assert!(matches!(
+            rt.state.ui.controller.asset_view("asset:kyoto/lanterns"),
+            openui_rune::assets::AssetView::Ready(_)
+        ));
+        tap_scrolled(&mut rt, "SnippetCardItem@snippetItem");
+        run_hands_off(&mut rt, 2000);
+        assert!(has_label(&rt, |n| n.contains("Arashiyama at dawn")));
+        assert!(matches!(
+            rt.state.ui.controller.asset_view("asset:kyoto/bamboo"),
+            openui_rune::assets::AssetView::Ready(_)
+        ));
         assert!(
             !rt.state.ui.controller.assets_loading(),
             "all gallery assets settled"
         );
+    }
+
+    #[test]
+    fn streaming_image_waits_for_the_literal_not_the_whole_document() {
+        use openui_rune::assets::AssetView;
+        let mut c = Controller::new();
+        c.push_chunk("root = ImageBlock(\"", false);
+        let url = format!("data:image/svg+xml;base64,{}", gallery_program::VECTOR_B64);
+        for (i, byte) in url.as_bytes().iter().enumerate() {
+            c.push_chunk(&char::from(*byte).to_string(), false);
+            assert!(
+                matches!(c.asset_view(&url[..=i]), AssetView::Loading),
+                "byte {i}"
+            );
+            assert!(!c.assets_loading(), "no worker for prefix {i}");
+        }
+        c.push_chunk("\", \"Sunset\")\n", false);
+        assert!(c.assets_loading());
+        assert!(c.is_streaming());
+
+        // A real decode error is visible even before the next statement completes.
+        let mut c = Controller::new();
+        let bad = "data:image/svg+xml;base64,Zm9v";
+        c.push_chunk(
+            &format!("root = ImageBlock(\"{bad}\")\nother = Text(\""),
+            false,
+        );
+        for _ in 0..200 {
+            if c.pump_assets() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(matches!(c.asset_view(bad), AssetView::Failed(_)));
+        assert!(matches!(
+            c.asset_view("file:///private"),
+            AssetView::Blocked(_)
+        ));
     }
 
     /// Mid-stream problem counter regression (spec §2.3/§8.2/§8.3):

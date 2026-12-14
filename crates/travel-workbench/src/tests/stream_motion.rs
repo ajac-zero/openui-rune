@@ -236,7 +236,7 @@ fn prompt_restart_pause_switch_and_manual_override() {
     poll_step(&mut s, 5.1);
     assert!(s.visible_prompt().len() > prefix.len());
     switch_scene(&mut s, DemoScene::Travel);
-    assert_eq!(s.visible_prompt(), "“Plan");
+    assert_eq!(s.visible_prompt(), "Plan");
     assert!(toggle_pause(&mut s));
     assert!(step_once(&mut s));
     assert!(!s.introducing() && s.sent > 0);
@@ -245,4 +245,38 @@ fn prompt_restart_pause_switch_and_manual_override() {
     seek_to(&mut s, 0);
     assert!(!s.introducing());
     assert_eq!(s.visible_prompt(), s.scene.prompt_line());
+}
+
+// Follow-bottom should move the media card up, never pull it back down
+// as the gallery, entity rows and additional cards arrive.
+#[test]
+fn gallery_media_flows_forward() {
+    let mut rt = streaming(DemoScene::Gallery, "mediaCard =");
+    let end = rt.state.source().find("blocksCard =").unwrap();
+    let mut prev = None;
+    let mut reverse = 0.0_f32;
+    for _ in 0..1200 {
+        rt.frame(FRAME);
+        if rt.state.sent >= end {
+            break;
+        }
+        let Some(item) = rt.elements().into_iter().find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.ends_with("/Card@mediaCard#0"))
+        }) else {
+            continue;
+        };
+        let y = item.rect[1];
+        if let Some(last) = prev
+            && y > last
+        {
+            reverse += y - last;
+        }
+        prev = Some(y);
+    }
+    assert!(rt.state.sent >= end && prev.is_some_and(|y| y < 0.));
+    eprintln!("Cumulative reverse motion: {reverse}px");
+    assert!(reverse < 2., "media card moved back down {reverse}px");
 }

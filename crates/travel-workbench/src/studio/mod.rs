@@ -10,7 +10,7 @@ use crate::showcase::{hex, icon, label, mono, skin};
 use art::{Ink, Plate, Press};
 use openui_lang::{Element, Library, Value};
 use openui_rune::render::{ROW_STACK_MIN_WIDTH, render_with};
-use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
+use rune::{Color, El, ScrollSpec, Tx, col, el, text};
 use std::sync::{Arc, LazyLock};
 
 pub const PROGRAM: &str = include_str!("side-a.oui");
@@ -162,24 +162,7 @@ pub fn body(s: &State, w: f32, h: f32) -> (El, Vec<El>, Option<String>) {
         stage_w
     };
     let side = available.min((h - 242.).clamp(330., 570.));
-    let mut prompt = row()
-        .gap(10.)
-        .w_full()
-        .min_h(30.)
-        .center_y()
-        .child(icon("sparkles", 18., accent))
-        .child(
-            label(
-                s.visible_prompt(),
-                if w > 800. { 20. } else { 16. },
-                530.,
-                pal.t.text,
-            )
-            .key("scene-prompt")
-            .grow(1.)
-            .min_w(0.)
-            .wrap(),
-        );
+    let mut prompt = crate::showcase::scene_prompt(s, w, accent);
     let scroll = col()
         .key("side-a")
         .w_full()
