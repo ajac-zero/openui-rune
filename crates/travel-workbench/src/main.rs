@@ -1244,24 +1244,77 @@ fn net_row(state: &State, kit: &Kit, dark: bool) -> El {
         .label("Stream endpoint URL")
         .role("textbox")
         .grow(1.0)
+        .shrink()
+        .min_w(0.0)
         .h(36.0)
         .py(9.)
         .px(10.0)
         .fill(theme.control_off)
         .color(theme.text)
         .on_edit(|s: &mut State| &mut s.endpoint);
-    row()
-        .key("net-row")
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(input)
-        .child(
-            text(state.net_format_label.clone())
-                .font(type_::LABEL)
-                .color(tok::theme(dark).text_secondary),
-        )
-        .child(btn)
+    // Stacked for the inspector's narrow widths: a horizontal row
+    // let the endpoint text run under the format label and button.
+    col().key("net-row").w_full().gap(6.0).child(input).child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(state.net_format_label.clone())
+                    .font(type_::LABEL)
+                    .color(tok::theme(dark).text_secondary),
+            )
+            .child(el().grow(1.0))
+            .child(btn),
+    )
+}
+
+/// Playback controls for the generic scenes, built with the kit
+/// buttons this view already used. Keys match the shared
+/// `showcase::controls` row the other scenes use in the inspector.
+fn generic_controls(state: &State, kit: &Kit) -> El {
+    let mut row_el = row().gap(8.0).center_y();
+    row_el = row_el.child(
+        Button::new("\u{21ba} Replay")
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Regular)
+            .on_press(|s: &mut State, _tx: &mut Tx| restart(s))
+            .build(kit)
+            .key("play-replay"),
+    );
+    if state.mode == Mode::Replay
+        && state.sent < state.source().len()
+        && matches!(state.phase, Phase::Streaming | Phase::Held)
+    {
+        let label = if state.phase == Phase::Held {
+            "\u{25b6} Resume"
+        } else {
+            "\u{23f8} Pause"
+        };
+        row_el = row_el.child(
+            Button::new(label)
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Regular)
+                .on_press(|s: &mut State, _tx: &mut Tx| {
+                    toggle_pause(s);
+                })
+                .build(kit)
+                .key("pause-replay"),
+        );
+        if state.phase == Phase::Held {
+            row_el = row_el.child(
+                Button::new("\u{23ed} Step")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Regular)
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        step_once(s);
+                    })
+                    .build(kit)
+                    .key("step-replay"),
+            );
+        }
+    }
+    row_el
 }
 
 fn problem_detail(state: &State) -> String {
@@ -1306,31 +1359,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let rail = win_w > 0.0 && win_w < 860.0;
     let sidebar_w: f32 = if rail { 56.0 } else { 224.0 };
 
-    // --- Prompt-bar controls: Pause (streaming only), Replay, Source.
-    let replay_btn = Button::new("\u{21ba} Replay")
-        .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Regular)
-        .on_press(|s: &mut State, _tx: &mut Tx| restart(s))
-        .build(&kit)
-        .key("play-replay");
-    let pause_btn = (state.mode == Mode::Replay
-        && state.sent < state.source().len()
-        && matches!(state.phase, Phase::Streaming | Phase::Held))
-    .then(|| {
-        let label = if state.phase == Phase::Held {
-            "\u{25b6} Resume"
-        } else {
-            "\u{23f8} Pause"
-        };
-        Button::new(label)
-            .variant(ButtonVariant::Outline)
-            .control_size(ControlSize::Regular)
-            .on_press(|s: &mut State, _tx: &mut Tx| {
-                toggle_pause(s);
-            })
-            .build(&kit)
-            .key("pause-replay")
-    });
+    // --- Prompt-bar controls: Source toggle only. Playback lives
+    // in the Source inspector (see generic_controls).
     let source_btn = Button::new("<> Source")
         .variant(if state.source_open {
             ButtonVariant::Submit
@@ -1442,7 +1472,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             })
             .control_size(ControlSize::Small)
             .on_press(|s: &mut State, _tx: &mut Tx| {
-                s.net_open = !s.net_open;
+                s.net_open = true;
+                s.source_open = true;
             })
             .build(&kit)
             .key("toggle-network")
@@ -1462,7 +1493,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 Color::TRANSPARENT
             })
             .on_press(|s: &mut State| {
-                s.net_open = !s.net_open;
+                s.net_open = true;
+                s.source_open = true;
             })
             .child(
                 text("Live HTTP / SSE")
@@ -1569,10 +1601,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 .wrap()
                 .key("scene-prompt"),
         );
-    if let Some(b) = pause_btn {
-        prompt_bar = prompt_bar.child(b);
-    }
-    prompt_bar = prompt_bar.child(replay_btn).child(source_btn);
+    prompt_bar = prompt_bar.child(source_btn);
 
     // Generated native UI (modal layers mount at the app root).
     // The renderer receives the pane's real width so horizontal
@@ -1612,198 +1641,43 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         })
         .child(col().w_full().padding(14.0).gap(14.0).child(generated));
 
-    // Right: arriving source. The lines live in a bottom-sticking
-    // scroll viewport below the pane headers: the viewport clips on
-    // both axes, so content taller than the pane (font-dependent
-    // re-wrapping, short windows) can never spill back over the
-    // "bytes received" header the way a justify_end column did.
-    let received = ui.controller.source();
-    // Narrow windows stack the source pane under the generated UI
-    // (full width, fixed height) instead of squeezing it beside it;
-    // wide windows keep the side-by-side layout. The generated pane
-    // stays the flexible one in both orientations.
+    // Right: the shared Source inspector (controls, progress,
+    // highlighted code, connection and diagnostics). Wide windows
+    // keep it side-by-side; narrow windows stack it under the
+    // generated UI at full width. The generated pane stays the
+    // flexible one in both orientations.
     let narrow = source_stacked;
-    // Rendered tail bound (node count), not a height estimate: the
-    // scroll viewport decides what fits at any window/font size.
-    const SOURCE_TAIL_LINES: usize = 160;
-    let mut visual_lines: Vec<String> = Vec::new();
-    for line in received.lines() {
-        if line.is_empty() {
-            visual_lines.push(String::new());
-            continue;
-        }
-        // Greedy word wrap at ~47 mono chars (400px pane).
-        let mut cur = String::new();
-        for word in line.split(' ') {
-            let mut owned = word.to_string();
-            let mut w: &str = &owned;
-            loop {
-                let need = if cur.is_empty() {
-                    w.chars().count()
-                } else {
-                    cur.chars().count() + 1 + w.chars().count()
-                };
-                if need <= 47 {
-                    if !cur.is_empty() {
-                        cur.push(' ');
-                    }
-                    cur.push_str(w);
-                    break;
-                }
-                if cur.is_empty() {
-                    // Single overlong word: hard-split one chunk.
-                    let take: String = w.chars().take(47).collect();
-                    owned = w.chars().skip(47).collect();
-                    visual_lines.push(take);
-                    w = &owned;
-                    if w.is_empty() {
-                        break;
-                    }
-                    continue;
-                }
-                visual_lines.push(std::mem::take(&mut cur));
-            }
-        }
-        visual_lines.push(cur);
-    }
-    let tail_start = visual_lines.len().saturating_sub(SOURCE_TAIL_LINES);
-    let mut source_content = col().key("source-content").w_full().gap(0.0);
-    for (i, line) in visual_lines.iter().enumerate().skip(tail_start) {
-        source_content = source_content.child(
-            text(if line.is_empty() {
-                " ".to_string()
-            } else {
-                line.clone()
-            })
-            .font(type_::BODY.mono())
-            .color(t.text)
-            .w_full()
-            .wrap_anywhere()
-            .key(format!("source-line#{i}")),
-        );
-    }
-    let source_view = col()
-        .key("source-lines")
-        .w_full()
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: true })
-        .child(source_content);
-    let mut source_pane = col().key("source-pane");
-    source_pane = if narrow {
-        source_pane.w_full().h(230.0).shrink()
-    } else {
-        source_pane.w(400.0).shrink()
+    let insp_pal = openui_rune::render::Palette::new(dark);
+    let insp_accent = tok::accent(0, dark);
+    let insp_opts = showcase::InspectorOpts {
+        controls_override: Some(generic_controls(state, &kit)),
+        ..Default::default()
     };
-    let source_pane = source_pane
-        .min_h(0.0)
-        .gap(8.0)
-        .padding(14.0)
-        .radius(12.0)
-        .fill(t.card)
-        .child(
-            text("OpenUI source (live)")
-                .font(type_::LABEL)
-                .color(t.text)
-                .w_full(),
+    let source_pane = if narrow {
+        showcase::inspector(
+            state,
+            (win_w - sidebar_w - 32.).max(280.),
+            400.,
+            &insp_pal,
+            insp_accent,
+            insp_opts,
         )
-        .child(
-            text(if state.mode == Mode::Network {
-                format!("{} bytes received", received.len())
-            } else {
-                format!(
-                    "{} / {} bytes received",
-                    received.len(),
-                    state.source().len().max(received.len())
-                )
-            })
-            .font(type_::MONO_CAPTION)
-            .color(t.text_secondary)
-            .w_full(),
-        )
-        .child(source_view);
-
-    // Footer: one quiet honesty pill, the latest host event, and
-    // the reportable-problem count (spec §8.3) with on-demand detail.
-    let mut footer_text = format!(
-        "{} \u{b7} press \u{201c}{}\u{201d}",
-        status_line(state),
-        state.scene.save_label()
-    );
-    if let Some(last) = ui.submissions.last() {
-        footer_text = format!("Last validated submission: {last}");
-    }
-    if !state.last_event.is_empty() {
-        footer_text = state.last_event.clone();
-    }
-    let reportable = ui.controller.reportable_problems();
-    let n_problems = reportable.iter().filter(|p| !p.warning).count();
-    let problems_btn = Button::new(if state.show_problems {
-        "Hide problems"
     } else {
-        "Problem details"
-    })
-    .variant(ButtonVariant::Outline)
-    .control_size(ControlSize::Small)
-    .on_press(|s: &mut State, _tx: &mut Tx| {
-        s.show_problems = !s.show_problems;
-    })
-    .build(&kit)
-    .key("toggle-problems");
-    let mode_pill = el()
-        .key("mode-pill")
-        .radius(999.0)
-        .fill(t.control_off)
-        .px(10.0)
-        .py(4.0)
-        .child(
-            text(if state.mode == Mode::Network {
-                "Live HTTP stream"
-            } else {
-                "Local demo replay \u{b7} simulated host tools"
-            })
-            .font(type_::LABEL)
-            .color(t.text_secondary),
-        );
-    let mut footer_col = col().key("demo-footer").w_full().gap(4.0).child(
-        row()
-            .w_full()
-            .gap(12.0)
-            .center_y()
-            .child(mode_pill)
-            .child(
-                text(footer_text)
-                    .font(type_::MONO_CAPTION)
-                    .color(t.text_secondary)
-                    .grow(1.0)
-                    .wrap()
-                    .key("footer-status"),
-            )
-            .child(
-                text(format!("{n_problems} runtime problems"))
-                    .font(type_::MONO_CAPTION)
-                    .color(if n_problems == 0 {
-                        t.text_secondary
-                    } else {
-                        tok::accent(2, dark)
-                    })
-                    .key("problem-count"),
-            )
-            .child(problems_btn),
-    );
-    if state.show_problems {
-        let detail = problem_detail(state);
-        footer_col = footer_col.child(
-            text(detail)
-                .font(type_::MONO_CAPTION)
-                .color(t.text_secondary)
-                .w_full()
-                .wrap()
-                .key("problem-detail"),
-        );
-    }
-    let footer = footer_col;
+        showcase::inspector(state, 400., 0., &insp_pal, insp_accent, insp_opts)
+    };
+
+    // Footer: the shared compact disclosure strip. Task guidance
+    // (latest event, last submission, or which button to press)
+    // stays here; technical progress/diagnostics live in the
+    // Source inspector, and failures surface as a strip warning.
+    let hint = if !state.last_event.is_empty() {
+        state.last_event.clone()
+    } else if let Some(last) = ui.submissions.last() {
+        format!("Last validated submission: {last}")
+    } else {
+        format!("press \u{201c}{}\u{201d}", state.scene.save_label())
+    };
+    let footer = showcase::status_strip(state, &insp_pal, Some(hint));
 
     // --- Assembly: sidebar | (prompt bar, stage, footer).
     let mut stage = col()
@@ -1843,9 +1717,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .px(16.0)
         .py(12.0)
         .child(prompt_bar);
-    if state.net_open || state.transport.is_some() {
-        main_stage = main_stage.child(net_row(state, &kit, dark));
-    }
     main_stage = main_stage.child(stage).child(footer);
 
     rune_kit::root(
@@ -1955,6 +1826,13 @@ fn scene_analyst_complete(s: &mut State) {
     push_up_to(s, s.source().len());
     s.phase = Phase::Done;
 }
+/// Capture-only: Act 1 with its follow-up applied and the Source
+/// inspector open (Desk counterpart of `studio-source`).
+fn scene_analyst_source(s: &mut State) {
+    scene_analyst_edited(s);
+    s.source_open = true;
+}
+
 fn scene_analyst_edited(s: &mut State) {
     scene_analyst_complete(s);
     s.ui.controller.apply_edit(s.edit_patch());
@@ -2150,6 +2028,7 @@ fn main() {
             ),
             ("analyst-complete", scene_analyst_complete as fn(&mut State)),
             ("analyst-edited", scene_analyst_edited as fn(&mut State)),
+            ("analyst-source", scene_analyst_source as fn(&mut State)),
             (
                 "contract-streaming",
                 scene_contract_streaming as fn(&mut State),
@@ -2610,7 +2489,7 @@ mod tests {
         let wide = complete_at((1240.0, 820.0));
         let (gen_b, src) = (
             bounds_of(&wide, "generated-pane"),
-            bounds_of(&wide, "source-pane"),
+            bounds_of(&wide, "source-inspector"),
         );
         assert!(
             src[0] > gen_b[0],
@@ -2624,7 +2503,7 @@ mod tests {
         let narrow_rt = complete_at((700.0, 820.0));
         let (gen_b, src) = (
             bounds_of(&narrow_rt, "generated-pane"),
-            bounds_of(&narrow_rt, "source-pane"),
+            bounds_of(&narrow_rt, "source-inspector"),
         );
         assert!(
             src[1] > gen_b[1],
@@ -2632,8 +2511,8 @@ mod tests {
         );
         assert!(src[2] > 600.0, "narrow: source pane full width: {src:?}");
         assert!(
-            (220.0..240.0).contains(&src[3]),
-            "narrow: source pane fixed ~230px tall: {src:?}"
+            (390.0..410.0).contains(&src[3]),
+            "narrow: source inspector fixed ~400px tall: {src:?}"
         );
         // Header controls stay inside the 700px window (they wrap
         // rather than overflowing off the right edge), and the
@@ -4239,9 +4118,9 @@ mod tests {
             ] {
                 let rt = complete_runtime(scene, size);
                 let tree = rt.accessibility_json();
-                let pane = bounds_by_key(&tree, "source-pane");
+                let pane = bounds_by_key(&tree, "source-inspector");
                 let viewport = bounds_by_key(&tree, "source-lines");
-                let bytes_node = find_by_name(&tree, &|n: &str| n.contains("bytes received"))
+                let bytes_node = find_by_key(&tree, "source-meta")
                     .unwrap_or_else(|| panic!("bytes line {scene:?}@{size:?}"));
                 let bytes = node_bounds(bytes_node).expect("bytes bounds");
                 assert!(
@@ -4279,12 +4158,7 @@ mod tests {
                 }
                 collect(&tree, &mut lines);
                 assert!(
-                    lines.len()
-                        >= if scene.act_step().is_some() {
-                            rt.state.ui.controller.source().lines().count().min(100)
-                        } else {
-                            100
-                        },
+                    lines.len() >= rt.state.ui.controller.source().lines().count().min(100),
                     "{scene:?}@{size:?}: source tail rendered ({} lines)",
                     lines.len()
                 );
@@ -4414,8 +4288,15 @@ mod tests {
         ] {
             let rt = complete_runtime(scene, (1240.0, 820.0));
             let tree = rt.accessibility_json();
-            let footer = find_by_key(&tree, "demo-footer")
-                .unwrap_or_else(|| panic!("demo-footer {scene:?}"));
+            // Desk completion beats live in the Source inspector;
+            // generic guidance stays in the app strip.
+            let seek_key = if scene.act_step().is_some() {
+                "source-inspector"
+            } else {
+                "demo-footer"
+            };
+            let footer =
+                find_by_key(&tree, seek_key).unwrap_or_else(|| panic!("{seek_key} {scene:?}"));
             fn names(node: &serde_json::Value, out: &mut String) {
                 if let Some(n) = node.get("name").and_then(|v| v.as_str()) {
                     out.push_str(n);

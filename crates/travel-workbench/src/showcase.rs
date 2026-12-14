@@ -1,6 +1,9 @@
 //! Shared, native navigation, inspector and styling for the two showcases.
 //! The host adds leaves to its own library, never to the stock registry.
-use crate::{DemoScene, Mode, Phase, State, restart, step_once, switch_scene, toggle_pause};
+use crate::{
+    DemoScene, Mode, Phase, State, net_row, problem_detail, restart, status_line, step_once,
+    switch_scene, toggle_pause,
+};
 use openui_lang::{Library, ordered::OJ};
 use openui_rune::render::Palette;
 use rune::{Color, El, ScrollSpec, Span, TextStyle, col, el, row, text};
@@ -161,6 +164,22 @@ pub fn header(s: &State, w: f32, accent: Color, inset: f32, short: bool) -> El {
             compact,
             |s| switch_scene(s, DemoScene::Gallery),
         ))
+        .child(tool(
+            "scene-travel",
+            "Travel",
+            "plane",
+            s.scene == DemoScene::Travel,
+            compact,
+            |s| switch_scene(s, DemoScene::Travel),
+        ))
+        .child(tool(
+            "scene-functions",
+            "Functions",
+            "braces",
+            s.scene == DemoScene::Functions,
+            compact,
+            |s| switch_scene(s, DemoScene::Functions),
+        ))
         .child(el().grow(1.))
         .child(tool(
             "toggle-network",
@@ -168,7 +187,12 @@ pub fn header(s: &State, w: f32, accent: Color, inset: f32, short: bool) -> El {
             "radio",
             s.net_open || s.mode == Mode::Network,
             w < 990.,
-            |s| s.net_open = !s.net_open,
+            // Connection settings live in the Source inspector now;
+            // this button opens it there.
+            |s| {
+                s.net_open = true;
+                s.source_open = true;
+            },
         ))
         .child(tool(
             "toggle-source",
@@ -199,7 +223,9 @@ pub fn highlight(line: &str, accent: Color) -> Vec<Span> {
         .collect()
 }
 
-pub fn source_pane(s: &State, width: f32, height: f32, accent: Color) -> El {
+/// The reconciled OpenUI lines with follow-up patch statements
+/// highlighted (replay only, once the patch has actually landed).
+fn source_lines(s: &State, accent: Color) -> El {
     let received = s.ui.controller.source();
     let mut lines = col().key("source-content").w_full().gap(7.);
     let total = received.lines().count();
@@ -236,60 +262,302 @@ pub fn source_pane(s: &State, width: f32, height: f32, accent: Color) -> El {
         }
         lines = lines.child(r);
     }
-    col()
-        .key("source-pane")
+    lines
+}
+
+/// Reconciled source size in the units every scene now reports the
+/// same way: bytes of the current source and its line count.
+fn source_meta(s: &State) -> String {
+    let received = s.ui.controller.source();
+    let patch_note = if s.mode == Mode::Replay && s.edit_applied {
+        " · patch highlighted"
+    } else {
+        ""
+    };
+    format!(
+        "{} bytes · {} lines{patch_note}",
+        received.len(),
+        received.lines().count()
+    )
+}
+
+/// Follow-up patch evidence, read from real controller state:
+/// patch *arrival* is named on its own; the user's own edits are
+/// only claimed when the edited-field set is actually non-empty.
+pub fn patch_status(s: &State) -> Option<String> {
+    if s.mode != Mode::Replay {
+        return None;
+    }
+    if s.edit_applied {
+        if s.ui.edited_fields.is_empty() {
+            Some("Follow-up patch applied".into())
+        } else {
+            Some("Follow-up patch applied · your edits stay yours".into())
+        }
+    } else if matches!(s.phase, Phase::EditPending(_)) {
+        Some("Follow-up patch arriving…".into())
+    } else {
+        None
+    }
+}
+
+pub struct InspectorOpts {
+    /// Scene-specific status element (Desk beats, Studio patch
+    /// message). The common patch line is suppressed when set.
+    pub extra_status: Option<El>,
+    /// Studio-only seek waveform, shown under the controls.
+    pub seek: Option<El>,
+    /// Scene-built playback controls (generic kit buttons);
+    /// `None` uses the shared `controls` row.
+    pub controls_override: Option<El>,
+}
+
+/// Scene-specific playback/status extras for the common shell.
+impl Default for InspectorOpts {
+    fn default() -> Self {
+        Self {
+            extra_status: None,
+            seek: None,
+            controls_override: None,
+        }
+    }
+}
+
+/// The one Source inspector every scene shares: header with
+/// bounded metadata, common Replay/Pause/Step controls, streaming
+/// progress and patch status, highlighted OpenUI code in its own
+/// bottom-sticking scroll, explicit bytes/lines, connection
+/// settings, and runtime diagnostics. Opening or closing it is a
+/// pure view toggle; playback and drafts live in state, not here.
+/// Height 0 means stretch to the parent (wide side-by-side use).
+pub fn inspector(
+    s: &State,
+    width: f32,
+    height: f32,
+    pal: &Palette,
+    accent: Color,
+    opts: InspectorOpts,
+) -> El {
+    let mut root = col()
+        .key("source-inspector")
         .w(width)
-        .h(height)
-        .padding(15.)
-        .gap(12.)
-        .fill(hex(0x1d1e21))
-        .radius(12.)
-        .child(
-            row()
+        .padding(14.)
+        .gap(10.)
+        .fill(pal.t.card)
+        .radius(12.);
+    root = if height > 0.0 {
+        root.h(height)
+    } else {
+        root.h_full().min_h(0.)
+    };
+    // Header: title row, then metadata stacked on its own row so
+    // the two can never run together at narrow widths.
+    let mut header = col().key("source-header").w_full().gap(2.);
+    header = header.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.)
+            .child(icon("code-xml", 15., accent))
+            .child(
+                label("Source", 13., 650., pal.t.text)
+                    .key("source-title")
+                    .shrink()
+                    .min_w(0.)
+                    .wrap_anywhere(),
+            )
+            .child(el().grow(1.)),
+    );
+    header = header.child(
+        text(source_meta(s))
+            .key("source-meta")
+            .font(mono(10.))
+            .color(pal.t.text_secondary)
+            .w_full()
+            .min_w(0.)
+            .shrink()
+            .wrap_anywhere(),
+    );
+    root = root.child(header);
+    let controls_row = opts
+        .controls_override
+        .unwrap_or_else(|| controls(s, width < 430.));
+    root = root.child(
+        row()
+            .key("source-controls")
+            .w_full()
+            .gap(8.)
+            .center_y()
+            .child(controls_row),
+    );
+    if let Some(seek) = opts.seek {
+        root = root.child(seek);
+    }
+    let mut status = col().key("source-status").w_full().gap(4.);
+    status = status.child(
+        label(status_line(s), 12., 540., pal.t.text_secondary)
+            .key("source-progress")
+            .w_full()
+            .min_w(0.)
+            .wrap(),
+    );
+    if let Some(extra) = opts.extra_status {
+        status = status.child(extra);
+    } else if let Some(patch) = patch_status(s) {
+        status = status.child(
+            label(patch, 12., 540., accent)
+                .key("source-patch-status")
                 .w_full()
-                .center_y()
-                .child(text("OPENUI LANG").font(mono(11.)).color(accent))
-                .child(el().grow(1.))
-                .child(
-                    text({
-                        let patch_note = if s.mode == Mode::Replay && s.edit_applied {
-                            " · patch highlighted"
-                        } else {
-                            ""
-                        };
-                        if s.scene.act_step().is_some() {
-                            // The inspector displays the reconciled source. A patch
-                            // replaces some statements, so its length is not the
-                            // sum of the bytes delivered by the player.
-                            let bytes = if s.mode == Mode::Replay {
-                                s.sent
-                                    + if s.edit_applied {
-                                        s.edit_patch().len()
-                                    } else {
-                                        0
-                                    }
-                            } else {
-                                received.len()
-                            };
-                            format!("{bytes} bytes received{patch_note}")
-                        } else {
-                            format!("{total} lines{patch_note}")
-                        }
-                    })
-                    .font(mono(10.))
-                    .color(hex(0xa9abb2)),
-                ),
-        )
-        .child(
+                .min_w(0.)
+                .wrap(),
+        );
+    }
+    root = root.child(status);
+    root = root.child(
+        col()
+            .key("source-lines")
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .shrink()
+            .scroll(ScrollSpec { stick_bottom: true })
+            .child(source_lines(s, accent)),
+    );
+    // Connection settings and diagnostics live here, not in the
+    // demo body. Failures also surface in the app strip (see
+    // `status_strip`), so nothing is hidden by closing this pane.
+    let mut network = col().key("source-network").w_full().gap(6.);
+    network = network.child(label("Connection", 12., 600., pal.t.text));
+    network = network.child(net_row(s, &pal.kit, true));
+    root = root.child(network);
+    let reportable = s.ui.controller.reportable_problems();
+    let n_problems = reportable.iter().filter(|p| !p.warning).count();
+    let mut diagnostics = col().key("source-diagnostics").w_full().gap(6.);
+    diagnostics = diagnostics.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.)
+            .child(label("Runtime issues", 12., 600., pal.t.text))
+            .child(
+                label(format!("{n_problems}"), 12., 540., pal.t.text_secondary)
+                    .key("problem-count")
+                    .shrink()
+                    .min_w(0.),
+            )
+            .child(el().grow(1.))
+            .child(tool(
+                "toggle-problems",
+                if s.show_problems {
+                    "Hide problems"
+                } else {
+                    "Problem details"
+                },
+                if n_problems > 0 {
+                    "circle-alert"
+                } else {
+                    "circle-check"
+                },
+                s.show_problems || n_problems > 0,
+                true,
+                |s| s.show_problems = !s.show_problems,
+            )),
+    );
+    if s.show_problems {
+        diagnostics = diagnostics.child(
             col()
-                .key("source-lines")
                 .w_full()
-                .grow(1.)
-                .min_h(0.)
+                .h(84.)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(
+                    label(problem_detail(s), 11., 510., pal.t.text_secondary)
+                        .key("problem-detail")
+                        .w_full()
+                        .min_w(0.)
+                        .wrap_anywhere(),
+                ),
+        );
+    }
+    root = root.child(diagnostics);
+    root
+}
+
+/// The compact, always-visible disclosure strip at the foot of the
+/// demo body: truthful mode/tool disclosure, concise failure
+/// warnings with a way into the inspector, and the scene's task
+/// guidance `hint`. No playback, progress percentages, byte
+/// counters, or issue counts here; those live in the inspector.
+pub fn status_strip(s: &State, pal: &Palette, hint: Option<String>) -> El {
+    let simulated = s.scene != DemoScene::Studio;
+    let disclosure = if s.mode == Mode::Network {
+        if simulated {
+            "Live HTTP/SSE · tools simulated".to_string()
+        } else {
+            "Live HTTP/SSE".to_string()
+        }
+    } else if simulated {
+        "Local replay · Simulated tools".to_string()
+    } else {
+        "Local replay".to_string()
+    };
+    let mut row_el = row().w_full().center_y().gap(10.).child(
+        text(disclosure)
+            .font(mono(10.))
+            .color(pal.t.text_secondary)
+            .key("mode-pill")
+            .shrink()
+            .min_w(0.)
+            .wrap_anywhere(),
+    );
+    let failing = s.net_error.is_some()
+        || s.ui
+            .controller
+            .reportable_problems()
+            .iter()
+            .any(|p| !p.warning);
+    if failing {
+        let warning = if s.net_error.is_some() {
+            "Connection failed — open Source to retry"
+        } else {
+            "Runtime issue — open Source for details"
+        };
+        row_el = row_el
+            .child(icon("triangle-alert", 14., hex(0xffb454)))
+            .child(
+                label(warning, 12., 560., hex(0xffb454))
+                    .key("strip-warning")
+                    .shrink()
+                    .min_w(0.)
+                    .wrap_anywhere(),
+            )
+            .child(tool(
+                "source-warn-open",
+                "Source",
+                "code-xml",
+                s.source_open,
+                true,
+                |s| s.source_open = true,
+            ));
+    }
+    row_el = row_el.child(el().grow(1.));
+    if let Some(hint) = hint {
+        row_el = row_el.child(
+            label(hint, 12., 520., pal.t.text_secondary)
+                .key("strip-hint")
                 .shrink()
-                .scroll(ScrollSpec { stick_bottom: true })
-                .child(lines),
-        )
+                .min_w(0.)
+                .wrap_anywhere(),
+        );
+    }
+    col()
+        .key("demo-footer")
+        .w_full()
+        .px(14.)
+        .py(8.)
+        .fill(pal.t.card)
+        .child(row_el)
 }
 
 pub fn controls(s: &State, narrow: bool) -> El {

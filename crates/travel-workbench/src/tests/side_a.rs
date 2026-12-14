@@ -62,6 +62,9 @@ fn studio_stream_is_editable_before_the_patch_and_after_seeking() {
         rt.state.ui.controller.state_value("$tilt"),
         Value::List(vec![Value::Num(-18.)])
     );
+    // Playback (waveform seek, step, pause) now lives in the
+    // Source inspector; opening it must not lose the edit above.
+    tap(&mut rt, "toggle-source");
     tap(&mut rt, "byte-trace");
     assert_eq!(rt.state.phase, Phase::Held);
     assert!(!rt.state.edit_applied);
@@ -83,9 +86,9 @@ fn studio_stream_is_editable_before_the_patch_and_after_seeking() {
         Value::Str("Ember".into())
     );
     assert_eq!(rt.state.ui.controller.state_value("$title"), title);
-    tap(&mut rt, "toggle-source");
+    // (Source was opened above for the waveform; it stays open.)
     assert!(rt.state.source_open);
-    assert!(find_key(&rt.accessibility_json(), "source-pane").is_some());
+    assert!(find_key(&rt.accessibility_json(), "source-inspector").is_some());
     tap(&mut rt, "scene-analyst");
     assert_eq!(rt.state.scene, DemoScene::Analyst);
     assert!(rt.state.endpoint.text.ends_with("/analyst/sse"));

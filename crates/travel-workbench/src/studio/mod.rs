@@ -6,8 +6,10 @@ mod deck;
 mod print;
 use print::{Cover, Export};
 
-use super::{Controller, DemoScene, Mode, Phase, State, net_row, push_up_to, switch_scene};
-use crate::showcase::{header, hex, icon, label, mono, skin, source_pane};
+use super::{Controller, DemoScene, Mode, Phase, State, push_up_to, switch_scene};
+use crate::showcase::{
+    InspectorOpts, header, hex, icon, inspector, label, mono, skin, status_strip,
+};
 use art::{Ink, Plate, Press};
 use openui_lang::{Element, Library, Value};
 use openui_rune::render::{ROW_STACK_MIN_WIDTH, render_with};
@@ -128,6 +130,69 @@ fn sleeve(press: &Press, node: &Element, key: &str, side: f32) -> (El, Cover) {
     (preview, print)
 }
 
+/// Studio patch/typing evidence, shown inside the Source inspector
+/// (the old transport-bar message, minus the technical chrome that
+/// now lives there permanently). Read from real controller state:
+/// "your edits stay yours" only when the edited set is non-empty.
+fn studio_extra(s: &State, width: f32) -> Option<El> {
+    if s.mode != Mode::Replay {
+        return None;
+    }
+    let narrow = width < 430.;
+    let user_edited = !s.ui.edited_fields.is_empty();
+    let msg = if s.edit_applied {
+        if user_edited {
+            if narrow {
+                "Patch · your edits stay yours"
+            } else {
+                "Patch added \u{201c}Press vinyl\u{201d} · your edits stay yours"
+            }
+        } else if narrow {
+            "Patch applied"
+        } else {
+            "Patch added \u{201c}Press vinyl\u{201d}"
+        }
+    } else if matches!(s.phase, Phase::EditPending(_)) {
+        "Adding vinyl\u{2026}"
+    } else if user_edited && matches!(s.phase, Phase::Streaming | Phase::Held) {
+        if narrow {
+            "Type now · edits stay yours"
+        } else {
+            "You can type now · your edits stay yours as source arrives"
+        }
+    } else {
+        return None;
+    };
+    Some(
+        label(msg, 12., 540., hex(0xedeff2))
+            .key("studio-patch-status")
+            .w_full()
+            .min_w(0.)
+            .wrap(),
+    )
+}
+
+/// The typing-early invitation is task guidance, so it stays in
+/// the always-visible app strip while the stream is still arriving.
+fn studio_hint(s: &State) -> Option<String> {
+    if s.mode == Mode::Replay
+        && !s.ui.edited_fields.is_empty()
+        && matches!(s.phase, Phase::Streaming | Phase::Held)
+    {
+        Some("You can type now · your edits stay yours".into())
+    } else {
+        None
+    }
+}
+
+fn studio_opts(s: &State, width: f32, accent: rune::Color) -> InspectorOpts {
+    InspectorOpts {
+        extra_status: studio_extra(s, width),
+        seek: Some(deck::waveform(s, width, accent)),
+        controls_override: None,
+    }
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (w, h) = cx.window_size();
     let ink = Ink::parse(&openui_rune::value_display(
@@ -178,12 +243,26 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let mut content = col().w(stage_w).min_w(0.).gap(14.);
     if s.source_open && !split {
-        content = content.child(source_pane(s, stage_w, 170., accent));
+        content = content.child(inspector(
+            s,
+            stage_w,
+            400.,
+            &pal,
+            accent,
+            studio_opts(s, stage_w, accent),
+        ));
     }
     content = content.child(doc);
     let mut stage = row().gap(20.).w(full).child(content);
     if split {
-        stage = stage.child(source_pane(s, source_w - 20., side.max(485.), accent));
+        stage = stage.child(inspector(
+            s,
+            source_w - 20.,
+            side.max(485.),
+            &pal,
+            accent,
+            studio_opts(s, source_w - 20., accent),
+        ));
     }
     let mut root = col()
         .w_full()
@@ -192,14 +271,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(pal.t.bg)
         .child(header(s, w, accent, cx.titlebar_inset(), short))
         .child(el().w_full().h(1.).fill(hex(0x2a2b2f)));
-    if s.net_open || s.transport.is_some() {
-        root = root.child(
-            el().w_full()
-                .px(margin)
-                .pt(8.)
-                .child(net_row(s, &pal.kit, true)),
-        );
-    }
     root = root
         .child(
             col()
@@ -220,7 +291,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .child(stage),
                 ),
         )
-        .child(deck::transport(s, w, accent));
+        .child(status_strip(s, &pal, studio_hint(s)));
     rune_kit::root(root, layer)
 }
 

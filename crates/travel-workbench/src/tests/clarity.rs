@@ -24,9 +24,33 @@ fn texts_under(node: &serde_json::Value) -> String {
     out
 }
 
+fn inspector_text(rt: &Runtime<State>) -> String {
+    let tree = rt.accessibility_json();
+    find_by_key(&tree, "source-inspector")
+        .map(texts_under)
+        .unwrap_or_default()
+}
+
 fn summary_text(rt: &Runtime<State>) -> Option<String> {
     let tree = rt.accessibility_json();
     find_by_key(&tree, "case-summary").map(texts_under)
+}
+
+/// Scroll an element into the middle band by wheeling over its
+/// own centre (fixed wheel points can miss the pane at narrow
+/// widths), then tap it.
+fn scroll_tap_key(rt: &mut Runtime<State>, frag: &str) {
+    let key = find_key(&rt.accessibility_json(), frag).unwrap_or_else(|| panic!("element {frag}"));
+    for _ in 0..300 {
+        let (x, y) = rt.find(&key).unwrap_or_else(|| panic!("rect for {key}"));
+        if (150.0..650.0).contains(&y) {
+            break;
+        }
+        let dy = if y > 650.0 { -300.0 } else { 300.0 };
+        rt.wheel(x.max(10.0), 400.0, dy);
+        rt.frame(1.0 / 60.0);
+    }
+    tap(rt, &key);
 }
 
 /// Drive Act 1 with a valid email and a non-default threshold, then
@@ -57,7 +81,7 @@ fn complete_act1(rt: &mut Runtime<State>, threshold_ms: f64) {
         );
     });
     rt.frame(1.0 / 60.0);
-    tap_scrolled(rt, "saveBtn");
+    scroll_tap_key(rt, "saveBtn");
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
 }
@@ -312,8 +336,16 @@ fn studio_cues_follow_real_edit_state() {
     );
     run_hands_off(&mut rt, 500);
     assert!(rt.state.edit_applied);
-    let done = footer_text(&rt);
-    assert!(done.contains("Patch added"), "patch arrival named: {done}");
+    // Patch evidence is technical chrome now: it lives in the
+    // Source inspector, not the always-visible strip.
+    assert!(
+        !footer_text(&rt).contains("Patch added"),
+        "strip stays free of transport detail: {}",
+        footer_text(&rt)
+    );
+    tap(&mut rt, "toggle-source");
+    let done = inspector_text(&rt);
+    assert!(done.contains("Patch"), "patch arrival named: {done}");
     assert!(
         done.contains("your edits stay yours"),
         "retained edits named from real state: {done}"
@@ -333,8 +365,9 @@ fn studio_cues_follow_real_edit_state() {
         },
     );
     rt2.frame(0.);
-    let plain = footer_text(&rt2);
-    assert!(plain.contains("Patch added"), "{plain}");
+    tap(&mut rt2, "toggle-source");
+    let plain = inspector_text(&rt2);
+    assert!(plain.contains("Patch applied"), "{plain}");
     assert!(
         !plain.contains("stay yours"),
         "patch arrival alone claims no edits: {plain}"
@@ -495,7 +528,7 @@ fn case_summary_stays_inside_panel_at_narrow_widths() {
         rt.frame(0.0);
         complete_act1(&mut rt, 220.0);
         assert!(rt.state.act1_done, "{size:?}");
-        tap_scrolled(&mut rt, "handoffBtn");
+        scroll_tap_key(&mut rt, "handoffBtn");
         rt.frame(1.0 / 60.0);
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.scene, DemoScene::Refund, "{size:?}");
@@ -742,7 +775,9 @@ fn gallery_streaming_follows_until_user_detaches() {
 
     // Replay while detached-at-top: content restarts short, the
     // offset clamps to the bottom, and follow engages again as
-    // the stream grows past the viewport.
+    // the stream grows past the viewport. Playback lives in the
+    // Source inspector now.
+    tap(&mut rt, "toggle-source");
     tap(&mut rt, "play-replay");
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.scene, DemoScene::Gallery);
@@ -751,5 +786,264 @@ fn gallery_streaming_follows_until_user_detaches() {
     assert!(
         at_bottom(&rt, "Card@mediaCard"),
         "after Replay the pane follows again"
+    );
+}
+
+/// The Source inspector is one common shell across every scene:
+/// closed by default (no code, waveform or playback chrome in the
+/// demo body, only the disclosure strip), and the same toggle
+/// opens it everywhere with the same controls inside.
+#[test]
+fn inspector_is_common_and_closed_by_default() {
+    use rune::{Env, Runtime as UiRuntime};
+    for scene in [
+        DemoScene::Studio,
+        DemoScene::Analyst,
+        DemoScene::Refund,
+        DemoScene::Contract,
+        DemoScene::Gallery,
+        DemoScene::Functions,
+        DemoScene::Travel,
+    ] {
+        let mut s = init();
+        switch_scene(&mut s, scene);
+        assert!(!s.source_open, "{scene:?} starts closed");
+        let mut rt = UiRuntime::new(
+            s,
+            view,
+            (1240., 820.),
+            Env {
+                system_dark: true,
+                scale: 1.,
+            },
+        );
+        rt.poll = Some(poll);
+        rt.on_key = Some(on_key);
+        rt.frame(0.);
+        let closed = rt.accessibility_json();
+        for absent in ["source-inspector", "source-lines", "play-replay"] {
+            assert!(
+                find_key(&closed, absent).is_none(),
+                "{scene:?}: no {absent} chrome by default"
+            );
+        }
+        let strip = footer_text(&rt);
+        assert!(
+            strip.contains("Local replay"),
+            "{scene:?} disclosure: {strip}"
+        );
+        if scene == DemoScene::Studio {
+            assert!(!strip.contains("Simulated"), "{scene:?}: {strip}");
+            assert!(
+                find_key(&closed, "byte-trace").is_none(),
+                "closed: no waveform"
+            );
+        } else {
+            assert!(strip.contains("Simulated tools"), "{scene:?}: {strip}");
+        }
+        tap(&mut rt, "toggle-source");
+        rt.frame(1.0 / 60.0);
+        let open = rt.accessibility_json();
+        for present in [
+            "source-inspector",
+            "source-lines",
+            "play-replay",
+            "source-meta",
+        ] {
+            assert!(
+                find_key(&open, present).is_some(),
+                "{scene:?}: inspector shows {present} when open"
+            );
+        }
+        if scene == DemoScene::Studio {
+            assert!(
+                find_key(&open, "byte-trace").is_some(),
+                "studio inspector carries the seek waveform"
+            );
+        } else {
+            assert!(
+                find_key(&open, "byte-trace").is_none(),
+                "{scene:?}: waveform seek stays Studio-only"
+            );
+        }
+        tap(&mut rt, "toggle-source");
+        rt.frame(1.0 / 60.0);
+        assert!(
+            find_key(&rt.accessibility_json(), "source-inspector").is_none(),
+            "{scene:?}: closing Source removes the inspector"
+        );
+    }
+}
+
+/// Opening/closing Source is a pure view toggle: drafts, live
+/// progress and pane scroll survive it in both directions.
+#[test]
+fn inspector_toggle_preserves_drafts_progress_and_scroll() {
+    // Gallery at a narrow stacked width: pane width does not
+    // change when the inspector opens below it.
+    let mut rt = complete_runtime(DemoScene::Gallery, (700.0, 820.0));
+    rt.poll = Some(poll);
+    // Close the inspector complete_runtime opened, then draft a note.
+    tap(&mut rt, "toggle-source");
+    rt.frame(1.0 / 60.0);
+    let note_key = draft_of(&rt, "note");
+    rt.update(|st: &mut State, _: &mut Tx| {
+        st.ui
+            .edits
+            .get_mut(&note_key)
+            .expect("note draft")
+            .replace_text("keep this draft".to_string());
+        st.ui
+            .on_field_typed(None, "TextArea", "note", &note_key, Some("$note"));
+    });
+    rt.frame(1.0 / 60.0);
+    let sent_before = rt.state.sent;
+    // Scroll up and anchor on the intro card.
+    let pane_center = {
+        let els = rt.elements();
+        let p = els
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key
+                        .as_ref()
+                        .is_some_and(|k| k.ends_with("generated-pane"))
+            })
+            .expect("pane")
+            .rect;
+        (p[0] + p[2] / 2.0, p[1] + p[3] / 2.0)
+    };
+    for _ in 0..6 {
+        rt.wheel(pane_center.0, pane_center.1, 600.0);
+        rt.frame(1.0 / 60.0);
+    }
+    let anchor = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_ref().is_some_and(|k| k.contains("Card@introCard")))
+            .expect("intro card")
+            .rect[1]
+    };
+    let before = anchor(&rt);
+    tap(&mut rt, "toggle-source");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.source_open);
+    assert_eq!(
+        rt.state.ui.controller.state_value("$note"),
+        Value::Str("keep this draft".into()),
+        "draft survives opening Source"
+    );
+    assert_eq!(rt.state.sent, sent_before, "progress untouched by toggle");
+    let opened = anchor(&rt);
+    assert!(
+        (opened - before).abs() <= 1.5,
+        "scroll preserved across open ({before} -> {opened})"
+    );
+    tap(&mut rt, "toggle-source");
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.source_open);
+    assert_eq!(
+        rt.state.ui.controller.state_value("$note"),
+        Value::Str("keep this draft".into()),
+        "draft survives closing Source"
+    );
+    let closed = anchor(&rt);
+    assert!(
+        (closed - before).abs() <= 1.5,
+        "scroll preserved across close ({before} -> {closed})"
+    );
+}
+
+/// The inspector header (title + stacked metadata) never overlaps
+/// itself or escapes the panel at supported widths.
+#[test]
+fn inspector_header_never_overlaps() {
+    for scene in [DemoScene::Studio, DemoScene::Gallery] {
+        for size in [(520.0, 800.0), (700.0, 800.0), (1240.0, 800.0)] {
+            let mut rt = complete_runtime(scene, size);
+            rt.frame(0.);
+            let tree = rt.accessibility_json();
+            let panel = find_by_key(&tree, "source-inspector")
+                .and_then(node_bounds)
+                .unwrap_or_else(|| panic!("inspector {scene:?}@{size:?}"));
+            let title = find_by_key(&tree, "source-title")
+                .and_then(node_bounds)
+                .expect("source title");
+            let meta = find_by_key(&tree, "source-meta")
+                .and_then(node_bounds)
+                .expect("source meta");
+            let overlap = title[0] < meta[0] + meta[2]
+                && meta[0] < title[0] + title[2]
+                && title[1] < meta[1] + meta[3]
+                && meta[1] < title[1] + title[3];
+            assert!(
+                !overlap,
+                "{scene:?}@{size:?}: header title/meta overlap {title:?} {meta:?}"
+            );
+            for (tag, b) in [("title", title), ("meta", meta)] {
+                assert!(
+                    b[0] >= panel[0] - 1.0
+                        && b[0] + b[2] <= panel[0] + panel[2] + 1.0
+                        && b[1] >= panel[1] - 1.0
+                        && b[1] + b[3] <= panel[1] + panel[3] + 1.0,
+                    "{scene:?}@{size:?}: {tag} {b:?} escapes panel {panel:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Diagnostics and connection settings are reachable in the
+/// inspector; a network failure still warns in the closed app view.
+#[test]
+fn inspector_diagnostics_and_network_failure_surface() {
+    use rune::{Env, Runtime as UiRuntime};
+    let mut s = init();
+    switch_scene(&mut s, DemoScene::Gallery);
+    let mut rt = UiRuntime::new(
+        s,
+        view,
+        (1240., 820.),
+        Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    // Failure while closed: concise strip warning, no inspector.
+    rt.update(|st: &mut State, _: &mut Tx| {
+        st.mode = Mode::Network;
+        st.net_error = Some("connection refused".into());
+    });
+    rt.frame(1.0 / 60.0);
+    let strip = footer_text(&rt);
+    assert!(
+        strip.contains("Connection failed"),
+        "closed strip warns on failure: {strip}"
+    );
+    assert!(find_key(&rt.accessibility_json(), "source-inspector").is_none());
+    // Open: endpoint field, full status, and diagnostics toggle.
+    tap(&mut rt, "toggle-source");
+    rt.frame(1.0 / 60.0);
+    let insp = inspector_text(&rt);
+    assert!(
+        insp.contains("Network stream failed"),
+        "status detail: {insp}"
+    );
+    assert!(insp.contains("connection refused"), "error detail: {insp}");
+    assert!(
+        find_key(&rt.accessibility_json(), "endpoint-input").is_some(),
+        "endpoint field lives in the inspector"
+    );
+    assert!(
+        insp.contains("Runtime issues"),
+        "diagnostics section: {insp}"
+    );
+    tap_action(&mut rt, "Problem details");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        find_key(&rt.accessibility_json(), "problem-detail").is_some(),
+        "problem detail expands inside the inspector"
     );
 }

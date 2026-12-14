@@ -4,11 +4,9 @@ mod paper;
 mod trace;
 
 use crate::showcase::{
-    controls, extended, header, hex, icon, label, mono, skin, source_pane, tool,
+    InspectorOpts, extended, header, hex, icon, inspector, label, mono, skin, status_strip,
 };
-use crate::{
-    Controller, DemoScene, Mode, Phase, State, net_row, problem_detail, status_line, switch_scene,
-};
+use crate::{Controller, DemoScene, Mode, Phase, State, status_line, switch_scene};
 use openui_lang::{Library, Value};
 use openui_rune::render::{ROW_STACK_MIN_WIDTH, render_with};
 use rune::{Color, Cx, El, ScrollSpec, col, el, row, text};
@@ -250,205 +248,111 @@ fn route(s: &State, w: f32) -> El {
     steps
 }
 
-// These acts call host tools. Pause, resume, step and replay are safe;
-// seeking backwards through a mutation, unlike Side A, is not.
-fn player(s: &State, w: f32) -> El {
-    let local = s.mode == Mode::Replay;
-    let compact = w < 970.;
+/// Task guidance stays in the always-visible app strip. The
+/// retry hint is guidance, not telemetry: it appears exactly when
+/// the gateway timeout actually failed the refund.
+fn desk_hint(s: &State) -> String {
+    if s.scene == DemoScene::Refund && s.refund_failed {
+        "No refund issued · turn off the timeout and try again.".into()
+    } else {
+        match s.scene {
+            DemoScene::Analyst => {
+                "Lower the threshold to 220 ms to see which minutes would page.".into()
+            }
+            DemoScene::Refund => "Try a timeout, then retry the same refund.".into(),
+            _ => "Type your name to preview the signed record.".into(),
+        }
+    }
+}
+
+/// Streaming/patch beats are technical evidence and now live in the
+/// Source inspector (same strings and keys as the old player bar).
+/// Patch arrival is not evidence of user edits: beat 2 only claims
+/// retained edits when the controller actually holds edited fields.
+fn desk_beats(s: &State) -> Option<El> {
+    if s.mode != Mode::Replay {
+        return None;
+    }
     let tint = accent(s.scene);
     let quiet = hex(0xb2b4be);
-    let received = s.ui.controller.source().len();
-    let completed = done(s, s.scene);
+    let streamed = s.sent >= s.source().len();
+    let beat1 = if streamed {
+        "\u{2713} 1. Stream".to_string()
+    } else {
+        status_line(s)
+    };
+    let beat2 = if s.edit_applied {
+        if s.ui.edited_fields.is_empty() {
+            "\u{2713} 2. Follow-up applied"
+        } else {
+            "\u{2713} 2. Follow-up applied · your edits stay yours"
+        }
+    } else {
+        "2. Interact"
+    };
     let retry = s.scene == DemoScene::Refund && s.refund_failed;
     let action = if retry {
         "Retry $84.50 refund"
     } else {
         s.scene.save_label()
     };
-    let count =
-        s.ui.controller
-            .reportable_problems()
-            .iter()
-            .filter(|p| !p.warning)
-            .count();
-    let mut bar = row()
-        .w_full()
-        .center_y()
-        .gap(10.)
-        .child(controls(s, compact));
-    let mut cues = row()
-        .key("cue-strip")
-        .center_y()
-        .grow(1.)
-        .min_w(0.)
-        .gap(12.);
-    if local && !compact {
-        let streamed = s.sent >= s.source().len();
-        let beat = if streamed {
-            "✓ 1. Stream".to_string()
-        } else {
-            status_line(s)
-        };
-        cues = cues
-            .child(label(beat, 13., 550., if streamed { quiet } else { tint }).key("cue-beat-1"));
-        cues = cues.child(icon("chevron-right", 14., hex(0x717479)));
-        // Patch arrival is not evidence of user edits: only claim
-        // the user's own work survives when the controller actually
-        // holds edited fields. Otherwise just name the patch.
-        let edit = if s.edit_applied {
-            if s.ui.edited_fields.is_empty() {
-                "✓ 2. Follow-up applied"
-            } else {
-                "✓ 2. Follow-up applied · your edits stay yours"
-            }
-        } else {
-            "2. Interact"
-        };
-        cues = cues.child(
-            label(edit, 13., 550., if s.edit_applied { tint } else { quiet }).key("cue-beat-2"),
-        );
-        cues = cues.child(icon("chevron-right", 14., hex(0x717479)));
-    }
-    let next = match s.scene {
-        DemoScene::Analyst => "Inspect order #4821",
-        DemoScene::Refund => "Review Northwind SLA",
-        _ => "Explore the Gallery",
-    };
-    let task = if !local {
-        status_line(s)
-    } else if s.mutation_due.is_some() {
-        "Waiting for the gateway…".into()
+    let completed = done(s, s.scene);
+    let beat3 = if s.mutation_due.is_some() {
+        "Waiting for the gateway\u{2026}".to_string()
     } else if completed {
-        "✓ 3. Done".into()
+        "\u{2713} 3. Done".to_string()
     } else if matches!(s.phase, Phase::Streaming | Phase::Held) {
-        if compact {
-            status_line(s)
-        } else {
-            action.to_owned()
-        }
+        action.to_string()
     } else {
         format!("3. {action}")
     };
-    cues = cues.child(
-        label(
-            task,
-            13.,
-            550.,
-            if completed { hex(MINT) } else { hex(0xf4f3ef) },
-        )
-        .key("cue-beat-3")
-        .min_w(0.)
-        .shrink()
-        .wrap_anywhere(),
-    );
-    if completed && local && w > 1040. {
-        cues = cues.child(label(next, 12., 500., quiet));
-    }
-    bar = bar.child(cues);
-    if w > 740. {
-        bar = bar
-            .child(tool("scene-travel", "Travel", "plane", false, true, |s| {
-                switch_scene(s, DemoScene::Travel)
-            }))
-            .child(tool(
-                "scene-functions",
-                "Functions",
-                "braces",
-                false,
-                true,
-                |s| switch_scene(s, DemoScene::Functions),
-            ));
-    }
-    bar = bar.child(tool(
-        "toggle-problems",
-        &format!("{count} issues"),
-        if count > 0 {
-            "circle-alert"
-        } else {
-            "circle-check"
-        },
-        s.show_problems || count > 0,
-        compact,
-        |s| s.show_problems = !s.show_problems,
-    ));
-    let mut detail = row()
-        .center_y()
+    let mut col_el = col()
+        .key("cue-strip")
         .w_full()
-        .gap(12.)
-        .child(code(
-            if local { "LOCAL REPLAY" } else { "HTTP STREAM" },
-            10.,
-            quiet,
-        ))
-        .child(label("Simulated tools", 12., 530., quiet));
-    if w > 720. && local {
-        let hint = match (s.scene, s.edit_applied) {
-            (DemoScene::Refund, _) if retry => {
-                "No refund issued · turn off the timeout and try again."
-            }
-            (DemoScene::Analyst, true) => "Patch · linked the retry to order #4821",
-            (DemoScene::Refund, true) => "Patch · matched both charges to the statement",
-            (_, true) => {
-                "Patch · §7 evidence updated (30 → 60 days) · your redlines stay yours to edit"
-            }
-            (DemoScene::Analyst, _) => {
-                "Lower the threshold to 220 ms to see which minutes would page."
-            }
-            (DemoScene::Refund, _) => "Try a timeout, then retry the same refund.",
-            _ => "Type your name to preview the signed record.",
-        };
-        detail = detail
-            .child(el().grow(1.))
-            .child(label(hint, 12., 520., tint).min_w(0.).shrink().wrap());
-    }
-    detail = detail.child(el().grow(1.));
-    if w > 430. {
-        detail = detail.child(code(
-            if local && s.edit_applied {
-                format!("{} B + {} B edit", s.sent, s.edit_patch().len())
-            } else {
-                format!("{received} B")
-            },
-            10.,
-            quiet,
-        ));
-    }
-    let mut footer = col().key("demo-footer").w_full().fill(hex(0x191a1e));
-    if local {
-        let fraction = s.sent as f32 / s.source().len() as f32;
-        footer = footer.child(
-            el().w_full()
-                .h(2.)
-                .fill(hex(0x303237))
-                .child(el().h(2.).w(w * fraction.min(1.)).fill(tint)),
-        );
-    }
-    footer = footer.child(
-        col()
-            .w_full()
-            .gap(6.)
-            .px(if compact { 14. } else { 32. })
-            .py(10.)
-            .child(bar)
-            .child(detail),
-    );
-    if s.show_problems {
-        footer = footer.child(
-            col()
+        .gap(3.)
+        .child(
+            label(beat1, 12., 540., if streamed { quiet } else { tint })
+                .key("cue-beat-1")
                 .w_full()
-                .h(70.)
-                .px(24.)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(
-                    label(problem_detail(s), 12., 510., quiet)
-                        .w_full()
-                        .wrap_anywhere(),
-                ),
+                .min_w(0.)
+                .wrap(),
+        )
+        .child(
+            label(beat2, 12., 540., if s.edit_applied { tint } else { quiet })
+                .key("cue-beat-2")
+                .w_full()
+                .min_w(0.)
+                .wrap(),
+        )
+        .child(
+            label(
+                beat3,
+                12.,
+                540.,
+                if completed { hex(MINT) } else { hex(0xf4f3ef) },
+            )
+            .key("cue-beat-3")
+            .w_full()
+            .min_w(0.)
+            .wrap(),
         );
+    if completed {
+        let next = match s.scene {
+            DemoScene::Analyst => "Inspect order #4821",
+            DemoScene::Refund => "Review Northwind SLA",
+            _ => "Explore the Gallery",
+        };
+        col_el = col_el.child(label(next, 12., 500., quiet).w_full().min_w(0.).wrap());
     }
-    footer
+    Some(col_el)
+}
+
+fn desk_opts(s: &State) -> InspectorOpts {
+    InspectorOpts {
+        extra_status: desk_beats(s),
+        seek: None,
+        controls_override: None,
+    }
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -481,14 +385,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(pal.t.bg)
         .child(header(s, w, tint, cx.titlebar_inset(), short))
         .child(el().h(1.).w_full().fill(hex(0x2a2b2f)));
-    if s.net_open || s.transport.is_some() {
-        root = root.child(
-            el().w_full()
-                .px(16.)
-                .pt(6.)
-                .child(net_row(s, &pal.kit, true)),
-        );
-    }
     let mut body = col().w(full).gap(pad).py(pad).child(route(s, full)).child(
         row()
             .w_full()
@@ -512,14 +408,21 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(case_summary(s));
     }
     if s.source_open && !split {
-        body = body.child(source_pane(s, full, 180., tint));
+        body = body.child(inspector(s, full, 400., &pal, tint, desk_opts(s)));
     }
     let mut content = row()
         .w(full)
         .gap(20.)
         .child(col().key("generated-pane").w(stage).min_w(0.).child(doc));
     if split {
-        content = content.child(source_pane(s, 300., (h - 286.).clamp(380., 660.), tint));
+        content = content.child(inspector(
+            s,
+            300.,
+            (h - 286.).clamp(470., 720.),
+            &pal,
+            tint,
+            desk_opts(s),
+        ));
     }
     body = body.child(content);
     root = root
@@ -536,7 +439,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 })
                 .child(body),
         )
-        .child(player(s, w));
+        .child(status_strip(s, &pal, Some(desk_hint(s))));
     rune_kit::root(root, layer)
 }
 
