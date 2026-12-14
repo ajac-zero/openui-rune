@@ -238,3 +238,109 @@ fn copy_cover_sends_only_the_lettered_square_even_with_vinyl_out() {
         "disc or controls leaked into print"
     );
 }
+
+/// Toggling Source while the stream is actively running is a pure
+/// view change: progress keeps advancing with the inspector open
+/// and after closing it, and the early-typed draft survives both.
+#[test]
+fn source_toggle_while_streaming_preserves_draft_and_progress() {
+    use openui_lang::Value;
+    let s = init();
+    assert_eq!(s.scene, DemoScene::Studio);
+    let mut rt = Runtime::new(
+        s,
+        view,
+        (1280., 800.),
+        Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.);
+    for _ in 0..100 {
+        if rt.state.sent >= studio::PROGRAM.find("artPanel =").unwrap() {
+            break;
+        }
+        rt.frame(rt.next_wake().expect("replay wake").as_secs_f64());
+    }
+    assert_eq!(rt.state.phase, Phase::Streaming);
+    tap(&mut rt, "FormControl@album#0/Input");
+    type_text(&mut rt, " 01");
+    assert_eq!(
+        rt.state.ui.controller.state_value("$title"),
+        Value::Str("Solstice 01".into())
+    );
+    let sent0 = rt.state.sent;
+    // Open Source mid-stream: the stream keeps advancing behind it.
+    tap(&mut rt, "toggle-source");
+    assert!(rt.state.source_open);
+    for _ in 0..4 {
+        match rt.next_wake() {
+            Some(d) => {
+                rt.frame(d.as_secs_f64());
+            }
+            None => break,
+        }
+    }
+    let sent1 = rt.state.sent;
+    assert!(
+        sent1 > sent0,
+        "stream advanced while Source open ({sent0} -> {sent1})"
+    );
+    assert_eq!(
+        rt.state.ui.controller.state_value("$title"),
+        Value::Str("Solstice 01".into()),
+        "draft survives opening Source mid-stream"
+    );
+    // Close it again: progress never rewinds, draft intact.
+    tap(&mut rt, "toggle-source");
+    assert!(!rt.state.source_open);
+    for _ in 0..4 {
+        match rt.next_wake() {
+            Some(d) => {
+                rt.frame(d.as_secs_f64());
+            }
+            None => break,
+        }
+    }
+    assert!(
+        rt.state.sent >= sent1,
+        "progress never rewound by closing Source"
+    );
+    assert_eq!(
+        rt.state.ui.controller.state_value("$title"),
+        Value::Str("Solstice 01".into()),
+        "draft survives closing Source mid-stream"
+    );
+}
+
+/// Waveform seeking stays restricted to the keyless local Studio
+/// replay: in network mode the trace still renders inside Source
+/// but tapping it cannot move the stream.
+#[test]
+fn studio_seek_is_inert_in_network_mode() {
+    let mut s = init();
+    s.mode = Mode::Network;
+    s.source_open = true;
+    let mut rt = Runtime::new(
+        s,
+        view,
+        (1280., 800.),
+        Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    assert!(find_key(&rt.accessibility_json(), "byte-trace").is_some());
+    let sent_before = rt.state.sent;
+    tap(&mut rt, "byte-trace");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.sent, sent_before,
+        "network mode: waveform tap must not seek"
+    );
+}

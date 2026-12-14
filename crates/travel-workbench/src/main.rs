@@ -231,8 +231,11 @@ pub struct State {
     /// generated UI is the product; the source opens on demand
     /// (header button or `s`) as technical proof for reviewers.
     source_open: bool,
-    /// Endpoint row visible? Secondary chrome, collapsed by default.
-    net_open: bool,
+    /// Connection disclosure inside the Source inspector expanded?
+    /// Collapsed by default so the code viewport keeps its height;
+    /// the endpoint text lives in `endpoint` either way, and
+    /// expanding swaps a bounded settings view into the code slot.
+    conn_open: bool,
     /// Footer problem-detail list expanded (on-demand detail).
     show_problems: bool,
     /// Per-act completion for the case timeline: set when the
@@ -294,7 +297,7 @@ impl Default for State {
             net_prior_retained: false,
             endpoint: TextEdit::new("http://127.0.0.1:18765/studio/sse"),
             source_open: false,
-            net_open: false,
+            conn_open: false,
             show_problems: false,
             act1_done: false,
             act2_done: false,
@@ -1269,54 +1272,6 @@ fn net_row(state: &State, kit: &Kit, dark: bool) -> El {
     )
 }
 
-/// Playback controls for the generic scenes, built with the kit
-/// buttons this view already used. Keys match the shared
-/// `showcase::controls` row the other scenes use in the inspector.
-fn generic_controls(state: &State, kit: &Kit) -> El {
-    let mut row_el = row().gap(8.0).center_y();
-    row_el = row_el.child(
-        Button::new("\u{21ba} Replay")
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Regular)
-            .on_press(|s: &mut State, _tx: &mut Tx| restart(s))
-            .build(kit)
-            .key("play-replay"),
-    );
-    if state.mode == Mode::Replay
-        && state.sent < state.source().len()
-        && matches!(state.phase, Phase::Streaming | Phase::Held)
-    {
-        let label = if state.phase == Phase::Held {
-            "\u{25b6} Resume"
-        } else {
-            "\u{23f8} Pause"
-        };
-        row_el = row_el.child(
-            Button::new(label)
-                .variant(ButtonVariant::Outline)
-                .control_size(ControlSize::Regular)
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    toggle_pause(s);
-                })
-                .build(kit)
-                .key("pause-replay"),
-        );
-        if state.phase == Phase::Held {
-            row_el = row_el.child(
-                Button::new("\u{23ed} Step")
-                    .variant(ButtonVariant::Outline)
-                    .control_size(ControlSize::Regular)
-                    .on_press(|s: &mut State, _tx: &mut Tx| {
-                        step_once(s);
-                    })
-                    .build(kit)
-                    .key("step-replay"),
-            );
-        }
-    }
-    row_el
-}
-
 fn problem_detail(state: &State) -> String {
     let reportable = state.ui.controller.reportable_problems();
     if reportable.is_empty() {
@@ -1360,7 +1315,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let sidebar_w: f32 = if rail { 56.0 } else { 224.0 };
 
     // --- Prompt-bar controls: Source toggle only. Playback lives
-    // in the Source inspector (see generic_controls).
+    // in the Source inspector (the shared playback_controls row).
     let source_btn = Button::new("<> Source")
         .variant(if state.source_open {
             ButtonVariant::Submit
@@ -1375,7 +1330,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .key("toggle-source");
 
     // --- Sidebar rows.
-    let net_active = state.net_open || state.transport.is_some();
     let act_done = |scene| desk::done(state, scene);
     let scene_row = |scene: DemoScene| -> El {
         let active = state.scene == scene;
@@ -1463,47 +1417,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .on_press(move |s: &mut State| switch_scene(s, scene))
             .child(texts)
     };
-    let net_row_btn = if rail {
-        Button::new("\u{21c4}")
-            .variant(if net_active {
-                ButtonVariant::Submit
-            } else {
-                ButtonVariant::Neutral
-            })
-            .control_size(ControlSize::Small)
-            .on_press(|s: &mut State, _tx: &mut Tx| {
-                s.net_open = true;
-                s.source_open = true;
-            })
-            .build(&kit)
-            .key("toggle-network")
-    } else {
-        // Same left-aligned sidebar row as the scene items.
-        el().key("toggle-network")
-            .role("button")
-            .label("Live HTTP / SSE")
-            .focusable(true)
-            .w_full()
-            .px(10.0)
-            .py(7.0)
-            .radius(8.0)
-            .fill(if net_active {
-                tok::accent(0, dark).alpha(0.18)
-            } else {
-                Color::TRANSPARENT
-            })
-            .on_press(|s: &mut State| {
-                s.net_open = true;
-                s.source_open = true;
-            })
-            .child(
-                text("Live HTTP / SSE")
-                    .font(type_::LABEL)
-                    .color(t.text)
-                    .w_full()
-                    .wrap(),
-            )
-    };
     // On macOS the traffic lights overlap the first 30 px of the
     // client area. Keep the destination title visible after handoff.
     let sidebar = if rail {
@@ -1532,7 +1445,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .child(scene_row(DemoScene::Gallery))
             .child(scene_row(DemoScene::Functions))
             .child(scene_row(DemoScene::Travel))
-            .child(net_row_btn)
     } else {
         col()
             .key("sidebar")
@@ -1580,7 +1492,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .child(scene_row(DemoScene::Gallery))
             .child(scene_row(DemoScene::Functions))
             .child(scene_row(DemoScene::Travel))
-            .child(net_row_btn)
     };
 
     // --- Prompt bar: the active user prompt + compact controls.
@@ -1649,15 +1560,12 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let narrow = source_stacked;
     let insp_pal = openui_rune::render::Palette::new(dark);
     let insp_accent = tok::accent(0, dark);
-    let insp_opts = showcase::InspectorOpts {
-        controls_override: Some(generic_controls(state, &kit)),
-        ..Default::default()
-    };
+    let insp_opts = showcase::InspectorOpts::default();
     let source_pane = if narrow {
         showcase::inspector(
             state,
             (win_w - sidebar_w - 32.).max(280.),
-            400.,
+            500.,
             &insp_pal,
             insp_accent,
             insp_opts,
@@ -2511,8 +2419,9 @@ mod tests {
         );
         assert!(src[2] > 600.0, "narrow: source pane full width: {src:?}");
         assert!(
-            (390.0..410.0).contains(&src[3]),
-            "narrow: source inspector fixed ~400px tall: {src:?}"
+            (490.0..510.0).contains(&src[3]),
+            "narrow: source inspector fixed ~500px tall so the code \
+             viewport keeps a usable height: {src:?}"
         );
         // Header controls stay inside the 700px window (they wrap
         // rather than overflowing off the right edge), and the

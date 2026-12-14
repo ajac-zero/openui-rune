@@ -43,9 +43,11 @@ pub(super) fn waveform(s: &State, w: f32, accent: Color) -> El {
         s.ui.controller.source()
     };
     let count = (w / 7.5).clamp(18., 158.) as usize;
+    // Fixed height, no grow: inside the Source inspector a growing
+    // seek row would steal vertical space from the code viewport.
     let mut trace = row()
         .key("byte-trace")
-        .grow(1.)
+        .w_full()
         .min_w(0.)
         .h(34.)
         .center_y()

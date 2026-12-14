@@ -821,7 +821,12 @@ fn inspector_is_common_and_closed_by_default() {
         rt.on_key = Some(on_key);
         rt.frame(0.);
         let closed = rt.accessibility_json();
-        for absent in ["source-inspector", "source-lines", "play-replay"] {
+        for absent in [
+            "source-inspector",
+            "source-lines",
+            "play-replay",
+            "toggle-network",
+        ] {
             assert!(
                 find_key(&closed, absent).is_none(),
                 "{scene:?}: no {absent} chrome by default"
@@ -849,12 +854,30 @@ fn inspector_is_common_and_closed_by_default() {
             "source-lines",
             "play-replay",
             "source-meta",
+            "toggle-connection",
         ] {
             assert!(
                 find_key(&open, present).is_some(),
                 "{scene:?}: inspector shows {present} when open"
             );
         }
+        // Source is the single network entry point: no standalone
+        // HTTP/SSE toggle anywhere, and Connection settings stay
+        // collapsed (endpoint field absent) until expanded.
+        for absent in ["toggle-network", "connection-settings", "endpoint-input"] {
+            assert!(
+                find_key(&open, absent).is_none(),
+                "{scene:?}: no {absent} in the open inspector by default"
+            );
+        }
+        // Shared playback keeps full text labels at this width:
+        // an icon-only Replay would be far narrower.
+        let replay = bounds_by_key(&open, "play-replay");
+        assert!(
+            replay[2] > 60.0,
+            "{scene:?}: Replay keeps its full label (width {}), not icon-only",
+            replay[2]
+        );
         if scene == DemoScene::Studio {
             assert!(
                 find_key(&open, "byte-trace").is_some(),
@@ -1023,9 +1046,12 @@ fn inspector_diagnostics_and_network_failure_surface() {
         "closed strip warns on failure: {strip}"
     );
     assert!(find_key(&rt.accessibility_json(), "source-inspector").is_none());
-    // Open: endpoint field, full status, and diagnostics toggle.
-    tap(&mut rt, "toggle-source");
+    // The strip warning opens Source with Connection expanded:
+    // the failure's remedy (endpoint field) is one tap away, and
+    // Source -> Connection is the only network entry point.
+    tap(&mut rt, "source-warn-open");
     rt.frame(1.0 / 60.0);
+    assert!(rt.state.source_open && rt.state.conn_open);
     let insp = inspector_text(&rt);
     assert!(
         insp.contains("Network stream failed"),
@@ -1034,8 +1060,13 @@ fn inspector_diagnostics_and_network_failure_surface() {
     assert!(insp.contains("connection refused"), "error detail: {insp}");
     assert!(
         find_key(&rt.accessibility_json(), "endpoint-input").is_some(),
-        "endpoint field lives in the inspector"
+        "endpoint field lives in Source -> Connection"
     );
+    // Collapsing Connection returns the code slot.
+    tap(&mut rt, "toggle-connection");
+    rt.frame(1.0 / 60.0);
+    assert!(find_key(&rt.accessibility_json(), "source-lines").is_some());
+    assert!(find_key(&rt.accessibility_json(), "endpoint-input").is_none());
     assert!(
         insp.contains("Runtime issues"),
         "diagnostics section: {insp}"
@@ -1046,4 +1077,171 @@ fn inspector_diagnostics_and_network_failure_surface() {
         find_key(&rt.accessibility_json(), "problem-detail").is_some(),
         "problem detail expands inside the inspector"
     );
+}
+
+/// The code viewport keeps a usable height (>= 160pt) in the
+/// normal Source view at every supported width, split and
+/// stacked alike. Presence of the node is not enough: the
+/// measured viewport box must fit inside the panel.
+#[test]
+fn source_code_viewport_stays_usable_at_supported_widths() {
+    for scene in [DemoScene::Studio, DemoScene::Analyst, DemoScene::Gallery] {
+        for size in [(520.0, 800.0), (700.0, 800.0), (1240.0, 800.0)] {
+            let rt = complete_runtime(scene, size);
+            let tree = rt.accessibility_json();
+            let panel = bounds_by_key(&tree, "source-inspector");
+            let code = bounds_by_key(&tree, "source-lines");
+            assert!(
+                code[3] >= 160.0,
+                "{scene:?}@{size:?}: code viewport {}pt < 160pt (panel {panel:?} code {code:?})",
+                code[3]
+            );
+            assert!(
+                code[1] >= panel[1] - 1.0
+                    && code[1] + code[3] <= panel[1] + panel[3] + 1.0
+                    && code[0] >= panel[0] - 1.0
+                    && code[0] + code[2] <= panel[0] + panel[2] + 1.0,
+                "{scene:?}@{size:?}: code {code:?} escapes panel {panel:?}"
+            );
+        }
+    }
+}
+
+/// Connection is a collapsed-by-default disclosure inside Source:
+/// expanding swaps a bounded settings view into the code slot,
+/// preserves the endpoint text, and makes no network request.
+#[test]
+fn connection_disclosure_swaps_settings_without_losing_endpoint() {
+    let mut rt = complete_runtime(DemoScene::Gallery, (1240.0, 800.0));
+    assert!(!rt.state.conn_open, "Connection collapsed by default");
+    let tree = rt.accessibility_json();
+    assert!(find_key(&tree, "source-lines").is_some());
+    assert!(
+        find_key(&tree, "endpoint-input").is_none(),
+        "no endpoint field while collapsed"
+    );
+    assert!(find_key(&tree, "connection-settings").is_none());
+    rt.update(|st: &mut State, _: &mut Tx| {
+        st.endpoint
+            .replace_text("http://127.0.0.1:9999/custom/sse".to_string());
+    });
+    rt.frame(1.0 / 60.0);
+    tap(&mut rt, "toggle-connection");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.conn_open);
+    assert_eq!(rt.state.mode, Mode::Replay, "expanding connects nothing");
+    assert!(rt.state.transport.is_none());
+    let tree = rt.accessibility_json();
+    assert!(
+        find_key(&tree, "endpoint-input").is_some(),
+        "endpoint reachable via Source -> Connection"
+    );
+    assert!(
+        find_key(&tree, "source-lines").is_none(),
+        "settings take the code slot while expanded"
+    );
+    let settings = bounds_by_key(&tree, "connection-settings");
+    assert!(
+        settings[3] >= 160.0,
+        "settings view gets the bounded slot: {settings:?}"
+    );
+    assert_eq!(rt.state.endpoint.text, "http://127.0.0.1:9999/custom/sse");
+    tap(&mut rt, "toggle-connection");
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.conn_open);
+    let tree = rt.accessibility_json();
+    assert!(
+        find_key(&tree, "source-lines").is_some(),
+        "code returns on collapse"
+    );
+    assert_eq!(
+        rt.state.endpoint.text, "http://127.0.0.1:9999/custom/sse",
+        "endpoint survives collapse/expand"
+    );
+}
+
+/// The shared inspector playback controls drive the real stream
+/// (runtime presses, measured progress), in a generic scene whose
+/// bespoke button row was removed and in a Desk act.
+#[test]
+fn shared_playback_controls_drive_pause_step_resume_replay() {
+    use rune::{Env, Runtime as UiRuntime};
+    for scene in [DemoScene::Gallery, DemoScene::Analyst] {
+        let mut s = init();
+        switch_scene(&mut s, scene);
+        let mut rt = UiRuntime::new(
+            s,
+            view,
+            (1240., 820.),
+            Env {
+                system_dark: true,
+                scale: 1.,
+            },
+        );
+        rt.poll = Some(poll);
+        rt.on_key = Some(on_key);
+        rt.frame(0.);
+        for _ in 0..40 {
+            if rt.state.sent > 0 && rt.state.phase == Phase::Streaming {
+                break;
+            }
+            let dt = rt
+                .next_wake()
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(1.0 / 60.0);
+            rt.frame(dt);
+        }
+        assert_eq!(rt.state.phase, Phase::Streaming, "{scene:?} streaming");
+        tap(&mut rt, "toggle-source");
+        rt.frame(1.0 / 60.0);
+        // Pause freezes progress.
+        tap(&mut rt, "pause-replay");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.phase, Phase::Held, "{scene:?} pause holds");
+        let held_at = rt.state.sent;
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.sent, held_at, "{scene:?} no progress while held");
+        // Step advances one chunk and stays held.
+        tap(&mut rt, "step-replay");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.sent > held_at, "{scene:?} step advances");
+        assert_eq!(
+            rt.state.phase,
+            Phase::Held,
+            "{scene:?} still held after one step"
+        );
+        // Resume (same key) streams forward again.
+        tap(&mut rt, "pause-replay");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.phase, Phase::Streaming, "{scene:?} resumes");
+        let resumed_at = rt.state.sent;
+        for _ in 0..6 {
+            let dt = rt
+                .next_wake()
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(1.0 / 60.0);
+            rt.frame(dt);
+        }
+        assert!(
+            rt.state.sent > resumed_at,
+            "{scene:?} progress after resume"
+        );
+        // Replay restarts from the beginning and streams again.
+        let before_replay = rt.state.sent;
+        tap(&mut rt, "play-replay");
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.sent < before_replay,
+            "{scene:?} replay resets progress ({} !< {})",
+            rt.state.sent,
+            before_replay
+        );
+        assert_eq!(
+            rt.state.phase,
+            Phase::Streaming,
+            "{scene:?} replay streams again"
+        );
+    }
 }

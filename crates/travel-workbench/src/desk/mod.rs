@@ -351,7 +351,6 @@ fn desk_opts(s: &State) -> InspectorOpts {
     InspectorOpts {
         extra_status: desk_beats(s),
         seek: None,
-        controls_override: None,
     }
 }
 
@@ -408,7 +407,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(case_summary(s));
     }
     if s.source_open && !split {
-        body = body.child(inspector(s, full, 400., &pal, tint, desk_opts(s)));
+        body = body.child(inspector(s, full, 560., &pal, tint, desk_opts(s)));
     }
     let mut content = row()
         .w(full)
@@ -418,7 +417,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         content = content.child(inspector(
             s,
             300.,
-            (h - 286.).clamp(470., 720.),
+            (h - 286.).clamp(560., 720.),
             &pal,
             tint,
             desk_opts(s),

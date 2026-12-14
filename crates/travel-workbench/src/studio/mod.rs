@@ -189,7 +189,6 @@ fn studio_opts(s: &State, width: f32, accent: rune::Color) -> InspectorOpts {
     InspectorOpts {
         extra_status: studio_extra(s, width),
         seek: Some(deck::waveform(s, width, accent)),
-        controls_override: None,
     }
 }
 
@@ -246,7 +245,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         content = content.child(inspector(
             s,
             stage_w,
-            400.,
+            600.,
             &pal,
             accent,
             studio_opts(s, stage_w, accent),
@@ -258,7 +257,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         stage = stage.child(inspector(
             s,
             source_w - 20.,
-            side.max(485.),
+            side.max(600.),
             &pal,
             accent,
             studio_opts(s, source_w - 20., accent),

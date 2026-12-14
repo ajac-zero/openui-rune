@@ -181,19 +181,8 @@ pub fn header(s: &State, w: f32, accent: Color, inset: f32, short: bool) -> El {
             |s| switch_scene(s, DemoScene::Functions),
         ))
         .child(el().grow(1.))
-        .child(tool(
-            "toggle-network",
-            "HTTP / SSE",
-            "radio",
-            s.net_open || s.mode == Mode::Network,
-            w < 990.,
-            // Connection settings live in the Source inspector now;
-            // this button opens it there.
-            |s| {
-                s.net_open = true;
-                s.source_open = true;
-            },
-        ))
+        // No standalone HTTP/SSE entry: Source is the single entry
+        // point, and Connection settings live inside it.
         .child(tool(
             "toggle-source",
             "Source",
@@ -307,9 +296,6 @@ pub struct InspectorOpts {
     pub extra_status: Option<El>,
     /// Studio-only seek waveform, shown under the controls.
     pub seek: Option<El>,
-    /// Scene-built playback controls (generic kit buttons);
-    /// `None` uses the shared `controls` row.
-    pub controls_override: Option<El>,
 }
 
 /// Scene-specific playback/status extras for the common shell.
@@ -318,7 +304,6 @@ impl Default for InspectorOpts {
         Self {
             extra_status: None,
             seek: None,
-            controls_override: None,
         }
     }
 }
@@ -379,16 +364,13 @@ pub fn inspector(
             .wrap_anywhere(),
     );
     root = root.child(header);
-    let controls_row = opts
-        .controls_override
-        .unwrap_or_else(|| controls(s, width < 430.));
     root = root.child(
         row()
             .key("source-controls")
             .w_full()
             .gap(8.)
             .center_y()
-            .child(controls_row),
+            .child(playback_controls(s, pal)),
     );
     if let Some(seek) = opts.seek {
         root = root.child(seek);
@@ -413,23 +395,68 @@ pub fn inspector(
         );
     }
     root = root.child(status);
-    root = root.child(
-        col()
-            .key("source-lines")
-            .w_full()
-            .grow(1.)
-            .min_h(0.)
-            .shrink()
-            .scroll(ScrollSpec { stick_bottom: true })
-            .child(source_lines(s, accent)),
-    );
+    if s.conn_open {
+        // Expanded Connection swaps the code for its own bounded
+        // settings scroll in the same slot: the endpoint keeps its
+        // text, and the code viewport returns untouched on collapse.
+        // Settings overflow scrolls here instead of squeezing code.
+        root = root.child(
+            col()
+                .key("connection-settings")
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .shrink()
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(net_row(s, &pal.kit, true)),
+        );
+    } else {
+        root = root.child(
+            col()
+                .key("source-lines")
+                .w_full()
+                .grow(1.)
+                .min_h(160.)
+                .shrink()
+                .scroll(ScrollSpec { stick_bottom: true })
+                .child(source_lines(s, accent)),
+        );
+    }
     // Connection settings and diagnostics live here, not in the
     // demo body. Failures also surface in the app strip (see
     // `status_strip`), so nothing is hidden by closing this pane.
-    let mut network = col().key("source-network").w_full().gap(6.);
-    network = network.child(label("Connection", 12., 600., pal.t.text));
-    network = network.child(net_row(s, &pal.kit, true));
-    root = root.child(network);
+    // Connection is a collapsed-by-default disclosure: the code
+    // viewport keeps its height unless the user explicitly opens
+    // the settings. Expanding swaps to a bounded settings view in
+    // the same space (see the `conn_open` branch below) rather
+    // than squeezing the code to nothing.
+    root = root.child(
+        row()
+            .key("source-connection-row")
+            .w_full()
+            .center_y()
+            .gap(8.)
+            .child(label("Connection", 12., 600., pal.t.text))
+            .child(el().grow(1.))
+            .child(tool(
+                "toggle-connection",
+                if s.conn_open {
+                    "Hide connection"
+                } else {
+                    "Show connection"
+                },
+                if s.mode == Mode::Network {
+                    "radio-tower"
+                } else {
+                    "unplug"
+                },
+                s.conn_open,
+                true,
+                |s| s.conn_open = !s.conn_open,
+            )),
+    );
     let reportable = s.ui.controller.reportable_problems();
     let n_problems = reportable.iter().filter(|p| !p.warning).count();
     let mut diagnostics = col().key("source-diagnostics").w_full().gap(6.);
@@ -518,7 +545,8 @@ pub fn status_strip(s: &State, pal: &Palette, hint: Option<String>) -> El {
             .iter()
             .any(|p| !p.warning);
     if failing {
-        let warning = if s.net_error.is_some() {
+        let net_failure = s.net_error.is_some();
+        let warning = if net_failure {
             "Connection failed — open Source to retry"
         } else {
             "Runtime issue — open Source for details"
@@ -538,7 +566,14 @@ pub fn status_strip(s: &State, pal: &Palette, hint: Option<String>) -> El {
                 "code-xml",
                 s.source_open,
                 true,
-                |s| s.source_open = true,
+                move |s| {
+                    s.source_open = true;
+                    if net_failure {
+                        s.conn_open = true;
+                    } else {
+                        s.show_problems = true;
+                    }
+                },
             ));
     }
     row_el = row_el.child(el().grow(1.));
@@ -560,8 +595,17 @@ pub fn status_strip(s: &State, pal: &Palette, hint: Option<String>) -> El {
         .child(row_el)
 }
 
+/// The one playback row every scene's inspector shares: full
+/// Replay / Pause / Resume / Step labels at every width (a 300pt
+/// panel fits labeled Replay; icon-only is never forced by width).
+pub fn playback_controls(s: &State, _pal: &Palette) -> El {
+    controls(s, false)
+}
+
 pub fn controls(s: &State, narrow: bool) -> El {
-    let mut buttons = row().w(if narrow { 126. } else { 202. }).gap(5.).center_y();
+    // Content-sized: labeled Pause/Resume + Step + Replay must
+    // fit a 300pt panel without clipping.
+    let mut buttons = row().gap(5.).center_y();
     if s.mode == Mode::Replay && matches!(s.phase, Phase::Streaming | Phase::Held) {
         let held = s.phase == Phase::Held;
         let (name, glyph) = if held {
@@ -578,7 +622,7 @@ pub fn controls(s: &State, narrow: bool) -> El {
                 "Step",
                 "step-forward",
                 false,
-                true,
+                narrow,
                 |s| {
                     step_once(s);
                 },
@@ -589,7 +633,7 @@ pub fn controls(s: &State, narrow: bool) -> El {
             "Replay",
             "rotate-ccw",
             false,
-            true,
+            narrow,
             restart,
         ));
     } else {
