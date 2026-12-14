@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "description": "A photo journal with one itinerary per ImageGallery item. Each entry includes a title, a start CardHeader, timed middle, easy and detour stops, and a detour option label.",
+  "properties": {
+    "city": { "type": "string" },
+    "edition": { "type": "string" },
+    "album": { "$ref": "#/$defs/ImageGallery" }
+  },
+  "required": ["city", "edition", "album"]
+}

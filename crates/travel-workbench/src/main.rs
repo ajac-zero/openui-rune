@@ -8,6 +8,7 @@ mod desk;
 #[cfg(test)]
 mod functions_program;
 mod gallery_program;
+mod journal;
 mod program;
 mod refund_program;
 mod showcase;
@@ -693,23 +694,9 @@ fn scene_controller(scene: DemoScene, policy: Policy) -> Controller {
     let mut c = match scene {
         DemoScene::Studio => studio::controller(),
         DemoScene::Analyst | DemoScene::Refund | DemoScene::Contract => desk::controller(),
-        _ => Controller::new(),
+        DemoScene::Travel => journal::controller(),
+        DemoScene::Gallery => Controller::new(),
     };
-    if scene == DemoScene::Travel {
-        macro_rules! photo {
-            ($name:literal) => {
-                c.register_image(
-                    concat!("asset:kyoto/", $name),
-                    include_bytes!(concat!("../../../assets/kyoto/", $name, ".jpg")),
-                );
-            };
-        }
-        photo!("inari");
-        photo!("bamboo");
-        photo!("gold");
-        photo!("market");
-        photo!("lanterns");
-    }
     *c.policy_mut() = policy;
     c
 }
@@ -1600,6 +1587,8 @@ fn generic_body(state: &State, w: f32, dark: bool) -> (El, Vec<El>, Option<Strin
                 .font(type_::BODY).color(t.text_secondary).w_full().wrap().key("empty-state"),
             Vec::new(),
         )
+    } else if state.scene == DemoScene::Travel {
+        journal::render(state, pane_width, dark)
     } else {
         openui_rune::render::render_root_layered_with_width::<State>(state, dark, pane_width)
     };
@@ -1627,7 +1616,7 @@ fn generic_body(state: &State, w: f32, dark: bool) -> (El, Vec<El>, Option<Strin
         format!("Last validated submission: {last}")
     } else if state.scene == DemoScene::Travel {
         format!(
-            "Browse the photos, enter your email below, then press “{}”.",
+            "Try a detour. Enter an email below and press “{}”.",
             state.scene.save_label()
         )
     } else {
@@ -1978,10 +1967,17 @@ mod tests {
     mod side_a;
     mod stream_motion;
 
+    fn travel_ui() -> OpenUiState {
+        OpenUiState {
+            controller: journal::controller(),
+            ..OpenUiState::new()
+        }
+    }
+
     #[test]
     fn program_parses_and_renders_complete() {
         let mut s = State {
-            ui: OpenUiState::new(),
+            ui: travel_ui(),
             phase: Phase::Held,
             sent: 0,
             next_at: 0.0,
@@ -2000,7 +1996,7 @@ mod tests {
                 .iter()
                 .map(|p| format!("{} {:?}", p.code, p.message))
                 .collect();
-        println!("problems: {problems:?}");
+        assert!(problems.is_empty(), "problems: {problems:?}");
     }
 
     fn find_key(node: &serde_json::Value, frag: &str) -> Option<String> {
@@ -3040,7 +3036,7 @@ mod tests {
     #[test]
     fn headless_midstream_typing_survives_stream_and_edit() {
         let mut s = State {
-            ui: OpenUiState::new(),
+            ui: travel_ui(),
             phase: Phase::Held,
             sent: 0,
             next_at: 0.0,
@@ -3143,7 +3139,7 @@ mod tests {
     #[test]
     fn headless_validation_gate_select_and_modal() {
         let mut s = State {
-            ui: OpenUiState::new(),
+            ui: travel_ui(),
             phase: Phase::Held,
             sent: 0,
             next_at: 0.0,
@@ -3337,7 +3333,7 @@ mod tests {
         let (base, mut server) = spawn_fixture();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut s = State {
-                ui: OpenUiState::new(),
+                ui: travel_ui(),
                 phase: Phase::Idle,
                 sent: 0,
                 next_at: 0.0,
@@ -3480,7 +3476,7 @@ mod tests {
         let (base, mut server) = spawn_fixture();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut s = State {
-                ui: OpenUiState::new(),
+                ui: travel_ui(),
                 phase: Phase::Held,
                 sent: 0,
                 next_at: 0.0,
@@ -3638,7 +3634,7 @@ mod tests {
     #[test]
     fn adoption_transplants_canonical_typed_values() {
         let mut s = State {
-            ui: OpenUiState::new(),
+            ui: travel_ui(),
             phase: Phase::Held,
             sent: 0,
             next_at: 0.0,
@@ -3674,7 +3670,7 @@ mod tests {
         );
         assert_eq!(s.ui.controller.field_text_for(&inst), "USER_CANARY");
         // Staged adoption of the identical program text.
-        s.staged = Some(openui_rune::Controller::new());
+        s.staged = Some(journal::controller());
         feed_text(&mut s, program::PROGRAM);
         assert!(s.staged.is_none(), "staged doc adopted");
         finish_document(&mut s);
@@ -3722,7 +3718,7 @@ mod tests {
     #[test]
     fn finished_intentional_null_adopts_and_clears() {
         let mut s = State {
-            ui: OpenUiState::new(),
+            ui: travel_ui(),
             phase: Phase::Held,
             sent: 0,
             next_at: 0.0,
@@ -3754,7 +3750,7 @@ mod tests {
         let (base, mut server) = spawn_fixture();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut s = State {
-                ui: OpenUiState::new(),
+                ui: travel_ui(),
                 phase: Phase::Held,
                 sent: 0,
                 next_at: 0.0,
@@ -3896,7 +3892,7 @@ mod tests {
         let (base, mut server) = spawn_fixture();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut s = State {
-                ui: OpenUiState::new(),
+                ui: travel_ui(),
                 phase: Phase::Held,
                 sent: 0,
                 next_at: 0.0,
@@ -4708,6 +4704,14 @@ mod tests {
         run_hands_off(&mut rt, 100);
         assert!(has_label(&rt, |n| n.contains("First light")
             && !n.starts_with("Show ")));
+        tap(&mut rt, "/route#1/1");
+        run_hands_off(&mut rt, 100);
+        assert!(has_label(&rt, |n| n.contains("Iwatayama")));
+        tap(&mut rt, "/pick#0");
+        run_hands_off(&mut rt, 100);
+        assert!(has_label(&rt, |n| n.contains("Kitsune udon")));
+        tap(&mut rt, "/pick#1");
+        run_hands_off(&mut rt, 100);
         rt.update(|st: &mut State, _: &mut Tx| {
             st.ui.controller.apply_edit(program::EDIT_PATCH);
             st.ui.sync_edits();
@@ -4715,6 +4719,10 @@ mod tests {
         rt.frame(0.);
         run_hands_off(&mut rt, 100);
         assert!(has_label(&rt, |n| n.contains("Earlier start")));
+        assert!(has_label(&rt, |n| n.contains("Iwatayama")));
+        tap(&mut rt, "/route#1/0");
+        run_hands_off(&mut rt, 100);
+        assert!(has_label(&rt, |n| n.contains("Coffee beside the river")));
         assert!(has_label(&rt, |n| n.contains("First light")
             && !n.starts_with("Show ")));
     }

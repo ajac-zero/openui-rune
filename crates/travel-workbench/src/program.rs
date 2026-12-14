@@ -5,20 +5,18 @@
 /// Main streamed program (chunked by the replay clock in the app).
 pub const PROGRAM: &str = r##"
 root = Stack([journey, planning, detailsModal], "column", "m")
-journey = Stack([introCard, itinerary], "row", "m")
-introCard = Card([CardHeader("Kyoto in spring", "JAPAN   /   5 NIGHTS   /   MID-APRIL"), album])
-itinerary = Card([CardHeader("The route", "Five days out, one morning to fly home"), stopOne, stopTwo, stopThree, stopFour, stopFive, detailsButtons])
-stopOne = CardHeader("01    Fushimi Inari", "Drop your bags near Kyoto Station. Walk the lower shrine gates before dinner.")
-stopTwo = CardHeader("02    Arashiyama", "Start at 08:00 in the bamboo grove, then follow the river to Togetsukyo Bridge.")
-inari = {src: "asset:kyoto/inari", alt: "Vermilion torii winding up the hill", caption: "01   /   Fushimi Inari   ·   Late afternoon"}
-grove = {src: "asset:kyoto/bamboo", alt: "A path between tall green bamboo stalks", caption: "02   /   Arashiyama   ·   First light"}
-gold = {src: "asset:kyoto/gold", alt: "The Golden Pavilion reflected in the pond", caption: "03   /   Kinkaku-ji   ·   Morning"}
-market = {src: "asset:kyoto/market", alt: "A pickle stall at Nishiki Market", caption: "04   /   Nishiki Market   ·   Lunch"}
-evening = {src: "asset:kyoto/lanterns", alt: "Paper lanterns on a Kyoto street at dusk", caption: "05   /   Kyoto after dark   ·   Dusk"}
+journey = TravelJournal("Kyoto", "JAPAN   /   APRIL   /   FIVE NIGHTS", album)
 album = ImageGallery([inari, grove, gold, market, evening])
-stopThree = CardHeader("03    The Golden Pavilion", "Circle the pond at Kinkaku-ji. Leave time for the rock garden at Ryoan-ji.")
-stopFour = CardHeader("04    Nishiki Market", "Try yuzu pickles and a rolled omelette. Spend the afternoon in a tea house.")
-stopFive = CardHeader("05    Gion at dusk", "Walk the Kamo River at sunset, then cross into Gion for a final bowl of soba.")
+inari = {src: "asset:kyoto/inari", title: "Fushimi Inari", alt: "Vermilion torii winding up the hill", caption: "Late afternoon", start: stopOne, middle: "16:00  Follow the vermilion gates", easy: "17:00  Kitsune udon near the station", detour: "17:30  Climb to the Yotsutsuji overlook", option: "Hilltop view"}
+stopOne = CardHeader("14:30  Drop bags at Kyoto Station", "Follow the fox statues uphill. Where the gate tunnels fork, either path will bring you back to the same clearing.")
+grove = {src: "asset:kyoto/bamboo", title: "Arashiyama", alt: "A path between tall green bamboo stalks", caption: "First light", start: stopTwo, middle: "09:00  Walk the garden at Tenryu-ji", easy: "10:30  Coffee beside the river", detour: "10:30  Cross the bridge to Iwatayama", option: "Monkey park"}
+stopTwo = CardHeader("08:00  Enter the bamboo grove", "Listen for the stalks knocking together in the wind. Head back along the river before the lunch crowds arrive.")
+gold = {src: "asset:kyoto/gold", title: "Kinkaku-ji", alt: "The Golden Pavilion reflected in the pond", caption: "Morning", start: stopThree, middle: "10:30  Tea in the temple grounds", easy: "11:30  Soba in a nearby noodle shop", detour: "11:30  Find the rock garden at Ryoan-ji", option: "Zen garden"}
+stopThree = CardHeader("09:00  See the Golden Pavilion", "Pause at the first bend in the pond. On a still morning the pavilion appears twice, once in gold and once in water.")
+market = {src: "asset:kyoto/market", title: "Nishiki Market", alt: "Pickles at Nishiki Market", caption: "Lunch", start: stopFour, middle: "11:30  Taste a rolled omelette", easy: "12:30  Settle in for a bowl of ramen", detour: "12:30  Browse the shops on Teramachi", option: "Arcades"}
+stopFour = CardHeader("10:30  Try the yuzu pickles", "Start at the west end of the covered market. Eat at each stall, then follow the awnings east towards the shrine.")
+evening = {src: "asset:kyoto/lanterns", title: "Gion", alt: "Paper lanterns on a Kyoto street at dusk", caption: "After dark", start: stopFive, middle: "18:30  Cross the bridge into Gion", easy: "19:00  A last bowl of soba", detour: "19:00  Lantern walk to Yasaka Shrine", option: "Lantern walk"}
+stopFive = CardHeader("17:30  Walk along the Kamo River", "Watch the lights come on across the water. Cross into Gion at dusk and keep to the public streets.")
 $name = "Alex"
 $email = ""
 $travelers = "2"
@@ -30,7 +28,7 @@ $showDetails = false
 detailsButtons = Buttons([detailsBtn])
 detailsBtn = Button("Trip details", Action([@Set($showDetails, true)]), "tertiary")
 planning = Stack([prefsCard, costs], "row", "m")
-costs = Stack([budgetCard, hotelsCard], "column", "m")
+costs = Stack([budgetCard, hotelsCard, detailsButtons], "column", "m")
 prefsCard = Card([CardHeader("Your preferences", "Set your party size, budget and interests."), prefsForm, savedCallout])
 savedCallout = Callout("success", "Preferences saved", "Your choices are saved for this demo.", $saved)
 prefsForm = Form("prefs", saveButtons, [nameControl, emailControl, travelersControl, budgetControl, interestsControl, seatingControl])
@@ -75,7 +73,7 @@ modalCloseBtn = Button("Close", Action([@Set($showDetails, false)]), "secondary"
 /// Incremental model-style edit applied after the stream completes:
 /// changed statements only (merged by the runtime's edit merge).
 pub const EDIT_PATCH: &str = r##"
-stopTwo = CardHeader("02    Arashiyama   ·   Earlier start", "Head to the grove at 07:00 instead of 08:00 for a quieter walk. Have breakfast by the river.")
+stopTwo = CardHeader("07:00  Enter the bamboo grove", "Earlier start · Go at 07:00 instead of 08:00 for a quieter walk. Listen for the bamboo knocking in the wind.")
 "##;
 
 /// Deterministic host-side answer for the `trip_data` query (stands in for
