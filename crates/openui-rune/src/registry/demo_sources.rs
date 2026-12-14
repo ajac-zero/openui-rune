@@ -29,6 +29,5 @@ pub fn read() -> Vec<(String, String)> {
             "S".into(),
             source("studio/side-a.oui") + "\n" + &source("studio/press.oui"),
         ),
-        ("F".into(), source("functions_program.rs")),
     ]
 }

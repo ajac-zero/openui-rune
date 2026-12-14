@@ -85,20 +85,20 @@ adds one Rune component to show the result of your changes.
 
 Local replay uses simulated tools, not a live model or payment service.
 You can work while the program arrives. **Source** highlights follow-up
-statements. Pause, step and replay work here too, but only the tool-free
-studio can seek backwards. Replaying an act starts it over. The case
+statements. Pause, step and replay work here too, and Source lets you
+scrub any local replay. Replaying an act starts it over. The case
 closes when all three steps have checks. Use **HTTP / SSE** for a real
 stream from the local fixture; the tools still use simulated data.
 
 ## Scenes and keyboard
 
 - **0** Side A · **1** Triage · **2** Refund · **3** Vendor SLA ·
-  **4** Gallery · **5** Travel plan · **6** Host functions.
-  Changing scenes starts that scene's replay. **r** restarts the current
+  **4** Travel plan · **5** Gallery.
+  Each replay reveals the prompt word by word before streaming the answer. **r** restarts the current
   scene; **s** toggles the source pane.
 - **Space** pauses/resumes the replay and **→** steps one chunk
   while it streams — except when a text field has focus, where
-  Space types a space and `0`–`6`/`s`/`r` type too.
+  Space types a space and `0`–`5`/`s`/`r` type too.
 
 ## Gallery scene
 
@@ -295,7 +295,7 @@ labels and PieChart appearance tokens, typed Table formatting, card-block press
 actions, and a windowed-path network test (typing during `/raw`
 transport on the real Runtime, cancel fencing, `/fail` keeps prior UI).
 Demo-level tests cover mid-stream typing, seeking and the vinyl patch
-in Side A, studio/analyst/gallery programs over SSE, mid-stream `0`–`6`/`s`/`r` scene
+in Side A, studio/analyst/gallery programs over SSE, mid-stream `0`–`5`/`s`/`r` scene
 shortcuts (with the focused-field typing guard), gallery
 link/table/list interactions, generated README-claim checks, and the
 narrow-window stacked layout. `tests/host_runtime.rs` pins the
@@ -331,7 +331,7 @@ model chunks ─► openui-lang Stream ─► Runtime (state/forms/queries/actio
   `Runtime::set_field`/`act`), `registry` (honest support classification).
 - `crates/travel-workbench` — the demo host, replay clock, fixture server and
   `openui-replay` CLI. Side A, all three incident acts, Gallery and Travel
-  support replay and HTTP/SSE; Host functions is replay-only.
+  support replay and HTTP/SSE.
 
 ### Extend the renderer
 
@@ -412,8 +412,8 @@ reserved / component / action names and non-uppercase-identifier names
 throwing or unregistered function evaluates to null with a
 `runtime-error` attributed to the prop being evaluated. Registrations
 are per-controller and survive `restart`. The vendored runtime carries
-one local patch for this (see THIRD_PARTY.md); the Host functions demo
-scene (key `6`) is a working keyless example.
+one local patch for this (see THIRD_PARTY.md); see the test fixture in
+`crates/travel-workbench/src/functions_program.rs` for an example.
 
 Prompt generation and data provenance are host APIs in this crate:
 [`prompt::generate_system_prompt`] builds the deterministic system
@@ -482,12 +482,12 @@ classification change; a registry test fails when the block is stale.
 <!-- coverage:generated:start -->
 | Class | Count | Components |
 |---|---|---|
-| Native | 63 | Card(T/A/G/C/R/S/F), CardHeader(T/G/F), TextContent(T/A/G/C/R/S/F), MarkDownRenderer(G), Callout(T/A/G/C/R), TextCallout(G), Image(G), ImageBlock(G), ImageGallery(G), CodeBlock(G), InlineHeader(G), Table(T/A), EditableTable(G/C), BarChart(T/A), LineChart(G), AreaChart(G), RadarChart(G), HorizontalBarChart(G), PieChart(G), RadialChart(G), SingleStackedBarChart(G), ScatterChart(G), Form(T/A/G/C), FormControl(T/A/C/R/S), Label(G), Input(T/A/C/S/F), TextArea(G), Select(T/A/C/R), DatePicker(G), Slider(T/A/S), CheckBoxGroup(T/C), RadioGroup(G), SwitchGroup(T/R), Chips(G), OptionCards(G), Button(T/A/G/C/R/S), Buttons(T/A/G/C/R/S), IconButton(G), Stack(T/A/G/C/R/S/F), Tabs(A/G/C), Accordion(G/C), Steps(G), Carousel(G), Separator(G), TagBlock(G), Tag(G/C), Icon(G/C), EntityList(G), ListBlock(G), ListItem(G), Text(G), BoldText(G), IconText(G), ImageText(G), ImageTextLarge(G), MetricIndicatorInline(A), MetricIndicatorWithStrikethrough(A), SnippetCardBlock(G), OverviewCardBlock(G), ContextCardBlock(G), CompositeCardBlock(G), VisualCardBlock(G), Modal(T/G) |
+| Native | 63 | Card(T/A/G/C/R/S), CardHeader(T/G), TextContent(T/A/G/C/R/S), MarkDownRenderer(G), Callout(T/A/G/C/R), TextCallout(G), Image(G), ImageBlock(G), ImageGallery(G), CodeBlock(G), InlineHeader(G), Table(T/A), EditableTable(G/C), BarChart(T/A), LineChart(G), AreaChart(G), RadarChart(G), HorizontalBarChart(G), PieChart(G), RadialChart(G), SingleStackedBarChart(G), ScatterChart(G), Form(T/A/G/C), FormControl(T/A/C/R/S), Label(G), Input(T/A/C/S), TextArea(G), Select(T/A/C/R), DatePicker(G), Slider(T/A/S), CheckBoxGroup(T/C), RadioGroup(G), SwitchGroup(T/R), Chips(G), OptionCards(G), Button(T/A/G/C/R/S), Buttons(T/A/G/C/R/S), IconButton(G), Stack(T/A/G/C/R/S), Tabs(A/G/C), Accordion(G/C), Steps(G), Carousel(G), Separator(G), TagBlock(G), Tag(G/C), Icon(G/C), EntityList(G), ListBlock(G), ListItem(G), Text(G), BoldText(G), IconText(G), ImageText(G), ImageTextLarge(G), MetricIndicatorInline(A), MetricIndicatorWithStrikethrough(A), SnippetCardBlock(G), OverviewCardBlock(G), ContextCardBlock(G), CompositeCardBlock(G), VisualCardBlock(G), Modal(T/G) |
 | Partial | 0 | — none |
 | Diagnostic | 0 | — none |
 | Via parent | 19 | Col(T/A), Series(T/A/G), Slice(G), ScatterSeries(G), Point(G), SelectItem(T/A/C/R), CheckBoxItem(T/C), RadioItem(G), SwitchItem(T/R), ChipItem(G), OptionCard(G), TabItem(A/G/C), AccordionItem(G/C), StepsItem(G), SnippetCardItem(G), OverviewCardItem(G), ContextCardItem(G), CompositeCardItem(G), VisualCardItem(G) |
 
-Scene suffixes (generated from demo sources): (S) Side A, (A) Analyst, (R) Refund, (C) Contract, (G) Gallery, (T) Travel, (F) Host functions. No suffix means no example uses this component. Host extensions are not counted in the stock catalog.
+Scene suffixes (generated from demo sources): (S) Side A, (A) Analyst, (R) Refund, (C) Contract, (G) Gallery, (T) Travel. No suffix means no example uses this component. Host extensions are not counted in the stock catalog.
 
 Partial gaps (verbatim from `registry.rs` notes):
 <!-- coverage:generated:end -->
@@ -588,11 +588,8 @@ right-click → Open or approval under System Settings → Privacy & Security.
   `validateChatLibrary` codes). Required-before-optional ordering is
   reported as warnings only (`validate::param_order_warnings`):
   upstream's own catalog violates it (e.g. `SwitchItem`).
-- The Host functions scene is replay-only: it registers its functions
-  on the replay controller, so a network-fed document using the same
-  custom functions needs the host to build its controller with
-  `Controller::with_library` + `register_function` itself (the
-  fixture server has no route for this scene).
+- Hosts using custom functions must build their controller with
+  `Controller::with_library` and call `register_function`.
 - The legacy `Controller::resolve_fetches` signature cannot name the
   host's available tools, so its `tool-not-found` hint is empty;
   `resolve_pending`/`complete_fetch` carry the real list.
@@ -638,7 +635,7 @@ app wake pending at steady state the loop has nothing to turn on —
 locked-vs-unlocked CPU on a real Mac is still the deciding check.
 
 While the replay streams, **Space** pauses/resumes it, **→** steps one
-chunk, **`0`–`6`** switch scene (studio/analyst/refund/contract/gallery/travel/functions), **`s`** toggles the source pane, and **`r`** restarts the
+chunk, **`0`–`5`** switch scene (studio/analyst/refund/contract/travel/gallery), **`s`** toggles the source pane, and **`r`** restarts the
 current replay (also header buttons) — only for keys the focused control
 does not handle: typing Space into a text field still types a space
 (`space_types_in_focused_field_and_only_pauses_when_unfocused`).

@@ -746,7 +746,7 @@ pub fn coverage_markdown_with_scenes(scenes: &[(&str, &str)]) -> String {
     }
     if !scenes.is_empty() {
         out.push_str(
-            "\nScene suffixes (generated from demo sources): (S) Side A, (A) Analyst, (R) Refund, (C) Contract, (G) Gallery, (T) Travel, (F) Host functions. No suffix means no example uses this component. Host extensions are not counted in the stock catalog.\n",
+            "\nScene suffixes (generated from demo sources): (S) Side A, (A) Analyst, (R) Refund, (C) Contract, (G) Gallery, (T) Travel. No suffix means no example uses this component. Host extensions are not counted in the stock catalog.\n",
         );
     }
     out.push_str("\nPartial gaps (verbatim from `registry.rs` notes):\n\n");

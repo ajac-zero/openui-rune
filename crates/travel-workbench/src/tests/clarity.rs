@@ -807,7 +807,6 @@ fn inspector_is_common_and_closed_by_default() {
         DemoScene::Refund,
         DemoScene::Contract,
         DemoScene::Gallery,
-        DemoScene::Functions,
         DemoScene::Travel,
     ] {
         let mut s = init();
@@ -1272,14 +1271,12 @@ fn shared_header_is_stable_with_correct_active_state_everywhere() {
         (DemoScene::Contract, "scene-analyst"),
         (DemoScene::Gallery, "scene-gallery"),
         (DemoScene::Travel, "scene-travel"),
-        (DemoScene::Functions, "scene-functions"),
     ];
     let nav_keys = [
         "scene-studio",
         "scene-analyst",
-        "scene-gallery",
         "scene-travel",
-        "scene-functions",
+        "scene-gallery",
     ];
     for size in [(1240.0, 800.0), (700.0, 800.0), (520.0, 800.0)] {
         let mut reference: Option<[f64; 4]> = None;
@@ -1306,6 +1303,10 @@ fn shared_header_is_stable_with_correct_active_state_everywhere() {
             assert!(
                 find_key(&tree, "demo-footer").is_none(),
                 "{scene:?}@{size:?}: no footer strip"
+            );
+            assert!(find_by_key(&tree, "scene-functions").is_none());
+            assert!(
+                bounds_by_key(&tree, "scene-travel")[0] < bounds_by_key(&tree, "scene-gallery")[0]
             );
             for key in nav_keys {
                 assert!(
@@ -1572,7 +1573,6 @@ fn scrubber_drag_click_and_keyboard_seek_in_every_scene_family() {
         DemoScene::Analyst,
         DemoScene::Gallery,
         DemoScene::Travel,
-        DemoScene::Functions,
     ] {
         let mut rt = complete_runtime(scene, (1240.0, 800.0));
         rt.poll = Some(poll);

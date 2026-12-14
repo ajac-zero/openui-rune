@@ -358,19 +358,21 @@ pub fn body(s: &State, w: f32, h: f32) -> (El, Vec<El>, Option<String>) {
     };
     let tint = accent(s.scene);
     let pal = skin(tint);
-    let (doc, layer) = render_with(s, stage, &pal, &|node, key| {
-        let inner = match node.name.as_str() {
-            "LatencyTrace" => trace::view(node, key, s.probe, column, short),
-            "RefundReceipt" => paper::receipt(node, key, column),
-            "ReviewSeal" => paper::review(node, key, column, s),
-            _ => return None,
-        };
-        Some(inner.key(key.to_owned()))
-    });
+    let scroll = col()
+        .key(format!("case/{}", s.scene.key()))
+        .w_full()
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .min_h(0.)
+        .items_center()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
     // Task route, prompt, beat checklist and case summary are app
     // content: they scroll with the generated app. The Source dock
     // lives in the shared shell beside this body, never inside it.
-    let mut body = col().w(full).gap(pad).py(pad).child(route(s, full)).child(
+    let mut body = col().w(full).gap(pad).py(pad).child(
         row()
             .w_full()
             .center_y()
@@ -378,7 +380,7 @@ pub fn body(s: &State, w: f32, h: f32) -> (El, Vec<El>, Option<String>) {
             .child(icon("sparkles", 19., tint))
             .child(
                 label(
-                    s.scene.prompt_line(),
+                    s.visible_prompt(),
                     if w < 800. { 17. } else { 22. },
                     620.,
                     pal.t.text,
@@ -389,6 +391,19 @@ pub fn body(s: &State, w: f32, h: f32) -> (El, Vec<El>, Option<String>) {
                 .wrap(),
             ),
     );
+    if s.introducing() {
+        return (scroll.child(body), Vec::new(), None);
+    }
+    body = body.child(route(s, full));
+    let (doc, layer) = render_with(s, stage, &pal, &|node, key| {
+        let inner = match node.name.as_str() {
+            "LatencyTrace" => trace::view(node, key, s.probe, column, short),
+            "RefundReceipt" => paper::receipt(node, key, column),
+            "ReviewSeal" => paper::review(node, key, column, s),
+            _ => return None,
+        };
+        Some(inner.key(key.to_owned()))
+    });
     if let Some(beats) = desk_beats(s) {
         body = body.child(beats);
     }
@@ -407,18 +422,7 @@ pub fn body(s: &State, w: f32, h: f32) -> (El, Vec<El>, Option<String>) {
         .gap(20.)
         .child(col().key("generated-pane").w(stage).min_w(0.).child(doc));
     body = body.child(content);
-    let scroll = col()
-        .key(format!("case/{}", s.scene.key()))
-        .w_full()
-        .grow(1.)
-        .shrink()
-        .min_w(0.)
-        .min_h(0.)
-        .items_center()
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(body);
+    let scroll = scroll.child(body);
     (scroll, layer, Some(desk_hint(s)))
 }
 

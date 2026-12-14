@@ -3,8 +3,7 @@
 // synchronous functions and registers their implementations on the
 // controller. The model-facing program calls them like built-ins;
 // typing in the bound Input re-evaluates `@WordCount` live. This
-// scene is replay-only (the fixture server has no route for it);
-// any other scene keeps the bundled library unchanged.
+// example is a test fixture, not a navigable scene.
 
 use std::sync::Arc;
 
@@ -56,7 +55,7 @@ pub fn controller() -> openui_rune::Controller {
     c
 }
 
-/// Main streamed program for the functions scene (key `6`).
+/// Test program exercising host functions.
 pub const FUNCTIONS_PROGRAM: &str = r#"
 $sentence = "OpenUI functions run on the host"
 $done = 3
@@ -98,5 +97,7 @@ mod tests {
             "word count of the default sentence: {json}"
         );
         assert!(json.contains("179.9"), "list maths over @Round: {json}");
+        c.apply_edit(FUNCTIONS_EDIT_PATCH);
+        assert!(format!("{:?}", c.tree()).contains("100.0%"));
     }
 }

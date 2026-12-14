@@ -175,3 +175,74 @@ fn partial_statements_never_flash_success_before_an_action() {
         }
     }
 }
+
+#[test]
+fn prompt_precedes_answer_in_every_scene() {
+    for scene in DemoScene::all() {
+        let mut state = init();
+        switch_scene(&mut state, scene);
+        let mut rt = mounted(state, false);
+        let line = scene.prompt_line();
+        let mut seen = Vec::new();
+        let mut elapsed = 0.;
+        let mut full_at = None;
+        for _ in 0..90 {
+            if rt.state.sent > 0 {
+                break;
+            }
+            let prompt = rt.state.visible_prompt();
+            assert!(line.starts_with(prompt) && !prompt.is_empty());
+            assert!(has_label(&rt, |name| name == prompt), "{scene:?}: {prompt}");
+            let tree = rt.accessibility_json();
+            for key in ["task-hint", "generated-pane", "empty-state"] {
+                assert!(find_by_key(&tree, key).is_none(), "{scene:?} leaked {key}");
+            }
+            assert!(rt.state.ui.controller.tree().is_none());
+            if prompt == line {
+                full_at.get_or_insert(elapsed);
+            }
+            if seen.last() != Some(&prompt) {
+                seen.push(prompt);
+            }
+            rt.frame(FRAME);
+            elapsed += FRAME;
+        }
+        assert_eq!(
+            seen.len(),
+            line.split_whitespace().count(),
+            "{scene:?}: {seen:?}"
+        );
+        assert!(
+            rt.state.sent > 0 && elapsed < 1.1,
+            "{scene:?} took {elapsed}"
+        );
+        assert!(elapsed - full_at.unwrap() >= 0.19);
+        assert_eq!(rt.state.visible_prompt(), line);
+    }
+}
+
+#[test]
+fn prompt_restart_pause_switch_and_manual_override() {
+    let mut s = init();
+    assert!(s.introducing());
+    poll_step(&mut s, 0.);
+    poll_step(&mut s, 0.15);
+    let prefix = s.visible_prompt();
+    assert!(toggle_pause(&mut s));
+    poll_step(&mut s, 5.);
+    assert_eq!(prefix, s.visible_prompt());
+    assert_eq!(s.sent, 0);
+    assert!(toggle_pause(&mut s));
+    poll_step(&mut s, 5.1);
+    assert!(s.visible_prompt().len() > prefix.len());
+    switch_scene(&mut s, DemoScene::Travel);
+    assert_eq!(s.visible_prompt(), "“Plan");
+    assert!(toggle_pause(&mut s));
+    assert!(step_once(&mut s));
+    assert!(!s.introducing() && s.sent > 0);
+    restart(&mut s);
+    assert!(s.introducing());
+    seek_to(&mut s, 0);
+    assert!(!s.introducing());
+    assert_eq!(s.visible_prompt(), s.scene.prompt_line());
+}

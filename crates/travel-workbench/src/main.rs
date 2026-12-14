@@ -5,6 +5,7 @@
 mod analyst_program;
 mod contract_program;
 mod desk;
+#[cfg(test)]
 mod functions_program;
 mod gallery_program;
 mod program;
@@ -44,22 +45,20 @@ enum DemoScene {
     Analyst,
     Contract,
     Refund,
-    Gallery,
     Travel,
-    Functions,
+    Gallery,
 }
 
 impl DemoScene {
     #[allow(dead_code)] // exercised by the stream tests
-    fn all() -> [DemoScene; 7] {
+    fn all() -> [DemoScene; 6] {
         [
             DemoScene::Studio,
             DemoScene::Analyst,
             DemoScene::Contract,
             DemoScene::Refund,
-            DemoScene::Gallery,
             DemoScene::Travel,
-            DemoScene::Functions,
+            DemoScene::Gallery,
         ]
     }
     fn program(self) -> &'static str {
@@ -70,7 +69,6 @@ impl DemoScene {
             DemoScene::Refund => refund_program::REFUND_PROGRAM,
             DemoScene::Gallery => gallery_program::GALLERY_PROGRAM,
             DemoScene::Travel => program::PROGRAM,
-            DemoScene::Functions => functions_program::FUNCTIONS_PROGRAM,
         }
     }
     fn edit_patch(self) -> &'static str {
@@ -81,7 +79,6 @@ impl DemoScene {
             DemoScene::Refund => refund_program::REFUND_EDIT_PATCH,
             DemoScene::Gallery => gallery_program::GALLERY_EDIT_PATCH,
             DemoScene::Travel => program::EDIT_PATCH,
-            DemoScene::Functions => functions_program::FUNCTIONS_EDIT_PATCH,
         }
     }
     fn key(self) -> &'static str {
@@ -92,10 +89,9 @@ impl DemoScene {
             DemoScene::Refund => "scene-refund",
             DemoScene::Gallery => "scene-gallery",
             DemoScene::Travel => "scene-travel",
-            DemoScene::Functions => "scene-functions",
         }
     }
-    /// The user prompt this scene answers, shown in the header so the
+    /// The user prompt this scene answers, shown above the answer so the
     /// prompt → answer → interaction → update arc reads at a glance.
     fn prompt_line(self) -> &'static str {
         match self {
@@ -103,9 +99,8 @@ impl DemoScene {
             DemoScene::Analyst => "Why did checkout latency spike after the deploy?",
             DemoScene::Contract => "What should change in Northwind’s retry agreement?",
             DemoScene::Refund => "Reverse the duplicate charge on order #4821.",
-            DemoScene::Gallery => "Component gallery \u{2014} developer showcase",
+            DemoScene::Gallery => "Show me the available UI components.",
             DemoScene::Travel => "\u{201c}Plan five nights in Kyoto.\u{201d}",
-            DemoScene::Functions => "Custom functions registered by the host app",
         }
     }
     /// Sidebar story titles for the three INC-2048 acts.
@@ -137,7 +132,6 @@ impl DemoScene {
             DemoScene::Refund => "Approve $84.50 refund",
             DemoScene::Gallery => "Save gallery picks",
             DemoScene::Travel => "Save preferences",
-            DemoScene::Functions => "Save preferences",
         }
     }
     /// Host tool names offered while this scene is live (the
@@ -150,7 +144,6 @@ impl DemoScene {
             DemoScene::Refund => refund_program::REFUND_TOOLS,
             DemoScene::Gallery => &[],
             DemoScene::Travel => &["trip_data"],
-            DemoScene::Functions => &[],
         }
     }
     /// Default fixture endpoint path for this scene (loopback demo).
@@ -162,8 +155,6 @@ impl DemoScene {
             DemoScene::Refund => "/refund/sse",
             DemoScene::Gallery => "/gallery/sse",
             DemoScene::Travel => "/sse",
-            // Replay-only scene: no fixture-server route.
-            DemoScene::Functions => "/sse",
         }
     }
 }
@@ -177,6 +168,9 @@ pub struct State {
     scene: DemoScene,
     phase: Phase,
     sent: usize,
+    /// Replay lead-in: number of words revealed. Zero primes the first
+    /// deadline on the next poll; the first word is visible immediately.
+    prompt_words: Option<usize>,
     next_at: f64,
     edit_at: f64,
     last_event: String,
@@ -259,6 +253,7 @@ impl Default for State {
             scene: DemoScene::default(),
             phase: Phase::Idle,
             sent: 0,
+            prompt_words: None,
             next_at: 0.0,
             edit_at: 0.0,
             last_event: String::new(),
@@ -295,6 +290,46 @@ impl Default for State {
 }
 
 impl State {
+    fn introducing(&self) -> bool {
+        self.prompt_words.is_some()
+            && matches!(self.phase, Phase::Streaming | Phase::Held)
+            && self.mode == Mode::Replay
+    }
+
+    fn visible_prompt(&self) -> &'static str {
+        let line = self.scene.prompt_line();
+        if !self.introducing() {
+            return line;
+        }
+        let words = self.prompt_words.unwrap_or_default().max(1);
+        // Slice the original string only at word boundaries, preserving
+        // punctuation and Unicode, including curly quotes and apostrophes.
+        line.match_indices(char::is_whitespace)
+            .nth(words - 1)
+            .map_or(line, |(end, _)| &line[..end])
+    }
+
+    /// Share the replay clock and its pause/wake behavior. No program
+    /// bytes are consumed until the full question has had a reading beat.
+    fn advance_prompt(&mut self, now: f64) -> bool {
+        let Some(shown) = self.prompt_words else {
+            return false;
+        };
+        let count = self.scene.prompt_line().split_whitespace().count();
+        if shown >= count {
+            self.prompt_words = None;
+            return false;
+        }
+        self.prompt_words = Some(shown + 1);
+        self.next_at = now
+            + if shown + 1 == count {
+                0.20
+            } else {
+                (0.72 / (count - 1) as f64).clamp(0.065, 0.125)
+            };
+        true
+    }
+
     /// The OpenUI source this scene's replay streams.
     fn source(&self) -> &'static str {
         self.scene.program()
@@ -545,6 +580,7 @@ fn seek_to(state: &mut State, target: usize) {
     if state.mode != Mode::Replay {
         return;
     }
+    state.prompt_words = None;
     // Fence pending mutations first: a scrub abandons the timeline
     // position the user action was taken at, so its result must
     // never land afterwards as a stale success (and the deferred
@@ -640,6 +676,7 @@ fn push_up_to(state: &mut State, target: usize) {
     if target <= state.sent {
         return;
     }
+    state.prompt_words = None;
     let last = target >= source.len();
     let chunk = &source[state.sent..target];
     state.ui.controller.push_chunk(chunk, last);
@@ -650,13 +687,12 @@ fn push_up_to(state: &mut State, target: usize) {
     }
 }
 
-/// The showcases add native leaves; Functions adds host-registered functions.
+/// The showcases add native leaves.
 /// Preserve the host policy for both replay and network replacements.
 fn scene_controller(scene: DemoScene, policy: Policy) -> Controller {
     let mut c = match scene {
         DemoScene::Studio => studio::controller(),
         DemoScene::Analyst | DemoScene::Refund | DemoScene::Contract => desk::controller(),
-        DemoScene::Functions => functions_program::controller(),
         _ => Controller::new(),
     };
     *c.policy_mut() = policy;
@@ -683,6 +719,7 @@ fn restart(state: &mut State) {
         ..OpenUiState::new()
     };
     state.sent = 0;
+    state.prompt_words = Some(0);
     state.phase = Phase::Streaming;
     state.next_at = 0.0;
     state.last_event = String::new();
@@ -714,9 +751,9 @@ fn restart(state: &mut State) {
     }
 }
 
-/// Switch the bundled demo program (navigation or keys 0–6):
+/// Switch the bundled demo program (navigation or keys 0–5):
 /// the current document is discarded (drafts are per-scene) and the
-/// new program starts streaming immediately, keyless as always.
+/// new program starts with its prompt, keyless as always.
 fn switch_scene(state: &mut State, scene: DemoScene) {
     let default_endpoint = |sc: DemoScene| format!("http://127.0.0.1:18765{}", sc.endpoint_path());
     if state.endpoint.text == default_endpoint(state.scene) {
@@ -749,6 +786,7 @@ fn endpoint_format(url: &str) -> StreamFormat {
 /// usable UI. Any credential comes from the host's local environment
 /// (`OPENUI_STREAM_AUTH`) and is never displayed.
 fn connect(state: &mut State) {
+    state.prompt_words = None;
     if let Some(h) = state.transport.take() {
         h.cancel();
     }
@@ -1117,8 +1155,8 @@ fn step_once(state: &mut State) -> bool {
 }
 
 /// Keyboard-first stream control, all mid-stream safe: `Space`
-/// pause/resume, `→` step one chunk, `0`–`6` switch scene (Side A / Act 1 Analyst /
-/// Act 2 Refund / Act 3 Contract / Gallery / Travel / Functions, restarting that program's
+/// pause/resume, `→` step one chunk, `0`–`5` switch scene (Side A / Act 1 Analyst /
+/// Act 2 Refund / Act 3 Contract / Travel / Gallery, restarting that program's
 /// keyless replay), `s` toggles the source pane, `r` restart the
 /// current replay. App-level keys only arrive here when no focused
 /// control consumed them (a focused text field eats printable keys
@@ -1161,15 +1199,11 @@ fn on_key(state: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
             true
         }
         rune::Key::Text(t) if t == "4" => {
-            switch_scene(state, DemoScene::Gallery);
-            true
-        }
-        rune::Key::Text(t) if t == "5" => {
             switch_scene(state, DemoScene::Travel);
             true
         }
-        rune::Key::Text(t) if t == "6" => {
-            switch_scene(state, DemoScene::Functions);
+        rune::Key::Text(t) if t == "5" => {
+            switch_scene(state, DemoScene::Gallery);
             true
         }
         rune::Key::Text(t) if t == "s" || t == "S" => {
@@ -1220,7 +1254,10 @@ fn poll(state: &mut State, t: f64, tx: &mut Tx) -> bool {
     // lands at its end follows again) so the follow state never
     // leaks from a detached offset in the previous run. Other
     // scenes keep their existing scroll behavior.
-    if state.scene == DemoScene::Gallery && state.pane_scroll_seq != state.net_gen {
+    if state.scene == DemoScene::Gallery
+        && !state.introducing()
+        && state.pane_scroll_seq != state.net_gen
+    {
         state.pane_scroll_seq = state.net_gen;
         tx.scroll_to_bottom_instant("generated-pane");
     }
@@ -1256,6 +1293,9 @@ fn poll_step(state: &mut State, t: f64) -> bool {
         Phase::Streaming => {
             if t < state.next_at {
                 return assets_changed;
+            }
+            if state.advance_prompt(t) {
+                return true;
             }
             // Give the album fields time to be used while the controls
             // below them are still arriving. Other demos keep their cadence.
@@ -1484,7 +1524,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     )
 }
 
-/// Body for the developer scenes (Gallery, Travel, Functions): the
+/// Body for the developer scenes (Travel, Gallery): the
 /// scene prompt and the scrolling generated pane. Navigation and
 /// the Source toggle live in the shared shell header now; there is
 /// no second sidebar or prompt-bar navigation system.
@@ -1501,13 +1541,31 @@ fn generic_body(state: &State, w: f32, dark: bool) -> (El, Vec<El>, Option<Strin
         .radius(12.0)
         .fill(t.card)
         .child(
-            text(state.scene.prompt_line())
+            text(state.visible_prompt())
                 .font(type_::BODY)
                 .color(t.text)
                 .grow(1.0)
                 .wrap()
                 .key("scene-prompt"),
         );
+
+    let body = col()
+        .key("main-stage")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .px(16.0)
+        .py(12.0)
+        .child(prompt_bar);
+    if state.introducing()
+        || (state.mode == Mode::Replay
+            && state.phase == Phase::Streaming
+            && ui.controller.tree().is_none())
+    {
+        return (body, Vec::new(), None);
+    }
 
     // Generated native UI (modal layers mount at the app root).
     // The renderer receives the pane's real width so horizontal
@@ -1551,16 +1609,7 @@ fn generic_body(state: &State, w: f32, dark: bool) -> (El, Vec<El>, Option<Strin
     } else {
         format!("press \u{201c}{}\u{201d}", state.scene.save_label())
     };
-    let body = col()
-        .key("main-stage")
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .min_h(0.0)
-        .gap(8.0)
-        .px(16.0)
-        .py(12.0)
-        .child(prompt_bar)
+    let body = body
         .child(
             showcase::label(hint.clone(), 12., 520., t.text_secondary)
                 .key("task-hint")
@@ -1579,7 +1628,7 @@ fn init() -> State {
     // their hosts in Policy::image_hosts.
     st.ui.controller.policy_mut().allow_loopback_images = true;
     st.phase = Phase::Streaming;
-    st.next_at = 0.4;
+    st.prompt_words = Some(0);
     // Host selects the initial endpoint via CLI (--url) or environment
     // (OPENUI_STREAM_URL); the header field stays editable either way.
     let args: Vec<String> = std::env::args().collect();
@@ -1595,7 +1644,6 @@ fn init() -> State {
                 "contract" => DemoScene::Contract,
                 "refund" => DemoScene::Refund,
                 "gallery" => DemoScene::Gallery,
-                "functions" => DemoScene::Functions,
                 _ => DemoScene::Travel,
             };
             i += 2;
@@ -1603,11 +1651,7 @@ fn init() -> State {
             i += 1;
         }
     }
-    if st.scene == DemoScene::Studio {
-        st.next_at = 0.12;
-    }
-    if matches!(st.scene, DemoScene::Studio | DemoScene::Functions) || st.scene.act_step().is_some()
-    {
+    if st.scene == DemoScene::Studio || st.scene.act_step().is_some() {
         let policy = st.ui.controller.policy().clone();
         st.ui.controller = scene_controller(st.scene, policy);
     }
@@ -2214,12 +2258,19 @@ mod tests {
         let mut rt = replay_runtime();
         rt.on_key = Some(on_key);
         rt.frame(0.0);
-        for _ in 0..5 {
+        // Wait for a real program chunk, not an arbitrary number of
+        // wakes: the prompt now has its own replay ticks.
+        for _ in 0..120 {
+            if rt.state.sent > 0 {
+                break;
+            }
             let wait = rt.next_wake().expect("travel stream waking");
             rt.frame(wait.as_secs_f64());
         }
         assert!(
-            rt.state.sent > 0 && rt.state.scene == DemoScene::Travel,
+            rt.state.sent > 0
+                && rt.state.sent < program::PROGRAM.len()
+                && rt.state.scene == DemoScene::Travel,
             "travel streaming mid-flight ({} bytes)",
             rt.state.sent
         );
@@ -4225,16 +4276,16 @@ mod tests {
         );
     }
 
-    /// Key `4` switches to the gallery mid-stream and the gallery
+    /// Key `5` switches to the gallery mid-stream and the gallery
     /// replay then completes hands-off (including its model edit),
     /// resting with no wake pending.
     #[test]
-    fn gallery_replay_completes_hands_off_via_key4() {
+    fn gallery_replay_completes_hands_off_via_key5() {
         let mut rt = replay_runtime();
         rt.on_key = Some(on_key);
         rt.frame(0.0);
-        press(&mut rt, rune::Key::Text("4".into()));
-        assert_eq!(rt.state.scene, DemoScene::Gallery, "`4` switched scene");
+        press(&mut rt, rune::Key::Text("5".into()));
+        assert_eq!(rt.state.scene, DemoScene::Gallery, "`5` switched scene");
         assert_eq!(rt.state.phase, Phase::Streaming);
         let frames = run_hands_off(&mut rt, 8000);
         assert!(frames > 10, "gallery replay frames by itself: {frames}");
@@ -4335,11 +4386,11 @@ mod tests {
         );
         rt.update(|_: &mut State, tx: &mut Tx| tx.blur());
         rt.frame(1.0 / 60.0);
-        press(&mut rt, rune::Key::Text("5".into()));
+        press(&mut rt, rune::Key::Text("4".into()));
         assert_eq!(
             rt.state.scene,
             DemoScene::Travel,
-            "unfocused `5` switches scene"
+            "unfocused `4` switches scene"
         );
     }
 

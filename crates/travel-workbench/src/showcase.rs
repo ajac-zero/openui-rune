@@ -195,7 +195,6 @@ pub fn header(s: &State, w: f32, accent: Color, inset: f32, short: bool) -> El {
     let on_studio = s.scene == DemoScene::Studio;
     let on_gallery = s.scene == DemoScene::Gallery;
     let on_travel = s.scene == DemoScene::Travel;
-    let on_functions = s.scene == DemoScene::Functions;
     bar.child(el().grow(1.))
         .child(
             tool(
@@ -224,6 +223,12 @@ pub fn header(s: &State, w: f32, accent: Color, inset: f32, short: bool) -> El {
             .focus_selected(desk),
         )
         .child(
+            tool("scene-travel", "Travel", "plane", on_travel, compact, |s| {
+                switch_scene(s, DemoScene::Travel)
+            })
+            .focus_selected(on_travel),
+        )
+        .child(
             tool(
                 "scene-gallery",
                 "Gallery",
@@ -233,23 +238,6 @@ pub fn header(s: &State, w: f32, accent: Color, inset: f32, short: bool) -> El {
                 |s| switch_scene(s, DemoScene::Gallery),
             )
             .focus_selected(on_gallery),
-        )
-        .child(
-            tool("scene-travel", "Travel", "plane", on_travel, compact, |s| {
-                switch_scene(s, DemoScene::Travel)
-            })
-            .focus_selected(on_travel),
-        )
-        .child(
-            tool(
-                "scene-functions",
-                "Functions",
-                "braces",
-                on_functions,
-                compact,
-                |s| switch_scene(s, DemoScene::Functions),
-            )
-            .focus_selected(on_functions),
         )
         .child(el().grow(1.))
         // Conditional failure indicator: only present while a

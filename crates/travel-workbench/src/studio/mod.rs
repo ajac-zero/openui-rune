@@ -162,6 +162,43 @@ pub fn body(s: &State, w: f32, h: f32) -> (El, Vec<El>, Option<String>) {
         stage_w
     };
     let side = available.min((h - 242.).clamp(330., 570.));
+    let mut prompt = row()
+        .gap(10.)
+        .w_full()
+        .min_h(30.)
+        .center_y()
+        .child(icon("sparkles", 18., accent))
+        .child(
+            label(
+                s.visible_prompt(),
+                if w > 800. { 20. } else { 16. },
+                530.,
+                pal.t.text,
+            )
+            .key("scene-prompt")
+            .grow(1.)
+            .min_w(0.)
+            .wrap(),
+        );
+    let scroll = col()
+        .key("side-a")
+        .w_full()
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .min_h(0.)
+        .items_center()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    // Task guidance lives in the app area, under the prompt.
+    let content = col()
+        .w(full)
+        .py(if short { 9. } else { 22. })
+        .gap(if short { 9. } else { 18. });
+    if s.introducing() {
+        return (scroll.child(content.child(prompt)), Vec::new(), None);
+    }
     let first_cover = std::cell::OnceCell::new();
     let (doc, layer) = render_with(s, stage_w, &pal, &|node, key| {
         if node.name != "RecordSleeve" {
@@ -171,32 +208,10 @@ pub fn body(s: &State, w: f32, h: f32) -> (El, Vec<El>, Option<String>) {
         first_cover.get_or_init(|| cover);
         Some(preview)
     });
-    let mut prompt = row()
-        .gap(10.)
-        .w_full()
-        .min_h(30.)
-        .center_y()
-        .child(icon("sparkles", 18., accent))
-        .child(
-            label(
-                s.scene.prompt_line(),
-                if w > 800. { 20. } else { 16. },
-                530.,
-                pal.t.text,
-            )
-            .grow(1.)
-            .min_w(0.)
-            .wrap(),
-        );
     if let Some(cover) = first_cover.into_inner() {
         prompt = prompt.child(s.studio.export.button(cover, w < 650.));
     }
-    // Task guidance lives in the app area, under the prompt.
-    let mut content = col()
-        .w(full)
-        .py(if short { 9. } else { 22. })
-        .gap(if short { 9. } else { 18. })
-        .child(prompt);
+    let mut content = content.child(prompt);
     if let Some(h) = hint(s) {
         content = content.child(
             label(h, 12., 540., pal.t.text_secondary)
@@ -209,18 +224,7 @@ pub fn body(s: &State, w: f32, h: f32) -> (El, Vec<El>, Option<String>) {
     content = content.child(doc);
     // The generated app scrolls on its own; the Source dock lives
     // in the shared shell beside this body, never inside it.
-    let scroll = col()
-        .key("side-a")
-        .w_full()
-        .grow(1.)
-        .shrink()
-        .min_w(0.)
-        .min_h(0.)
-        .items_center()
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(content);
+    let scroll = scroll.child(content);
     (scroll, layer, hint(s))
 }
 
