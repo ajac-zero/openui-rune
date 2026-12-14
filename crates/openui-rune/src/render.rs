@@ -3290,6 +3290,21 @@ fn render_editable_table<S: HostState + 'static>(
             } else {
                 1
             };
+            // One vertical rhythm for every cell kind: BODY text
+            // lays out at a 16pt line pitch (measured caret height
+            // and line pitch agree), so a single-line cell is
+            // 16 + 2*8 = 32pt tall with 8pt vertical padding and
+            // the caret sits centered, matching the select trigger.
+            // Padding insets the text_input's own glyphs (the
+            // standalone Input field does the same with .py(9));
+            // centering the element in its row would not move
+            // glyphs inside a fixed-height box. Multiline cells
+            // stay top-aligned multi-line editors: same 8pt inset,
+            // height grows per estimated line so the last line
+            // keeps its bottom padding instead of clipping.
+            const CELL_H: f32 = 32.0;
+            const CELL_PAD_Y: f32 = 8.0;
+            const CELL_LINE: f32 = 16.0;
             let mut inp = text_input(edit, type_::BODY)
                 .key(cellkey.clone())
                 .label(format!("{rid} column {ci}"))
@@ -3298,10 +3313,11 @@ fn render_editable_table<S: HostState + 'static>(
                 .shrink()
                 .min_w(0.0)
                 .h(if is_text_col {
-                    (est_lines as f32 * 20.0 + 12.0).max(32.0)
+                    (est_lines as f32 * CELL_LINE + 2.0 * CELL_PAD_Y).max(CELL_H)
                 } else {
-                    30.0
+                    CELL_H
                 })
+                .py(CELL_PAD_Y)
                 .px(6.0)
                 .radius(6.0)
                 .fill(pal.t.control_off)
@@ -3361,7 +3377,7 @@ fn render_editable_table<S: HostState + 'static>(
                     .label(format!("{rid} column {ci} select"))
                     .focusable(true)
                     .w_full()
-                    .h(30.0)
+                    .h(CELL_H)
                     .px(8.0)
                     .center_y()
                     .radius(6.0)

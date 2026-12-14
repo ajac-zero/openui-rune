@@ -2039,6 +2039,22 @@ fn scene_network(s: &mut State) {
 /// loaded + blocked + missing images, icons, a real DatePicker
 /// calendar, and an EditableTable. Image URLs point at the loopback
 /// fixture server (OPENUI_SHOWCASE_IMG overrides the base URL).
+/// Capture-only: an EditableTable whose string column holds long
+/// prose, so multiline cell layout can be eyeballed (top-aligned
+/// wrapping with balanced vertical padding, no clipped last line).
+fn scene_table_prose(s: &mut State) {
+    s.scene = DemoScene::Gallery;
+    restart(s);
+    s.phase = Phase::Done;
+    let prog = r#"
+root = Stack([et])
+et = EditableTable("rows", [{header: "City", type: "string"}, {header: "Notes", type: "string"}, {header: "Nights", type: "number"}, {header: "Day", type: "date"}, {header: "Tier", type: "select", options: [{value: "basic", label: "Basic"}, {value: "plus", label: "Plus"}]}], [{id: "r1", values: ["Kyoto", "A long prose note that wraps across several lines in a narrow cell and keeps editing in place", 3, "2026-04-15", "basic"]}])
+"#;
+    s.ui.controller.set_source(prog, true);
+    s.ui.sync_edits();
+    resolve(s);
+}
+
 fn scene_showcase(s: &mut State) {
     restart(s);
     s.phase = Phase::Done;
@@ -2083,6 +2099,7 @@ fn main() {
             ("modal", scene_modal as fn(&mut State)),
             ("network", scene_network as fn(&mut State)),
             ("showcase", scene_showcase as fn(&mut State)),
+            ("table-prose", scene_table_prose as fn(&mut State)),
             (
                 "analyst-streaming",
                 scene_analyst_streaming as fn(&mut State),

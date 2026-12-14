@@ -1749,3 +1749,142 @@ cardB = Card([CardHeader("Right card", "second column"), TextContent("Short.", "
         "narrow: no horizontal overflow: {b:?}"
     );
 }
+
+/// EditableTable cells share one vertical rhythm: short text,
+/// number, date and select cells have the same height and their
+/// glyphs/caret sit inset from both edges (not against the top),
+/// while multiline prose stays a top-aligned wrapping editor whose
+/// last line keeps its bottom inset. Measured on the focused
+/// field's caret geometry, not just outer boxes.
+#[test]
+fn editable_table_cells_share_vertical_rhythm() {
+    let prog = r#"
+root = Stack([et])
+et = EditableTable("rows", [{header: "City", type: "string"}, {header: "Notes", type: "string"}, {header: "Nights", type: "number"}, {header: "Day", type: "date"}, {header: "Tier", type: "select", options: [{value: "basic", label: "Basic"}, {value: "plus", label: "Plus"}]}], [{id: "r1", values: ["Kyoto", "A long prose note that wraps across several lines in a narrow cell and keeps editing in place", 3, "2026-04-15", "basic"]}])
+"#;
+    let mut rt = app_with(prog);
+
+    fn cell(rt: &Runtime<App>, frag: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key
+                        .as_ref()
+                        .is_some_and(|k| k.contains(frag) && !k.contains("/trigger"))
+            })
+            .unwrap_or_else(|| panic!("cell element {frag}"))
+    }
+    fn caret_insets(rt: &Runtime<App>, frag: &str) -> ([f32; 4], [f32; 4]) {
+        let e = cell(rt, frag);
+        let c = e
+            .caret
+            .unwrap_or_else(|| panic!("focused caret for {frag}"));
+        (e.rect, c)
+    }
+    fn assert_centered(rect: [f32; 4], caret: [f32; 4], tag: &str) {
+        let top = caret[1] - rect[1];
+        let bottom = rect[1] + rect[3] - (caret[1] + caret[3]);
+        assert!(
+            (6.0..=10.0).contains(&top),
+            "{tag}: caret top inset {top} in {rect:?}/{caret:?}"
+        );
+        assert!(
+            (top - bottom).abs() <= 2.5,
+            "{tag}: insets unbalanced top={top} bottom={bottom}"
+        );
+        assert!(
+            caret[0] - rect[0] < 16.0,
+            "{tag}: text stays left-aligned, caret x inset {}",
+            caret[0] - rect[0]
+        );
+    }
+
+    // Short text cell: centered caret, left-aligned text.
+    tap(&mut rt, "/r1/0");
+    press(&mut rt, Key::Home);
+    let (city_rect, city_caret) = caret_insets(&rt, "/r1/0");
+    assert_centered(city_rect, city_caret, "city");
+    assert_eq!(city_rect[3], 32.0, "single-line cell height: {city_rect:?}");
+
+    // Number and date cells: same height, same centered caret.
+    tap(&mut rt, "/r1/2");
+    press(&mut rt, Key::Home);
+    let (num_rect, num_caret) = caret_insets(&rt, "/r1/2");
+    assert_centered(num_rect, num_caret, "nights");
+    assert_eq!(num_rect[3], city_rect[3], "number height matches text");
+    tap(&mut rt, "/r1/3");
+    press(&mut rt, Key::Home);
+    let (day_rect, day_caret) = caret_insets(&rt, "/r1/3");
+    assert_centered(day_rect, day_caret, "day");
+    assert_eq!(day_rect[3], city_rect[3], "date height matches text");
+
+    // Select trigger: same height, face text vertically centered.
+    let els = rt.elements();
+    let trig_idx = els
+        .iter()
+        .position(|e| e.key.as_ref().is_some_and(|k| k.contains("/r1/4/trigger")))
+        .expect("select trigger");
+    let trig = els[trig_idx].rect;
+    assert_eq!(
+        trig[3], city_rect[3],
+        "select height matches text: {trig:?}"
+    );
+    let face = els[trig_idx + 1..]
+        .iter()
+        .find(|e| e.parent == Some(trig_idx))
+        .expect("select face child");
+    let face_center = face.rect[1] + face.rect[3] / 2.0;
+    let trig_center = trig[1] + trig[3] / 2.0;
+    assert!(
+        (face_center - trig_center).abs() <= 2.0,
+        "select face centered: face={face_center} trigger={trig_center}"
+    );
+
+    // Multiline prose: still a wrapping editor. First line is
+    // top-aligned with the same top inset (not vertically
+    // centered in the tall box), the box grows beyond one line,
+    // and the caret can reach the last line without clipping.
+    tap(&mut rt, "/r1/1");
+    press(&mut rt, Key::Home);
+    let (notes_rect, first_caret) = caret_insets(&rt, "/r1/1");
+    assert!(
+        notes_rect[3] > city_rect[3] * 2.0,
+        "multiline box grows: {notes_rect:?}"
+    );
+    let first_top = first_caret[1] - notes_rect[1];
+    assert!(
+        (6.0..=10.0).contains(&first_top),
+        "multiline first line keeps top inset {first_top}: {notes_rect:?}/{first_caret:?}"
+    );
+    for _ in 0..12 {
+        press(&mut rt, Key::Down);
+    }
+    press(&mut rt, Key::End);
+    let (_, last_caret) = caret_insets(&rt, "/r1/1");
+    let last_bottom = notes_rect[1] + notes_rect[3] - (last_caret[1] + last_caret[3]);
+    assert!(
+        last_caret[1] >= notes_rect[1] && last_bottom >= 4.0,
+        "last line not clipped: bottom inset {last_bottom} rect={notes_rect:?} caret={last_caret:?}"
+    );
+
+    // Editing writes back, focus/draft survive a model edit.
+    type_text(&mut rt, "!");
+    assert!(
+        focused(&rt).contains("/r1/1"),
+        "focus retained in prose cell: {}",
+        focused(&rt)
+    );
+    rt.update(|st: &mut App, _: &mut rune::Tx| {
+        st.ui.controller.apply_edit(
+            "et = EditableTable(\"rows\", [{header: \"City\", type: \"string\"}, {header: \"Notes\", type: \"string\"}, {header: \"Nights\", type: \"number\"}, {header: \"Day\", type: \"date\"}, {header: \"Tier\", type: \"select\", options: [{value: \"basic\", label: \"Basic\"}, {value: \"plus\", label: \"Plus\"}]}], [{id: \"r1\", values: [\"Osaka\", \"Replaced prose\", 5, \"2026-05-01\", \"plus\"]}])\n",
+        );
+        st.ui.sync_edits();
+    });
+    rt.frame(1.0 / 60.0);
+    let rows_key = draft_of(&rt, |i| i.name == "rows");
+    let notes = rt.state.ui.edits[&format!("{rows_key}/r1/1")].text.clone();
+    assert!(notes.contains('!'), "dirty prose kept typed text: {notes}");
+    let city = rt.state.ui.edits[&format!("{rows_key}/r1/0")].text.clone();
+    assert_eq!(city, "Osaka", "pristine city follows model edit");
+}
