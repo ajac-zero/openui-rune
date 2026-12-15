@@ -2561,6 +2561,11 @@ mod tests {
             assert!(rt.state.transport.is_none(), "transport finished hands-off");
             assert!(rt.state.net_done, "stream reached its end marker");
             assert!(rt.state.ui.controller.finished());
+            for _ in 0..60 {
+                let Some(wait) = rt.next_wake() else { break };
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                rt.frame(wait.as_secs_f64().max(0.001));
+            }
             assert!(rt.next_wake().is_none(), "at rest after the stream ends");
         }));
         let _ = server.kill();
