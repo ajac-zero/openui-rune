@@ -821,7 +821,8 @@ mod tests {
     fn readme_coverage_block_matches_generated() {
         let readme_path = format!("{}/../../README.md", env!("CARGO_MANIFEST_DIR"));
         let readme = std::fs::read_to_string(&readme_path)
-            .unwrap_or_else(|e| panic!("read {readme_path}: {e}"));
+            .unwrap_or_else(|e| panic!("read {readme_path}: {e}"))
+            .replace("\r\n", "\n");
         let start = "<!-- coverage:generated:start -->";
         let end = "<!-- coverage:generated:end -->";
         let block = readme

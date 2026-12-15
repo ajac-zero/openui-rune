@@ -1846,6 +1846,9 @@ et = EditableTable("rows", [{header: "City", type: "string"}, {header: "Notes", 
     // centered in the tall box), the box grows beyond one line,
     // and the caret can reach the last line without clipping.
     tap(&mut rt, "/r1/1");
+    for _ in 0..12 {
+        press(&mut rt, Key::Up);
+    }
     press(&mut rt, Key::Home);
     let (notes_rect, first_caret) = caret_insets(&rt, "/r1/1");
     assert!(
