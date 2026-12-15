@@ -4,8 +4,8 @@ members = ["crates/openui-rune", "crates/travel-workbench", "crates/openui-lang"
 
 [workspace.dependencies]
 # Rune is pre-release on `dev`; pin one exact rev everywhere (see README).
-rune = { git = "https://github.com/anomalyco/rune", rev = "51207a2c311247898ce196c3492020029b8d1096" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "51207a2c311247898ce196c3492020029b8d1096", default-features = false, features = ["markdown"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1", default-features = false, features = ["markdown"] }
 # MIT Rust OpenUI Lang runtime, vendored from wenod/openui-lang@ae21983 with
 # one local patch (host function registry, spec §3.6); see THIRD_PARTY.md.
 openui-lang = { path = "crates/openui-lang" }
@@ -14,11 +14,11 @@ openui-lang = { path = "crates/openui-lang" }
 # Cargo.toml at the pinned rev lists exactly these five forks; keep every
 # line on the same git URL and rev as `rune` above.
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "51207a2c311247898ce196c3492020029b8d1096" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "51207a2c311247898ce196c3492020029b8d1096" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "51207a2c311247898ce196c3492020029b8d1096" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "51207a2c311247898ce196c3492020029b8d1096" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "51207a2c311247898ce196c3492020029b8d1096" }
+wgpu = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
 
 [profile.dev]
 debug = 1

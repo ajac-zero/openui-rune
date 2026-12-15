@@ -12,8 +12,6 @@ openui-lang = { workspace = true }
 serde_json = "1"
 indexmap = "2"
 regex = "1"
-# Bounded blocking HTTP on worker threads (rustls: no native-tls dependency).
-ureq = { version = "2.12", default-features = false, features = ["tls"] }
 # Raster decode for model-referenced images on worker threads.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 # SVG decode, same pin and feature set Rune's own rune-image uses
@@ -23,3 +21,7 @@ url = "2"
 
 [dev-dependencies]
 regex = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Bounded blocking HTTP on worker threads (rustls: no native-tls dependency).
+ureq = { version = "2.12", default-features = false, features = ["tls"] }

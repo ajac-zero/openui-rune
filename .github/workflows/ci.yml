@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main, prompt-first]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  lint-and-wasm:
+    name: Format, Clippy & WebAssembly
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux runtime libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev
+      - name: Install Rust toolchain & wasm32 target
+        run: |
+          rustup show active-toolchain
+          rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: lint-wasm
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Clippy (native workspace)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Clippy (wasm32 + WebGL2)
+        run: cargo clippy --locked --target wasm32-unknown-unknown -p travel-workbench --lib --features webgl -- -D warnings
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux Vulkan lavapipe & display libs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libxkbcommon0 libwayland-client0 libxkbcommon-dev libwayland-dev
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test-${{ matrix.os }}
+      - name: Run full workspace & conformance test suite
+        run: cargo test --locked --workspace

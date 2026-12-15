@@ -1,3 +1,4 @@
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 //! Bounded, off-thread image loading for model-referenced images.
 //!
 //! Model output never fetches by itself: the [`crate::Controller`]
@@ -20,8 +21,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::Ordering;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use openui_lang::{Element, Value};
@@ -138,6 +144,10 @@ impl AssetStore {
         self.needed.clear();
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn ensure_workers(&mut self) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn ensure_workers(&mut self) {
         if self.jobs_tx.is_some() {
             return;
@@ -214,18 +224,40 @@ impl AssetStore {
                 // Defer: a later observe (next commit/pump) retries.
                 continue;
             }
-            self.ensure_workers();
-            let job = Job {
-                bundled,
-                epoch: self.epoch,
-                url: url.clone(),
-                policy: policy.clone(),
-            };
-            if let Some(tx) = &self.jobs_tx
-                && tx.try_send(job).is_ok()
+            #[cfg(target_arch = "wasm32")]
             {
-                self.states.insert(url.clone(), AssetState::Loading);
-                in_flight += 1;
+                let _ = &mut in_flight;
+                let result = match bundled {
+                    Some(bytes) => decode_image(bytes),
+                    None => fetch_and_decode(url, policy),
+                };
+                let state = match result {
+                    Ok(img) => {
+                        if !self.ready_order.iter().any(|u| u == url) {
+                            self.ready_order.push(url.clone());
+                        }
+                        AssetState::Ready(img)
+                    }
+                    Err(msg) => AssetState::Failed(msg),
+                };
+                self.states.insert(url.clone(), state);
+                self.enforce_cache_bounds();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.ensure_workers();
+                let job = Job {
+                    bundled,
+                    epoch: self.epoch,
+                    url: url.clone(),
+                    policy: policy.clone(),
+                };
+                if let Some(tx) = &self.jobs_tx
+                    && tx.try_send(job).is_ok()
+                {
+                    self.states.insert(url.clone(), AssetState::Loading);
+                    in_flight += 1;
+                }
             }
         }
     }
@@ -522,6 +554,16 @@ fn fetch_and_decode(url: &str, policy: &Policy) -> Result<Arc<DecodedImage>, Str
         let bytes = decode_data_uri(url)?;
         return decode_image(&bytes);
     }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Err("remote image fetch is not available in WebAssembly".to_string())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fetch_remote_and_decode(url, policy)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch_remote_and_decode(url: &str, policy: &Policy) -> Result<Arc<DecodedImage>, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))
         .timeout_read(Duration::from_secs(10))

@@ -5,9 +5,18 @@ edition = "2024"
 license = "MIT"
 description = "Native streaming showcase for openui-rune, including the Side A record studio"
 
+[features]
+webgl = ["rune/webgl"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 openui-rune = { path = "../openui-rune" }
 rune = { workspace = true }
 rune-kit = { workspace = true }
 openui-lang = { workspace = true }
 serde_json = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"

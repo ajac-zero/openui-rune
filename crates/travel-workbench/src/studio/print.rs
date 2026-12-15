@@ -1,9 +1,15 @@
 //! The same untransformed print for the live sleeve and the clipboard.
 //! Export from a snapshot of the evaluated properties at click time: no
 //! dependence on animation scale, window size, screen DPI or later edits.
-use super::{State, hex, icon, label, mono};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{State, label};
+use super::{hex, icon, mono};
+#[cfg(not(target_arch = "wasm32"))]
 use rune::task::{Reply, spawn_reply};
-use rune::{ClipboardImage, El, Env, Pixels, Runtime, TextStyle, Tx, col, el, row, text};
+#[cfg(not(target_arch = "wasm32"))]
+use rune::{ClipboardImage, Env, Runtime};
+use rune::{El, Pixels, TextStyle, Tx, col, el, row, text};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
 #[derive(Clone)]
@@ -79,6 +85,7 @@ impl Cover {
             )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn export(self) -> Option<ClipboardImage> {
         // Render only this element on a worker. The preview's raster
         // is shared; just the lettering and marks are laid out afresh.
@@ -99,23 +106,35 @@ impl Cover {
 #[derive(Default)]
 pub(super) struct Export {
     pub wake: Option<rune::Waker>,
+    #[cfg(not(target_arch = "wasm32"))]
     pending: Option<Reply<Option<ClipboardImage>>>,
+    #[cfg(not(target_arch = "wasm32"))]
     notice: Option<(&'static str, Instant)>,
 }
 
 impl Export {
     pub fn cancel(&mut self) {
         // Drop the reply so stale work cannot overwrite the clipboard.
-        self.pending = None;
-        self.notice = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.pending = None;
+            self.notice = None;
+        }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn notice(&mut self, message: &'static str, tx: &mut Tx) {
         let duration = Duration::from_secs(2);
         self.notice = Some((message, Instant::now() + duration));
         tx.wake_after(duration);
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn poll(&mut self, _generation: u64, _tx: &mut Tx) -> bool {
+        false
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn poll(&mut self, generation: u64, tx: &mut Tx) -> bool {
         let Some(result) = self.pending.as_mut().and_then(Reply::take) else {
             return self
@@ -144,6 +163,12 @@ impl Export {
         true
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn button(&self, _cover: Cover, _compact: bool) -> El {
+        el()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn button(&self, cover: Cover, compact: bool) -> El {
         let caption = if self.pending.is_some() {
             "Copying…"

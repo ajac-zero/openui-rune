@@ -1,3 +1,4 @@
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 //! Host-configured HTTP streaming transport for OpenUI source.
 //!
 //! The worker thread does all network, byte assembly, incremental UTF-8
@@ -41,10 +42,13 @@
 //! Every event is tagged with the caller's generation so a superseded
 //! response can never mutate the current document (fencing).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +156,22 @@ impl TransportHandle {
 /// Start a streaming GET on a worker thread. `generation` tags every
 /// event; start a new generation (and cancel the old handle) to fence a
 /// superseded response.
+#[cfg(target_arch = "wasm32")]
+pub fn start_stream(_cfg: StreamConfig, generation: u64) -> TransportHandle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = sync_channel::<(u64, TransportEvent)>(1);
+    let _ = tx.try_send((
+        generation,
+        TransportEvent::Failed("HTTP/SSE transport is not available in WebAssembly".to_string()),
+    ));
+    TransportHandle {
+        generation,
+        cancel,
+        rx,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn start_stream(cfg: StreamConfig, generation: u64) -> TransportHandle {
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = sync_channel::<(u64, TransportEvent)>(64);
@@ -166,6 +186,7 @@ pub fn start_stream(cfg: StreamConfig, generation: u64) -> TransportHandle {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn send(
     tx: &SyncSender<(u64, TransportEvent)>,
     generation: u64,
@@ -178,6 +199,7 @@ fn send(
     tx.send((generation, ev)).is_ok() && !cancel.load(Ordering::SeqCst)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run(
     cfg: StreamConfig,
     generation: u64,
@@ -198,6 +220,7 @@ fn run(
 /// Perform the request (with manual bounded redirects) and return the
 /// final 2xx response. Each hop is re-validated as http/https; the
 /// Authorization header is dropped when the origin changes.
+#[cfg(not(target_arch = "wasm32"))]
 fn open_response(cfg: &StreamConfig, cancel: &AtomicBool) -> Result<ureq::Response, String> {
     // Validate/canonicalize the host-configured URL up front. URLs with
     // embedded credentials are refused (secrets belong in the
@@ -284,6 +307,7 @@ fn open_response(cfg: &StreamConfig, cancel: &AtomicBool) -> Result<ureq::Respon
 }
 
 /// Canonical `scheme://host[:port]` for an already-parsed URL.
+#[cfg(not(target_arch = "wasm32"))]
 fn origin_of_url(u: &url::Url) -> String {
     match u.host_str() {
         Some(host) => match u.port() {
@@ -305,6 +329,7 @@ fn sanitize(s: &str) -> String {
     one_line
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run_inner(
     cfg: &StreamConfig,
     generation: u64,
