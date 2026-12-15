@@ -234,6 +234,11 @@ pub struct State {
     /// follow predictably instead of inheriting a detached
     /// offset from the previous run.
     pane_scroll_seq: u64,
+    /// Whether the Gallery pane is currently following newly
+    /// streamed cards. Detached on direct user scroll-up;
+    /// re-attached when the user scrolls back to the bottom or
+    /// restarts Replay.
+    gallery_follow: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The scene's incremental follow-up edit has landed. This is
     /// patch *arrival* only; whether the user has edits of their own
     /// is read from `OpenUiState::edited_fields`, never asserted
@@ -283,7 +288,8 @@ impl Default for State {
             case_receipt: None,
             case_reviewer: None,
             case_decision: None,
-            pane_scroll_seq: 0,
+            pane_scroll_seq: u64::MAX,
+            gallery_follow: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             edit_applied: false,
             mutation_due: None,
         }
@@ -1267,12 +1273,20 @@ fn poll(state: &mut State, t: f64, tx: &mut Tx) -> bool {
     // lands at its end follows again) so the follow state never
     // leaks from a detached offset in the previous run. Other
     // scenes keep their existing scroll behavior.
-    if state.scene == DemoScene::Gallery
-        && !state.introducing()
-        && state.pane_scroll_seq != state.net_gen
-    {
-        state.pane_scroll_seq = state.net_gen;
-        tx.scroll_to_bottom_instant("generated-pane");
+    if state.scene == DemoScene::Gallery && !state.introducing() {
+        if state.pane_scroll_seq != state.net_gen {
+            state.pane_scroll_seq = state.net_gen;
+            state
+                .gallery_follow
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            tx.scroll_to_bottom_instant("generated-pane");
+        } else if (stepped || drained)
+            && state
+                .gallery_follow
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            tx.scroll_to_bottom("generated-pane");
+        }
     }
     // Same revocation for a contract Reset after sign-off.
     let unsigned = state.scene == DemoScene::Contract
@@ -1582,20 +1596,28 @@ fn generic_body(state: &State, w: f32, dark: bool) -> (El, Vec<El>, Option<Strin
     } else {
         openui_rune::render::render_root_layered_with_width::<State>(state, dark, pane_width)
     };
-    let main_pane = col()
+    let mut main_pane = col()
         .key("generated-pane")
         .grow(1.0)
         .shrink()
         .min_h(0.0)
         .min_w(0.0)
-        // Gallery streaming follows new content while the pane is
-        // at the bottom (Rune stick_bottom detaches on scroll-up
-        // and re-attaches at the bottom); other scenes keep the
-        // plain top-anchored pane they had before.
         .scroll(ScrollSpec {
-            stick_bottom: state.scene == DemoScene::Gallery,
+            stick_bottom: state.scene == DemoScene::Gallery && state.phase == Phase::Done,
         })
         .child(col().w_full().padding(14.0).gap(14.0).child(generated));
+    if state.scene == DemoScene::Gallery {
+        let follow = state.gallery_follow.clone();
+        main_pane = main_pane.on_scroll_offset(move |pos| {
+            if matches!(
+                pos.source,
+                rune::ScrollSource::Direct | rune::ScrollSource::Momentum
+            ) {
+                let at_end = pos.max[1] <= 0.5 || (pos.max[1] - pos.offset[1]) <= 4.0;
+                follow.store(at_end, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+    }
 
     // Task guidance for the strip: latest event, last submission,
     // or which button to press. Technical progress/diagnostics
