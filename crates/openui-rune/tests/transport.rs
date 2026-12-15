@@ -68,9 +68,10 @@ fn locate_fixture_server() -> std::path::PathBuf {
             return p;
         }
     }
+    let bin = format!("fixture_server{}", std::env::consts::EXE_SUFFIX);
     let exe = std::env::current_exe().expect("test exe");
     for anc in exe.ancestors() {
-        let cand = anc.join("fixture_server");
+        let cand = anc.join(&bin);
         if cand.exists() {
             return cand;
         }
@@ -84,7 +85,7 @@ fn locate_fixture_server() -> std::path::PathBuf {
     let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     root.pop();
     root.pop();
-    let debug = root.join("target/debug/fixture_server");
+    let debug = root.join("target").join("debug").join(&bin);
     assert!(
         debug.exists(),
         "fixture_server missing at {debug:?} after build"
