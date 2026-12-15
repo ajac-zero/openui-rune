@@ -3261,12 +3261,20 @@ mod tests {
                     return Some(p);
                 }
             }
+            let bin = format!("fixture_server{}", std::env::consts::EXE_SUFFIX);
             let exe = std::env::current_exe().expect("test exe");
             for anc in exe.ancestors() {
-                let cand = anc.join("fixture_server");
+                let cand = anc.join(&bin);
                 if cand.exists() {
                     return Some(cand);
                 }
+            }
+            let mut root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            root.pop();
+            root.pop();
+            let debug = root.join("target").join("debug").join(&bin);
+            if debug.exists() {
+                return Some(debug);
             }
             None
         }
