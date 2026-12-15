@@ -109,10 +109,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" artifacts/* --clobber
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" artifacts/* --clobber
           else
-            gh release create "$TAG" artifacts/* \
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" artifacts/* \
               --title "OpenUI-Rune $TAG" \
               --notes "Prebuilt native binaries for macOS (Apple Silicon), Linux (x86_64), and Windows (x86_64). All builds run offline with local OpenUI Lang replay — no API key required."
           fi
