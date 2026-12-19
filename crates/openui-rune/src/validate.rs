@@ -207,16 +207,20 @@ pub fn validate_library(lib: &Library) -> Vec<String> {
                     Some(OJ::List(notes)) => notes.iter().all(|n| n.as_str().is_some()),
                     Some(_) => false,
                 };
-                if gname.is_none() || members.is_none() || !notes_ok {
+                let (Some(gname), Some(members)) = (gname, members) else {
+                    errors.push(shape_err.into());
+                    continue;
+                };
+                if !notes_ok {
                     errors.push(shape_err.into());
                     continue;
                 }
-                for m in members.unwrap() {
+                for m in members {
                     match m.as_str() {
                         Some(name) if def_names.iter().any(|d| d == name) => {}
                         other => errors.push(format!(
                             "unknown-group-component: Component group \"{}\" references unknown component \"{}\".",
-                            gname.unwrap_or_default(),
+                            gname,
                             other.map(str::to_string).unwrap_or_else(|| m.to_json().to_string())
                         )),
                     }

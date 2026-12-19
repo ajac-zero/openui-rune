@@ -2,10 +2,12 @@
 //!
 //! Pipeline: [`Controller`] owns the pinned `openui-lang` runtime
 //! ([`Stream`] -> [`Runtime`]); [`render::render_root`] turns the evaluated
-//! element tree into a keyed Rune [`El`] tree. Host state is kept separate
+//! element tree into a keyed Rune [`rune::El`] tree. Host state is kept separate
 //! from model/runtime values: user text edits live in retained
 //! [`rune::TextEdit`] drafts keyed by stable field keys, so a streaming
 //! commit never clobbers typing or focus (see [`OpenUiState::sync_edits`]).
+
+#![forbid(unsafe_code)]
 
 pub mod assets;
 pub mod datasources;

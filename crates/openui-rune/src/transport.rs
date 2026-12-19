@@ -571,7 +571,9 @@ impl IncrementalUtf8 {
                 }
                 Err(e) => {
                     let valid = e.valid_up_to();
-                    out.push_str(unsafe { std::str::from_utf8_unchecked(&rest[..valid]) });
+                    if let Ok(s) = std::str::from_utf8(&rest[..valid]) {
+                        out.push_str(s);
+                    }
                     match e.error_len() {
                         Some(len) => {
                             out.push('\u{FFFD}');

@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 description = "Reusable Rune-native renderer for streaming OpenUI Lang"
+repository = "https://github.com/ajac-zero/openui-rune"
+homepage = "https://ajac-zero.github.io/openui-rune/"
+readme = "../../README.md"
+keywords = ["openui", "rune", "generative-ui", "gui", "streaming"]
+categories = ["gui", "rendering"]
 
 [dependencies]
 rune = { workspace = true }

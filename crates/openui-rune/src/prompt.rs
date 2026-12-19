@@ -658,8 +658,10 @@ fn render_tools_section(tools: &[ToolSpec]) -> String {
         lines.push(String::new());
         lines.push("Use these shapes as minimal Query defaults:".into());
         for t in with_output {
-            let defaults = default_for_schema(t.output_schema.as_ref().unwrap());
-            lines.push(format!("- {}: `{defaults}`", t.name));
+            if let Some(schema) = t.output_schema.as_ref() {
+                let defaults = default_for_schema(schema);
+                lines.push(format!("- {}: `{defaults}`", t.name));
+            }
         }
     }
     lines.push(String::new());

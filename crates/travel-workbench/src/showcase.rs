@@ -7,8 +7,8 @@ use crate::{
 use openui_lang::{Library, ordered::OJ};
 use openui_rune::render::Palette;
 use rune::{
-    Color, Drag, El, Key, KeyEvent, Phase as DragPhase, ScrollSpec, Span, TextStyle, Tx, col, el,
-    row, text,
+    Color, Drag, El, Key, KeyEvent, Phase as DragPhase, ScrollSpec, Span, Spring, SpringPair,
+    TextStyle, Transition, Tx, col, el, row, text,
 };
 use rune_kit::{ButtonMetrics, Kit, PaletteSeed};
 use std::sync::Arc;
@@ -163,6 +163,29 @@ fn mode_disclosure(s: &State) -> String {
 }
 
 pub fn scene_prompt(s: &State, w: f32, accent: Color) -> El {
+    let prompt = s.visible_prompt();
+    let size = if w > 800. { 20. } else { 16. };
+    let gap = if w > 800. { 6. } else { 5. };
+    let fade = Transition::opacity();
+    let enter = fade.combined(Transition::offset(0., 3.));
+    let word_transition = Transition::asymmetric(enter, fade).springs(SpringPair::new(
+        Spring::new(0.28, 0.),
+        Spring::new(0.14, 0.),
+    ));
+    let mut words = row()
+        .key("scene-prompt")
+        .label(prompt)
+        .grow(1.)
+        .min_w(0.)
+        .flex_wrap()
+        .gap(gap);
+    for (i, word) in prompt.split_whitespace().enumerate() {
+        words = words.child(
+            label(word, size, 530., hex(0xf6f4ee))
+                .key(format!("scene-prompt-{}-{i}", s.prompt_gen))
+                .transition(word_transition),
+        );
+    }
     row()
         .key("prompt-bar")
         .gap(10.)
@@ -170,18 +193,7 @@ pub fn scene_prompt(s: &State, w: f32, accent: Color) -> El {
         .min_h(30.)
         .center_y()
         .child(icon("sparkles", 18., accent))
-        .child(
-            label(
-                s.visible_prompt(),
-                if w > 800. { 20. } else { 16. },
-                530.,
-                hex(0xf6f4ee),
-            )
-            .key("scene-prompt")
-            .grow(1.)
-            .min_w(0.)
-            .wrap(),
-        )
+        .child(words)
 }
 
 pub const APP_NAME: &str = "OpenUI-Rune";

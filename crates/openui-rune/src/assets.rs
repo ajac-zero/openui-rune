@@ -457,7 +457,7 @@ const DATA_URI_IMAGE_TYPES: &[&str] = &[
 /// mediatype allowlist, a required `;base64` token, a non-empty
 /// payload, and the encoded-length ceiling implied by
 /// [`MAX_IMAGE_BYTES`]. Alphabet/padding strictness is enforced once
-/// by [`decode_data_uri`] on the worker.
+/// by `decode_data_uri` on the worker.
 pub fn data_uri_error(url: &str) -> Option<String> {
     let Some(rest) = url.get(5..) else {
         return Some("data URI malformed".to_string());

@@ -172,6 +172,9 @@ pub struct State {
     /// Replay lead-in: number of words revealed. Zero primes the first
     /// deadline on the next poll; the first word is visible immediately.
     prompt_words: Option<usize>,
+    /// Monotonic generation bumped on each prompt reveal so words fade in
+    /// fresh on scene switch or replay without remounting once complete.
+    prompt_gen: u64,
     next_at: f64,
     edit_at: f64,
     last_event: String,
@@ -260,6 +263,7 @@ impl Default for State {
             phase: Phase::Idle,
             sent: 0,
             prompt_words: None,
+            prompt_gen: 0,
             next_at: 0.0,
             edit_at: 0.0,
             last_event: String::new(),
@@ -739,6 +743,7 @@ fn restart(state: &mut State) {
     };
     state.sent = 0;
     state.prompt_words = Some(0);
+    state.prompt_gen = state.prompt_gen.wrapping_add(1);
     state.phase = Phase::Streaming;
     state.next_at = 0.0;
     state.last_event = String::new();
@@ -1658,6 +1663,7 @@ fn init() -> State {
     st.ui.controller.policy_mut().allow_loopback_images = true;
     st.phase = Phase::Streaming;
     st.prompt_words = Some(0);
+    st.prompt_gen = st.prompt_gen.wrapping_add(1);
     // Host selects the initial endpoint via CLI (--url) or environment
     // (OPENUI_STREAM_URL); the header field stays editable either way.
     let args: Vec<String> = std::env::args().collect();

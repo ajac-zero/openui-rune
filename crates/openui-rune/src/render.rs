@@ -3983,7 +3983,9 @@ fn smooth_polyline(pts: &[[f32; 2]]) -> Vec<[f32; 2]> {
             ]);
         }
     }
-    out.push(*pts.last().unwrap());
+    if let Some(&last) = pts.last() {
+        out.push(last);
+    }
     out
 }
 
@@ -4135,10 +4137,13 @@ fn render_chart(pal: &Palette, el: &Element, key: &str) -> El {
                     } else {
                         pts.clone()
                     };
-                    if el.name == "AreaChart" && draw_pts.len() > 1 {
+                    if el.name == "AreaChart"
+                        && draw_pts.len() > 1
+                        && let (Some(first), Some(last)) = (draw_pts.first(), draw_pts.last())
+                    {
                         let mut poly = draw_pts.clone();
-                        poly.push([draw_pts.last().unwrap()[0], h]);
-                        poly.push([draw_pts[0][0], h]);
+                        poly.push([last[0], h]);
+                        poly.push([first[0], h]);
                         shape = shape.fill(poly, col.alpha(0.35));
                     }
                     if draw_pts.len() > 1 {
