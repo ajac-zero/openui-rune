@@ -30,14 +30,14 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde323
 ### Embed in a Rune view
 
 ```rust
-use openui_rune::{OpenUiState, render::render_root_layered_with_width};
+use openui_rune::{OpenUiState, render::render};
 
 // 1. Feed streamed OpenUI Lang chunks as they arrive
-state.ui.controller.push_chunk(chunk);
+state.ui.controller.push_chunk(chunk, is_last);
 state.ui.sync_edits();
 
 // 2. Render into a Rune element tree + overlay layer (modals, selects)
-let (body, overlays) = render_root_layered_with_width(&state, width);
+let (body, overlays) = render(&state, dark, width);
 let root = rune_kit::root(body, overlays);
 ```
 

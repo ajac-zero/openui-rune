@@ -17,25 +17,35 @@
 //!   (`Series`, `SelectItem`, card items, …). Assessed through the
 //!   parent; standalone use renders a diagnostic note.
 
+/// Implementation classification for a stock OpenUI catalog component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Support {
+    /// Rendered natively in Rune with all schema props handled.
     Native,
+    /// Rendered natively with documented partial gaps.
     Partial,
+    /// Not implemented natively; renders an explicit diagnostic panel.
     Diagnostic,
+    /// Data-only child component consumed and rendered by its parent component.
     ViaParent,
 }
 
 /// One catalog entry: classification, the schema props with real
 /// behavior, and a short note on gaps or evidence.
 pub struct ComponentInfo {
+    /// Stock OpenUI component name as declared in `library.json`.
     pub name: &'static str,
+    /// Current renderer support classification for this component.
     pub support: Support,
+    /// Schema prop names handled by the renderer (or parent component).
     pub props: &'static [&'static str],
+    /// Short audit note summarizing behavior, evidence, or gaps.
     pub notes: &'static str,
 }
 
 use Support::*;
 
+/// Audited support entries covering all 82 stock catalog components exactly once.
 pub const INFO: &[ComponentInfo] = &[
     ComponentInfo {
         name: "Stack",
@@ -677,6 +687,7 @@ pub fn components_used_in(source: &str) -> Vec<&'static str> {
 /// gallery program source with [`components_used_in`]. A test in
 /// `travel-workbench` fails if the scene stops using a component
 /// this block claims (or starts using one it does not claim).
+#[doc(hidden)]
 pub fn gallery_markdown(source: &str) -> String {
     let used = components_used_in(source);
     format!(
@@ -692,7 +703,8 @@ pub fn gallery_markdown(source: &str) -> String {
 /// notes/classifications, then regenerate — never hand-edit the block.
 ///
 /// `scenes` are `(tag, source)` pairs for the bundled demo programs
-/// (for example S for Side A). Component suffixes list the scenes using them. [`coverage_markdown`] passes no scenes.
+/// (for example S for Side A). Component suffixes list the scenes using them.
+#[doc(hidden)]
 pub fn coverage_markdown_with_scenes(scenes: &[(&str, &str)]) -> String {
     fn cell_names(support: Support, scenes: &[(&str, &str)]) -> String {
         let scene_of: Vec<Vec<&str>> = CATALOG
@@ -759,19 +771,23 @@ pub fn coverage_markdown_with_scenes(scenes: &[(&str, &str)]) -> String {
     out
 }
 
-/// [`coverage_markdown_with_scenes`] with no demo scenes (no suffixes).
+/// Renders the stock support-matrix Markdown table with no demo scene suffixes.
 pub fn coverage_markdown() -> String {
     coverage_markdown_with_scenes(&[])
 }
 
+/// Looks up the audited [`ComponentInfo`] for `name`, if it is in the stock catalog.
 pub fn info(name: &str) -> Option<&'static ComponentInfo> {
     INFO.iter().find(|i| i.name == name)
 }
 
+/// Returns the [`Support`] level for `name`, defaulting to [`Support::Diagnostic`]
+/// for unknown components.
 pub fn support(name: &str) -> Support {
     info(name).map_or(Support::Diagnostic, |i| i.support)
 }
 
+/// Returns `true` when `name` is one of the 82 stock catalog components.
 pub fn in_catalog(name: &str) -> bool {
     CATALOG.contains(&name)
 }

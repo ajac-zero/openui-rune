@@ -143,9 +143,8 @@ pub fn hint(s: &State) -> Option<String> {
 /// Side A's accent follows the sleeve ink binding, so the shared
 /// header, dock highlights and app skin move together.
 pub fn accent(s: &State) -> Color {
-    let ink = Ink::parse(&openui_rune::value_display(
-        &s.ui.controller.state_value("$ink"),
-    ));
+    let val = s.ui.controller.state_value("$ink");
+    let ink = Ink::parse(val.as_str().unwrap_or(""));
     hex(ink.accent())
 }
 
