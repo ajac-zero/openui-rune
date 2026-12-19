@@ -146,13 +146,13 @@ impl AssetStore {
     }
 
     /// URLs referenced by the most recently observed tree.
-    pub fn needed(&self) -> &[String] {
+    pub(crate) fn needed(&self) -> &[String] {
         &self.needed
     }
 
     /// Drop cached/in-flight state (new document generation). Workers
     /// keep running; their stale-epoch results are fenced on pump.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.current_epoch
             .store(self.epoch, std::sync::atomic::Ordering::SeqCst);
@@ -209,7 +209,7 @@ impl AssetStore {
     /// Observe the current tree's image needs under `policy`: enqueue
     /// newly seen allowed URLs (bounded), evict state for URLs no
     /// longer referenced so the cache cannot grow without bound.
-    pub fn observe(&mut self, policy: &Policy, needed: &[String]) {
+    pub(crate) fn observe(&mut self, policy: &Policy, needed: &[String]) {
         self.needed = needed.to_vec();
         let needed_set: HashSet<&str> = needed.iter().map(String::as_str).collect();
         self.states
@@ -281,7 +281,7 @@ impl AssetStore {
 
     /// True while any image fetch is still in flight, so a host with no
     /// other work can keep scheduling polls until it lands.
-    pub fn loading(&self) -> bool {
+    pub(crate) fn loading(&self) -> bool {
         // Only fetches the current tree still needs count: a Loading
         // entry for a URL nothing references any more is pruned by
         // the next `observe`, and must not keep a host polling.
@@ -293,7 +293,7 @@ impl AssetStore {
     /// Drain finished worker results into the cache (non-blocking).
     /// Returns true when any state changed (hosts use this to
     /// invalidate the window even when no stream events arrived).
-    pub fn pump(&mut self) -> bool {
+    pub(crate) fn pump(&mut self) -> bool {
         let Some(rx) = &self.results_rx else {
             return false;
         };
@@ -351,7 +351,7 @@ impl AssetStore {
         }
     }
 
-    pub fn view(&self, policy: &Policy, url: &str) -> AssetView {
+    pub(crate) fn view(&self, policy: &Policy, url: &str) -> AssetView {
         if !self.bundled.contains_key(url)
             && let Some(msg) = policy.image_url_error(url)
         {

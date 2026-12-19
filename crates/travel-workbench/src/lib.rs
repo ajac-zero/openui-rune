@@ -9,18 +9,24 @@ mod desk;
 mod functions_program;
 mod gallery_program;
 mod journal;
+mod network;
 mod program;
 mod refund_program;
+mod scenes;
 mod showcase;
 mod studio;
 
-use openui_rune::transport::{
-    StreamConfig, StreamFormat, TransportEvent, TransportHandle, start_stream,
+#[cfg(test)]
+use network::{
+    adoption_acceptable, apply_final, connect, feed_text, finish_document, stop_network,
 };
+use network::{endpoint_format, net_row, pump_network};
+use openui_rune::transport::{StreamFormat, TransportHandle};
 use openui_rune::{Controller, HostState, OpenUiState, Policy};
 use rune::tok::{self, type_};
-use rune::{AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune::{AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+#[cfg(test)]
+use scenes::scene_complete;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Phase {
@@ -788,310 +794,6 @@ fn switch_scene(state: &mut State, scene: DemoScene) {
     restart(state);
 }
 
-/// Host-selected stream endpoint format: explicit env override wins,
-/// else a `/raw` path selects raw and everything else SSE.
-fn endpoint_format(url: &str) -> StreamFormat {
-    match std::env::var("OPENUI_STREAM_FORMAT").as_deref() {
-        Ok("raw") => StreamFormat::Raw,
-        Ok("sse") => StreamFormat::Sse,
-        _ => {
-            if url.contains("/raw") {
-                StreamFormat::Raw
-            } else {
-                StreamFormat::Sse
-            }
-        }
-    }
-}
-
-/// Start (or restart) a network stream from the endpoint field. The
-/// previous document stays visible until the first bytes of the new
-/// response arrive (pending restart), so a failed connect never blanks
-/// usable UI. Any credential comes from the host's local environment
-/// (`OPENUI_STREAM_AUTH`) and is never displayed.
-fn connect(state: &mut State) {
-    state.prompt_words = None;
-    if let Some(h) = state.transport.take() {
-        h.cancel();
-    }
-    state.studio.cancel_copy();
-    state.net_gen += 1;
-    let url = state.endpoint.text.trim().to_string();
-    let format = endpoint_format(&url);
-    state.net_format_label = match format {
-        StreamFormat::Raw => "raw".to_string(),
-        StreamFormat::Sse => "SSE".to_string(),
-    };
-    state.net_origin = StreamConfig::origin_of(&url).unwrap_or_else(|| "invalid URL".to_string());
-    let mut cfg = StreamConfig::new(url, format);
-    if let Ok(auth) = std::env::var("OPENUI_STREAM_AUTH")
-        && !auth.is_empty()
-    {
-        cfg.authorization = Some(auth);
-    }
-    let staged = scene_controller(state.scene, state.ui.controller.policy().clone());
-    state.staged = Some(staged);
-    state.transport = Some(start_stream(cfg, state.net_gen));
-    state.mode = Mode::Network;
-    state.net_error = None;
-    state.net_done = false;
-    state.net_incomplete = false;
-    state.net_prior_retained = true;
-}
-
-fn stop_network(state: &mut State) {
-    if let Some(h) = state.transport.take() {
-        h.cancel();
-    }
-    state.studio.cancel_copy();
-    state.net_gen += 1;
-    state.staged = None;
-    state.net_error = Some("cancelled by user".to_string());
-    state.net_done = false;
-}
-
-/// Transfer canonical user values from the old controller into its
-/// replacement, for every field the user has edited and whose
-/// identity (binding, or form+name+component) still exists in the new
-/// document. Values move as typed `Value`s (select strings, switch
-/// lists, slider numbers, date maps, table rows), never as stringified
-/// drafts, and nothing emits host actions. Pristine fields are left
-/// to follow the new document. Must run BEFORE sync/queries so
-/// dependent UI and submissions agree with the visible drafts.
-fn transplant_user_values(
-    old: &openui_rune::Controller,
-    new: &mut openui_rune::Controller,
-    edited: &std::collections::HashSet<String>,
-) {
-    let new_instances = new.field_instances();
-    let mut done_binds = std::collections::HashSet::new();
-    for inst in old.field_instances() {
-        if !edited.contains(&inst.draft_key) {
-            continue;
-        }
-        if let Some(bind) = &inst.bind {
-            if done_binds.insert(bind.clone())
-                && new_instances
-                    .iter()
-                    .any(|n| n.bind.as_deref() == Some(bind.as_str()))
-            {
-                new.write(bind, old.state_value(bind));
-            }
-        } else if new_instances.iter().any(|n| {
-            n.form == inst.form
-                && n.name == inst.name
-                && n.component == inst.component
-                && n.bind.is_none()
-        }) {
-            new.set_field(
-                inst.form.as_deref(),
-                &inst.component,
-                &inst.name,
-                old.field_value(inst.form.as_deref(), &inst.name),
-            );
-        }
-    }
-}
-
-/// Whether a controller may replace the visible document: it has a
-/// usable tree, or it finished cleanly with an intentional empty
-/// (null/rootless) document. Incomplete/malformed no-root parses are
-/// never acceptable adoption targets.
-fn adoption_acceptable(c: &openui_rune::Controller, finished: bool) -> bool {
-    // Clean-empty is parser-derived (`finished_clean_empty`): the
-    // tolerant parser drops malformed statements silently, so
-    // `!parse_incomplete` alone would accept `root = @@@` as an
-    // intentional empty document and wipe the prior UI.
-    c.tree().is_some() || (finished && c.finished_clean_empty())
-}
-
-/// Swap the staged controller into view if it has produced a usable
-/// tree. Returns true when adoption happened.
-fn adopt_staged(state: &mut State) -> bool {
-    let ready = state.staged.as_ref().is_some_and(|c| c.tree().is_some());
-    if ready {
-        let mut staged = state.staged.take().expect("staged present");
-        transplant_user_values(&state.ui.controller, &mut staged, &state.ui.edited_fields);
-        state.ui.controller = staged;
-        state.net_incomplete = false;
-        state.net_prior_retained = false;
-        true
-    } else {
-        false
-    }
-}
-
-/// Feed one text segment: into the staged controller while a new
-/// document is connecting (adopting atomically at the first usable
-/// tree), otherwise straight into the visible controller. Consecutive
-/// transport Text events are coalesced by the caller into one segment
-/// per poll, so parse/eval work on the UI thread is bounded to one
-/// push per frame-batch (network/UTF-8 assembly stays off-thread).
-fn feed_text(state: &mut State, text: &str) {
-    let mut live = state.staged.is_none();
-    if let Some(staged) = &mut state.staged {
-        staged.push_chunk(text, false);
-    } else {
-        state.ui.controller.push_chunk(text, false);
-    }
-    if state.staged.is_some() && adopt_staged(state) {
-        live = true;
-    }
-    if live {
-        state.ui.sync_edits();
-        resolve(state);
-    }
-}
-
-fn feed_edit(state: &mut State, patch: &str) {
-    let mut live = state.staged.is_none();
-    if let Some(staged) = &mut state.staged {
-        staged.apply_edit(patch);
-    } else {
-        state.ui.controller.apply_edit(patch);
-    }
-    if state.staged.is_some() && adopt_staged(state) {
-        live = true;
-    }
-    if live {
-        state.ui.sync_edits();
-        resolve(state);
-    }
-}
-
-/// Finish the current document at a clean transport end (raw EOF or
-/// SSE `done`): the controller is marked finished, deferred host
-/// queries resolve, and dirty drafts/caret survive via sync. If the
-/// staged document never became usable, the prior UI is retained and
-/// the end is reported as an error, never as accepted source. A
-/// finished-but-incomplete adopted document sets `net_incomplete`.
-fn finish_document(state: &mut State) {
-    if let Some(mut staged) = state.staged.take() {
-        staged.push_chunk("", true);
-        if adoption_acceptable(&staged, true) {
-            state.net_incomplete = staged.parse_incomplete();
-            transplant_user_values(&state.ui.controller, &mut staged, &state.ui.edited_fields);
-            state.ui.controller = staged;
-            state.net_prior_retained = false;
-        } else {
-            state.net_incomplete = true;
-            state.net_prior_retained = true;
-            state.net_error = Some(
-                "stream ended before a usable document arrived — previous UI retained".to_string(),
-            );
-            return;
-        }
-    } else {
-        if !state.ui.controller.finished() {
-            state.ui.controller.push_chunk("", true);
-        }
-        state.net_incomplete = state.ui.controller.parse_incomplete();
-    }
-    state.ui.sync_edits();
-    resolve(state);
-}
-
-/// Adopt a complete final document (network `final` event or a model
-/// re-send): subject to the adoption policy, user-edited values are
-/// transplanted into it so typing/sliders/checkboxes survive.
-fn apply_final(state: &mut State, t: &str) {
-    let mut fresh = scene_controller(state.scene, state.ui.controller.policy().clone());
-    fresh.set_source(t, true);
-    state.staged = None;
-    if adoption_acceptable(&fresh, true) {
-        transplant_user_values(&state.ui.controller, &mut fresh, &state.ui.edited_fields);
-        state.net_incomplete = fresh.parse_incomplete();
-        state.ui.controller = fresh;
-        state.net_prior_retained = false;
-        state.ui.sync_edits();
-        resolve(state);
-    } else {
-        state.net_incomplete = true;
-        state.net_prior_retained = true;
-        state.net_error =
-            Some("final document was malformed or incomplete — previous UI retained".to_string());
-    }
-}
-
-/// Drain transport events into the controller. Returns true when UI
-/// state changed. Generation fencing lives in the handle: after a
-/// restart/stop, stale events are dropped by generation mismatch.
-fn pump_network(state: &mut State) -> bool {
-    let Some(handle) = state.transport.as_mut() else {
-        return false;
-    };
-    let events = handle.poll();
-    if events.is_empty() {
-        return false;
-    }
-    let mut changed = false;
-    let mut terminal = false;
-    let mut text_buf = String::new();
-    for ev in events {
-        match ev {
-            TransportEvent::Text(t) => {
-                text_buf.push_str(&t);
-                changed = true;
-            }
-            TransportEvent::Edit(patch) => {
-                if !text_buf.is_empty() {
-                    feed_text(state, &text_buf);
-                    text_buf.clear();
-                }
-                feed_edit(state, &patch);
-                changed = true;
-            }
-            TransportEvent::Final(t) => {
-                // A final document supersedes everything staged or
-                // buffered — subject to the same adoption policy as
-                // staged streams: usable tree, or clean intentional
-                // empty. A malformed/incomplete final never replaces
-                // the visible document; the prior UI is retained and
-                // the rejection is reported. Accepted finals adopt
-                // atomically, fully finished, with user values
-                // transplanted before sync/queries.
-                text_buf.clear();
-                apply_final(state, &t);
-                state.net_done = true;
-                terminal = true;
-                changed = true;
-            }
-            TransportEvent::Done => {
-                if !text_buf.is_empty() {
-                    feed_text(state, &text_buf);
-                    text_buf.clear();
-                }
-                finish_document(state);
-                state.net_done = true;
-                terminal = true;
-                changed = true;
-            }
-            TransportEvent::Failed(m) => {
-                text_buf.clear();
-                // Discard an unadopted staged document: the prior UI
-                // (and typed drafts in it) stay exactly as they were.
-                // An adopted partial doc stays visible and usable;
-                // the error line reports the truncation honestly.
-                let discarded = state.staged.take().is_some();
-                state.net_prior_retained = discarded;
-                if !discarded && !state.ui.controller.finished() {
-                    state.net_incomplete = true;
-                }
-                state.net_error = Some(m);
-                terminal = true;
-                changed = true;
-            }
-        }
-    }
-    if !text_buf.is_empty() {
-        feed_text(state, &text_buf);
-    }
-    if terminal {
-        state.transport = None;
-    }
-    changed
-}
-
 /// Cadence at which a live network transport / image fetch is drained.
 /// The transport and asset workers are plain threads with no waker, so
 /// the host asks the shell for a poll while any of them is live.
@@ -1397,57 +1099,6 @@ fn status_line(state: &State) -> String {
     }
 }
 
-fn net_row(state: &State, kit: &Kit, dark: bool) -> El {
-    let active = state.transport.is_some();
-    let (label, variant) = if active {
-        ("Stop", ButtonVariant::Danger)
-    } else {
-        ("Connect", ButtonVariant::Neutral)
-    };
-    let btn = Button::new(label)
-        .variant(variant)
-        .control_size(ControlSize::Regular)
-        .on_press(|s: &mut State, _tx: &mut Tx| {
-            if s.transport.is_some() {
-                stop_network(s);
-            } else {
-                connect(s);
-            }
-            s.mode = Mode::Network;
-        })
-        .build(kit)
-        .key("net-toggle");
-    let theme = tok::theme(dark);
-    let input = text_input(&state.endpoint, type_::BODY)
-        .key("endpoint-input")
-        .label("Stream endpoint URL")
-        .role("textbox")
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .h(36.0)
-        .py(9.)
-        .px(10.0)
-        .fill(theme.control_off)
-        .color(theme.text)
-        .on_edit(|s: &mut State| &mut s.endpoint);
-    // Stacked for the inspector's narrow widths: a horizontal row
-    // let the endpoint text run under the format label and button.
-    col().key("net-row").w_full().gap(6.0).child(input).child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(
-                text(state.net_format_label.clone())
-                    .font(type_::LABEL)
-                    .color(tok::theme(dark).text_secondary),
-            )
-            .child(el().grow(1.0))
-            .child(btn),
-    )
-}
-
 fn problem_detail(state: &State) -> String {
     let reportable = state.ui.controller.reportable_problems();
     if reportable.is_empty() {
@@ -1709,222 +1360,6 @@ fn init() -> State {
     st
 }
 
-fn scene_idle(s: &mut State) {
-    restart(s);
-    s.phase = Phase::Idle;
-}
-fn scene_streaming(s: &mut State) {
-    s.scene = DemoScene::Travel;
-    restart(s);
-    push_up_to(s, program::PROGRAM.len() * 55 / 100);
-    s.phase = Phase::Held;
-}
-fn scene_complete(s: &mut State) {
-    s.scene = DemoScene::Travel;
-    restart(s);
-    push_up_to(s, program::PROGRAM.len());
-    s.phase = Phase::Done;
-}
-fn scene_edited(s: &mut State) {
-    scene_complete(s);
-    s.ui.controller.apply_edit(program::EDIT_PATCH);
-    s.ui.sync_edits();
-}
-
-/// Evidence scenes for a headline program (`--program analyst` is
-/// the windowed equivalent; these exist for headless captures).
-/// `ops-*` capture names remain as aliases of the analyst scenes.
-fn scene_analyst_streaming(s: &mut State) {
-    s.scene = DemoScene::Analyst;
-    restart(s);
-    push_up_to(s, s.source().len() * 55 / 100);
-    s.phase = Phase::Held;
-}
-fn scene_analyst_complete(s: &mut State) {
-    s.scene = DemoScene::Analyst;
-    restart(s);
-    push_up_to(s, s.source().len());
-    s.phase = Phase::Done;
-}
-/// Capture-only: Act 1 with its follow-up applied and the Source
-/// inspector open (Desk counterpart of `studio-source`).
-fn scene_analyst_source(s: &mut State) {
-    scene_analyst_edited(s);
-    s.source_open = true;
-}
-
-fn scene_analyst_edited(s: &mut State) {
-    scene_analyst_complete(s);
-    s.ui.controller.apply_edit(s.edit_patch());
-    s.ui.sync_edits();
-    s.edit_applied = true;
-}
-fn scene_contract_streaming(s: &mut State) {
-    s.scene = DemoScene::Contract;
-    restart(s);
-    push_up_to(s, s.source().len() * 55 / 100);
-    s.phase = Phase::Held;
-}
-fn scene_contract_complete(s: &mut State) {
-    s.scene = DemoScene::Contract;
-    restart(s);
-    push_up_to(s, s.source().len());
-    s.phase = Phase::Done;
-}
-fn scene_contract_edited(s: &mut State) {
-    scene_contract_complete(s);
-    s.ui.controller.apply_edit(s.edit_patch());
-    s.ui.sync_edits();
-    s.edit_applied = true;
-}
-fn scene_refund_streaming(s: &mut State) {
-    s.scene = DemoScene::Refund;
-    restart(s);
-    push_up_to(s, s.source().len() * 55 / 100);
-    s.phase = Phase::Held;
-}
-fn scene_refund_complete(s: &mut State) {
-    s.scene = DemoScene::Refund;
-    restart(s);
-    push_up_to(s, s.source().len());
-    s.phase = Phase::Done;
-}
-fn scene_refund_edited(s: &mut State) {
-    scene_refund_complete(s);
-    s.ui.controller.apply_edit(s.edit_patch());
-    s.ui.sync_edits();
-    s.edit_applied = true;
-}
-
-/// Capture-only: the Incident Desk with all three acts genuinely
-/// completed, showing the closing case summary. The snapshots use
-/// the same values the three-act story captures at each validated
-/// action (see tests::clarity); this scene exists so the summary
-/// layout can be eyeballed like the other evidence scenes.
-fn scene_case_closed(s: &mut State) {
-    s.scene = DemoScene::Contract;
-    restart(s);
-    push_up_to(s, s.source().len());
-    s.phase = Phase::Done;
-    s.ui.controller
-        .write("$reviewer", openui_lang::Value::Str("Morgan Lee".into()));
-    s.ui.controller
-        .write("$decision", openui_lang::Value::Str("approve".into()));
-    let mut attest = openui_lang::Map::new();
-    attest.insert("accurate".to_string(), openui_lang::Value::Bool(true));
-    s.ui.controller
-        .write("$attest", openui_lang::Value::Map(attest));
-    s.ui.controller
-        .write("$contractSigned", openui_lang::Value::Bool(true));
-    s.ui.sync_edits();
-    s.act1_done = true;
-    s.case_threshold_ms = Some(220.0);
-    s.act2_done = true;
-    s.case_receipt = Some("RF-4821-001".into());
-    s.act3_done = true;
-    s.case_reviewer = Some("Morgan Lee".into());
-    s.case_decision = Some("approve".into());
-}
-
-/// Evidence scenes for the gallery program (capture-only, like ops).
-fn scene_gallery_streaming(s: &mut State) {
-    s.scene = DemoScene::Gallery;
-    restart(s);
-    push_up_to(s, s.source().len() * 55 / 100);
-    s.phase = Phase::Held;
-}
-fn scene_gallery_complete(s: &mut State) {
-    s.scene = DemoScene::Gallery;
-    restart(s);
-    push_up_to(s, s.source().len());
-    s.phase = Phase::Done;
-}
-fn scene_gallery_edited(s: &mut State) {
-    scene_gallery_complete(s);
-    s.ui.controller.apply_edit(s.edit_patch());
-    s.ui.sync_edits();
-    s.edit_applied = true;
-}
-/// Evidence scene: connect to the fixture endpoint (set by --url /
-/// OPENUI_STREAM_URL in init) so captures can show the real
-/// network-complete state. Capture with --frames so the stream runs.
-fn scene_network(s: &mut State) {
-    restart(s);
-    connect(s);
-}
-
-/// Evidence scene: one program exercising the newer components —
-/// loaded + blocked + missing images, icons, a real DatePicker
-/// calendar, and an EditableTable. Image URLs point at the loopback
-/// fixture server (OPENUI_SHOWCASE_IMG overrides the base URL).
-/// Capture-only: an EditableTable whose string column holds long
-/// prose, so multiline cell layout can be eyeballed (top-aligned
-/// wrapping with balanced vertical padding, no clipped last line).
-/// Capture-only: Steps dots and Carousel dots/arrows at reading
-/// size, so badge-number centering can be eyeballed.
-fn scene_badges(s: &mut State) {
-    s.scene = DemoScene::Gallery;
-    restart(s);
-    s.phase = Phase::Done;
-    let prog = r#"
-root = Stack([stepsCard, carCard], "column", "m")
-stepsCard = Card([CardHeader("Steps", "Numbered circles"), tourSteps])
-tourSteps = Steps([stepPick, stepSave])
-stepPick = StepsItem("Pick", "Choose something")
-stepSave = StepsItem("Save", "Confirm the choice")
-carCard = Card([CardHeader("Carousel", "Arrows and numbered dots"), tourCarousel])
-tourCarousel = Carousel([[carPage1], [carPage2], [carPage3]])
-carPage1 = TextContent("Carousel page one", "default")
-carPage2 = TextContent("Carousel page two", "default")
-carPage3 = TextContent("Carousel page three", "default")
-"#;
-    s.ui.controller.set_source(prog, true);
-    s.ui.sync_edits();
-    resolve(s);
-}
-
-fn scene_table_prose(s: &mut State) {
-    s.scene = DemoScene::Gallery;
-    restart(s);
-    s.phase = Phase::Done;
-    let prog = r#"
-root = Stack([et])
-et = EditableTable("rows", [{header: "City", type: "string"}, {header: "Notes", type: "string"}, {header: "Nights", type: "number"}, {header: "Day", type: "date"}, {header: "Tier", type: "select", options: [{value: "basic", label: "Basic"}, {value: "plus", label: "Plus"}]}], [{id: "r1", values: ["Kyoto", "A long prose note that wraps across several lines in a narrow cell and keeps editing in place", 3, "2026-04-15", "basic"]}])
-"#;
-    s.ui.controller.set_source(prog, true);
-    s.ui.sync_edits();
-    resolve(s);
-}
-
-fn scene_showcase(s: &mut State) {
-    restart(s);
-    s.phase = Phase::Done;
-    let base = std::env::var("OPENUI_SHOWCASE_IMG")
-        .unwrap_or_else(|_| "http://127.0.0.1:18765".to_string());
-    let prog = format!(
-        r#"
-$v = "2026-04-15"
-root = Stack([img1, gal, it, dp, et, ic])
-img1 = Image("fixture photo", "{base}/img.png")
-gal = ImageGallery(["{base}/img.png", "https://example.com/blocked.png", "{base}/missing.png"])
-it = IconText(Icon("plane"), null, "sm", "By plane", null, true)
-dp = DatePicker("d", null, null, $v)
-et = EditableTable("rows", [{{header: "City", type: "string"}}, {{header: "Nights", type: "number"}}], [{{id: "r1", values: ["Kyoto", 3]}}, {{id: "r2", values: ["Oslo", 2]}}])
-ic = Icon("mountain")
-"#
-    );
-    s.ui.controller.set_source(&prog, true);
-    s.ui.sync_edits();
-    resolve(s);
-}
-
-fn scene_modal(s: &mut State) {
-    scene_complete(s);
-    s.ui.controller
-        .write("$showDetails", openui_lang::Value::Bool(true));
-    s.ui.sync_edits();
-}
-
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
     run_app();
@@ -1938,45 +1373,78 @@ pub fn run_app() {
             ("studio-edited", studio::edited),
             ("studio-vinyl", studio::vinyl),
             ("studio-source", studio::source),
-            ("start", scene_idle as fn(&mut State)),
-            ("streaming", scene_streaming as fn(&mut State)),
-            ("complete", scene_complete as fn(&mut State)),
-            ("edited", scene_edited as fn(&mut State)),
-            ("modal", scene_modal as fn(&mut State)),
-            ("network", scene_network as fn(&mut State)),
-            ("showcase", scene_showcase as fn(&mut State)),
-            ("table-prose", scene_table_prose as fn(&mut State)),
-            ("badges", scene_badges as fn(&mut State)),
+            ("start", scenes::scene_idle as fn(&mut State)),
+            ("streaming", scenes::scene_streaming as fn(&mut State)),
+            ("complete", scenes::scene_complete as fn(&mut State)),
+            ("edited", scenes::scene_edited as fn(&mut State)),
+            ("modal", scenes::scene_modal as fn(&mut State)),
+            ("network", scenes::scene_network as fn(&mut State)),
+            ("showcase", scenes::scene_showcase as fn(&mut State)),
+            ("table-prose", scenes::scene_table_prose as fn(&mut State)),
+            ("badges", scenes::scene_badges as fn(&mut State)),
             (
                 "analyst-streaming",
-                scene_analyst_streaming as fn(&mut State),
+                scenes::scene_analyst_streaming as fn(&mut State),
             ),
-            ("analyst-complete", scene_analyst_complete as fn(&mut State)),
-            ("analyst-edited", scene_analyst_edited as fn(&mut State)),
-            ("analyst-source", scene_analyst_source as fn(&mut State)),
+            (
+                "analyst-complete",
+                scenes::scene_analyst_complete as fn(&mut State),
+            ),
+            (
+                "analyst-edited",
+                scenes::scene_analyst_edited as fn(&mut State),
+            ),
+            (
+                "analyst-source",
+                scenes::scene_analyst_source as fn(&mut State),
+            ),
             (
                 "contract-streaming",
-                scene_contract_streaming as fn(&mut State),
+                scenes::scene_contract_streaming as fn(&mut State),
             ),
             (
                 "contract-complete",
-                scene_contract_complete as fn(&mut State),
+                scenes::scene_contract_complete as fn(&mut State),
             ),
-            ("contract-edited", scene_contract_edited as fn(&mut State)),
-            ("refund-streaming", scene_refund_streaming as fn(&mut State)),
-            ("refund-complete", scene_refund_complete as fn(&mut State)),
-            ("refund-edited", scene_refund_edited as fn(&mut State)),
-            ("case-closed", scene_case_closed as fn(&mut State)),
+            (
+                "contract-edited",
+                scenes::scene_contract_edited as fn(&mut State),
+            ),
+            (
+                "refund-streaming",
+                scenes::scene_refund_streaming as fn(&mut State),
+            ),
+            (
+                "refund-complete",
+                scenes::scene_refund_complete as fn(&mut State),
+            ),
+            (
+                "refund-edited",
+                scenes::scene_refund_edited as fn(&mut State),
+            ),
+            ("case-closed", scenes::scene_case_closed as fn(&mut State)),
             // Legacy aliases for the superseded ops capture names.
-            ("ops-streaming", scene_analyst_streaming as fn(&mut State)),
-            ("ops-complete", scene_analyst_complete as fn(&mut State)),
-            ("ops-edited", scene_analyst_edited as fn(&mut State)),
+            (
+                "ops-streaming",
+                scenes::scene_analyst_streaming as fn(&mut State),
+            ),
+            (
+                "ops-complete",
+                scenes::scene_analyst_complete as fn(&mut State),
+            ),
+            ("ops-edited", scenes::scene_analyst_edited as fn(&mut State)),
             (
                 "gallery-streaming",
-                scene_gallery_streaming as fn(&mut State),
+                scenes::scene_gallery_streaming as fn(&mut State),
             ),
-            ("gallery-complete", scene_gallery_complete as fn(&mut State)),
-            ("gallery-edited", scene_gallery_edited as fn(&mut State)),
+            (
+                "gallery-complete",
+                scenes::scene_gallery_complete as fn(&mut State),
+            ),
+            (
+                "gallery-edited",
+                scenes::scene_gallery_edited as fn(&mut State),
+            ),
         ],
         setup: Some(studio::setup),
         poll: Some(poll),

@@ -1,6 +1,6 @@
 // GENERATED from lucide-static 0.469.0 icon-nodes.json (ISC License, see lucide-LICENSE.txt).
 // Regenerate: bodies in lucide_bodies.txt joined in the same sorted-name order, one per line.
-pub static LUCIDE_INDEX: &[(&str, u32, u32)] = &[
+pub(super) static LUCIDE_INDEX: &[(&str, u32, u32)] = &[
     ("a-arrow-down", 0, 259),
     ("a-arrow-up", 260, 260),
     ("a-large-small", 521, 279),

@@ -376,100 +376,116 @@ fn run_inner(
 ) -> Result<(), String> {
     let resp = open_response(cfg, cancel)?;
     let mut reader = resp.into_reader();
+    match cfg.format {
+        StreamFormat::Raw => run_raw_stream(&mut reader, cfg.max_bytes, generation, cancel, tx),
+        StreamFormat::Sse => run_sse_stream(&mut reader, cfg.max_bytes, generation, cancel, tx),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_raw_stream(
+    reader: &mut dyn Read,
+    max_bytes: usize,
+    generation: u64,
+    cancel: &AtomicBool,
+    tx: &SyncSender<(u64, TransportEvent)>,
+) -> Result<(), String> {
     let mut decoder = IncrementalUtf8::new();
     let mut total: usize = 0;
     let mut buf = [0u8; 8192];
-    match cfg.format {
-        StreamFormat::Raw => loop {
-            if cancel.load(Ordering::SeqCst) {
-                return Err("cancelled".to_string());
-            }
-            match reader.read(&mut buf) {
-                Ok(0) => {
-                    let tail = decoder.finish();
-                    if !tail.is_empty() && !send(tx, generation, TransportEvent::Text(tail), cancel)
-                    {
-                        return Ok(());
-                    }
-                    let _ = send(tx, generation, TransportEvent::Done, cancel);
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("cancelled".to_string());
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => {
+                let tail = decoder.finish();
+                if !tail.is_empty() && !send(tx, generation, TransportEvent::Text(tail), cancel) {
                     return Ok(());
                 }
-                Ok(n) => {
-                    total += n;
-                    if total > cfg.max_bytes {
-                        return Err(format!("stream exceeded {} byte cap", cfg.max_bytes));
-                    }
-                    let text = decoder.push(&buf[..n]);
-                    if !text.is_empty() && !send(tx, generation, TransportEvent::Text(text), cancel)
-                    {
-                        return Err("cancelled".to_string());
-                    }
+                let _ = send(tx, generation, TransportEvent::Done, cancel);
+                return Ok(());
+            }
+            Ok(n) => {
+                total += n;
+                if total > max_bytes {
+                    return Err(format!("stream exceeded {max_bytes} byte cap"));
                 }
-                Err(e) => {
-                    if cancel.load(Ordering::SeqCst) {
-                        return Err("cancelled".to_string());
-                    }
-                    return Err(format!("read failed ({:?})", e.kind()));
+                let text = decoder.push(&buf[..n]);
+                if !text.is_empty() && !send(tx, generation, TransportEvent::Text(text), cancel) {
+                    return Err("cancelled".to_string());
                 }
             }
-        },
-        StreamFormat::Sse => {
-            let mut parser = SseParser::new();
-            let mut saw_terminal = false;
-            loop {
+            Err(e) => {
                 if cancel.load(Ordering::SeqCst) {
                     return Err("cancelled".to_string());
                 }
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        total += n;
-                        if total > cfg.max_bytes {
-                            return Err(format!("stream exceeded {} byte cap", cfg.max_bytes));
-                        }
-                        let text = decoder.push(&buf[..n]);
-                        // Feed the decoded text through the line parser
-                        // (it buffers incomplete lines itself).
-                        for ev in parser.feed(&text) {
-                            match classify_sse(ev) {
-                                SseAction::Event(t) => {
-                                    // `final` is terminal by contract:
-                                    // the worker stops here and never
-                                    // waits for a following `done`.
-                                    let terminal = matches!(
-                                        t,
-                                        TransportEvent::Final(_)
-                                            | TransportEvent::Done
-                                            | TransportEvent::Failed(_)
-                                    );
-                                    if terminal {
-                                        saw_terminal = true;
-                                    }
-                                    if !send(tx, generation, t, cancel) {
-                                        return Err("cancelled".to_string());
-                                    }
-                                    if terminal {
-                                        return Ok(());
-                                    }
-                                }
-                                SseAction::Ignore => {}
-                            }
-                        }
+                return Err(format!("read failed ({:?})", e.kind()));
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_sse_stream(
+    reader: &mut dyn Read,
+    max_bytes: usize,
+    generation: u64,
+    cancel: &AtomicBool,
+    tx: &SyncSender<(u64, TransportEvent)>,
+) -> Result<(), String> {
+    let mut decoder = IncrementalUtf8::new();
+    let mut parser = SseParser::new();
+    let mut total: usize = 0;
+    let mut buf = [0u8; 8192];
+    let mut saw_terminal = false;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("cancelled".to_string());
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                total += n;
+                if total > max_bytes {
+                    return Err(format!("stream exceeded {max_bytes} byte cap"));
+                }
+                let text = decoder.push(&buf[..n]);
+                // Feed the decoded text through the line parser
+                // (it buffers incomplete lines itself).
+                for ev in parser.feed(&text) {
+                    let SseAction::Event(t) = classify_sse(ev) else {
+                        continue;
+                    };
+                    // `final` is terminal by contract: the worker stops
+                    // here and never waits for a following `done`.
+                    let terminal = matches!(
+                        t,
+                        TransportEvent::Final(_) | TransportEvent::Done | TransportEvent::Failed(_)
+                    );
+                    if terminal {
+                        saw_terminal = true;
                     }
-                    Err(e) => {
-                        if cancel.load(Ordering::SeqCst) {
-                            return Err("cancelled".to_string());
-                        }
-                        return Err(format!("read failed ({:?})", e.kind()));
+                    if !send(tx, generation, t, cancel) {
+                        return Err("cancelled".to_string());
+                    }
+                    if terminal {
+                        return Ok(());
                     }
                 }
             }
-            if !saw_terminal {
-                return Err("SSE connection closed before done/final event".to_string());
+            Err(e) => {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err("cancelled".to_string());
+                }
+                return Err(format!("read failed ({:?})", e.kind()));
             }
-            Ok(())
         }
     }
+    if !saw_terminal {
+        return Err("SSE connection closed before done/final event".to_string());
+    }
+    Ok(())
 }
 
 enum SseAction {
@@ -477,48 +493,62 @@ enum SseAction {
     Ignore,
 }
 
-fn classify_sse((event, data): (String, String)) -> SseAction {
-    let named = !event.is_empty();
-    if named {
-        return match event.as_str() {
-            "delta" => SseAction::Event(TransportEvent::Text(data)),
-            "final" => SseAction::Event(TransportEvent::Final(data)),
-            "edit" => SseAction::Event(TransportEvent::Edit(data)),
-            "done" => SseAction::Event(TransportEvent::Done),
-            "error" => SseAction::Event(TransportEvent::Failed(sanitize(&data))),
-            _ => SseAction::Ignore,
-        };
+fn classify_named_sse(event: &str, data: String) -> SseAction {
+    match event {
+        "delta" => SseAction::Event(TransportEvent::Text(data)),
+        "final" => SseAction::Event(TransportEvent::Final(data)),
+        "edit" => SseAction::Event(TransportEvent::Edit(data)),
+        "done" => SseAction::Event(TransportEvent::Done),
+        "error" => SseAction::Event(TransportEvent::Failed(sanitize(&data))),
+        _ => SseAction::Ignore,
     }
-    // A default event that is shaped like a JSON envelope but does not
-    // parse is a truncated/malformed envelope, never program text:
-    // appending it would corrupt the source.
-    if data.trim_start().starts_with("{\"type\"")
-        && serde_json::from_str::<serde_json::Value>(&data).is_err()
-    {
-        return SseAction::Ignore;
+}
+
+/// Classify a default (unnamed) SSE payload as a JSON envelope if it
+/// parses as one, or ignore it when it looks like a truncated/malformed
+/// envelope (`{"type"...`) so partial JSON is never appended as source.
+/// Returns `None` for plain non-JSON text.
+fn classify_json_envelope(data: &str) -> Option<SseAction> {
+    match serde_json::from_str::<serde_json::Value>(data) {
+        Ok(v) => {
+            let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            let text = v
+                .get("text")
+                .or_else(|| v.get("delta"))
+                .or_else(|| v.get("final"))
+                .or_else(|| v.get("edit"))
+                .and_then(|t| t.as_str());
+            let action = match (ty, text) {
+                ("delta", Some(t)) => SseAction::Event(TransportEvent::Text(t.to_string())),
+                ("final", Some(t)) => SseAction::Event(TransportEvent::Final(t.to_string())),
+                ("edit", Some(t)) => SseAction::Event(TransportEvent::Edit(t.to_string())),
+                ("done", _) => SseAction::Event(TransportEvent::Done),
+                ("error", Some(t)) => SseAction::Event(TransportEvent::Failed(sanitize(t))),
+                _ => SseAction::Ignore,
+            };
+            Some(action)
+        }
+        Err(_) if data.trim_start().starts_with("{\"type\"") => Some(SseAction::Ignore),
+        Err(_) => None,
     }
-    // Default event: JSON envelope if it parses as one, else raw delta.
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&data) {
-        let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        let text = v
-            .get("text")
-            .or_else(|| v.get("delta"))
-            .or_else(|| v.get("final"))
-            .or_else(|| v.get("edit"))
-            .and_then(|t| t.as_str());
-        return match (ty, text) {
-            ("delta", Some(t)) => SseAction::Event(TransportEvent::Text(t.to_string())),
-            ("final", Some(t)) => SseAction::Event(TransportEvent::Final(t.to_string())),
-            ("edit", Some(t)) => SseAction::Event(TransportEvent::Edit(t.to_string())),
-            ("done", _) => SseAction::Event(TransportEvent::Done),
-            ("error", Some(t)) => SseAction::Event(TransportEvent::Failed(sanitize(t))),
-            _ => SseAction::Ignore,
-        };
+}
+
+fn classify_default_sse(data: String) -> SseAction {
+    if let Some(action) = classify_json_envelope(&data) {
+        return action;
     }
     if data.is_empty() {
         SseAction::Ignore
     } else {
         SseAction::Event(TransportEvent::Text(data))
+    }
+}
+
+fn classify_sse((event, data): (String, String)) -> SseAction {
+    if !event.is_empty() {
+        classify_named_sse(&event, data)
+    } else {
+        classify_default_sse(data)
     }
 }
 

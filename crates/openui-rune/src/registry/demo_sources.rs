@@ -1,6 +1,6 @@
 //! Shared by the README generator and its consistency test, never linked
 //! into the renderer. Scan both the initial program and follow-up edits.
-pub fn read() -> Vec<(String, String)> {
+pub(super) fn read() -> Vec<(String, String)> {
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../travel-workbench/src");
     let source = |name: &str| {
         std::fs::read_to_string(base.join(name))

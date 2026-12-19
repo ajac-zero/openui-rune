@@ -161,7 +161,6 @@ pub(super) fn format_typed_value(ty: &str, v: &Value) -> String {
     }
 }
 
-#[allow(clippy::needless_range_loop)]
 pub(super) fn render_table<S: HostState + 'static>(
     el: &Element,
     pal: &Palette,
@@ -336,26 +335,35 @@ pub(super) fn column_options(c: &Value) -> Vec<(String, String)> {
     out
 }
 
-pub(super) fn render_editable_table<S: HostState + 'static>(
-    pal: &Palette,
-    ui: &crate::OpenUiState,
-    el: &Element,
-    key: &str,
-    vp: &mut Viewport,
-) -> El {
-    // Real write-back grid: cell drafts are retained per (table, row
-    // id, column), and every edit writes the full rows value into the
-    // runtime field store, so validation and submission payloads
-    // carry user edits (see OpenUiState::on_table_cell_edited).
-    let name = s(el, "name");
-    let form = vp.form.clone();
-    // Column definitions: maps or elements with header/label + type.
-    let mut headers: Vec<String> = Vec::new();
-    let mut col_types: Vec<String> = Vec::new();
-    let mut col_options: Vec<Vec<(String, String)>> = Vec::new();
-    if let Some(Value::List(cols)) = el.props.get("columns") {
-        for c in cols {
-            let (h, t) = match c {
+/// Single-line cell height, vertical padding, and body line pitch for
+/// `EditableTable` editors. BODY text lays out at a 16pt line pitch, so
+/// single-line cells are `16 + 2 * 8 = 32pt` tall and match select triggers.
+const EDITABLE_CELL_H: f32 = 32.0;
+const EDITABLE_CELL_PAD_Y: f32 = 8.0;
+const EDITABLE_CELL_LINE: f32 = 16.0;
+
+struct EditableColumn {
+    header: String,
+    col_type: String,
+    options: Vec<(String, String)>,
+}
+
+struct EditableTableCtx<'a> {
+    pal: &'a Palette,
+    ui: &'a crate::OpenUiState,
+    key: &'a str,
+    name: &'a str,
+    draft_key: &'a str,
+    form: Option<&'a str>,
+}
+
+fn parse_editable_columns(el: &Element) -> Vec<EditableColumn> {
+    let Some(Value::List(cols)) = el.props.get("columns") else {
+        return Vec::new();
+    };
+    cols.iter()
+        .map(|c| {
+            let (header, col_type) = match c {
                 Value::Map(m) => (
                     m.get("header")
                         .or_else(|| m.get("label"))
@@ -370,28 +378,23 @@ pub(super) fn render_editable_table<S: HostState + 'static>(
                 }
                 _ => (String::new(), String::new()),
             };
-            headers.push(h);
-            col_types.push(t);
-            col_options.push(column_options(c));
-        }
-    }
-    let rows: Vec<(String, Vec<Value>)> = match inst_for(vp, key) {
-        Some(inst) => ui.controller.editable_table_rows(inst),
-        None => match el.props.get("data") {
-            Some(v) => crate::parse_rows_value(v),
-            None => Vec::new(),
-        },
-    };
-    let draft_key = inst_for(vp, key)
-        .map(|i| i.draft_key.clone())
-        .unwrap_or_else(|| key.to_string());
-    // Column shares follow content: long-text (string) columns get
-    // up to ~3.5x a short column's share, so prose cells stay
-    // readable instead of clipping mid-sentence in an equal third.
-    // Recomputed per render from current cell values/drafts.
-    let col_weights: Vec<f32> = (0..headers.len())
-        .map(|ci| {
-            let ty = col_types.get(ci).map(String::as_str).unwrap_or("");
+            EditableColumn {
+                header,
+                col_type,
+                options: column_options(c),
+            }
+        })
+        .collect()
+}
+
+/// Column shares follow content: long-text (string) columns get up to
+/// ~3.5x a short column's share, so prose cells stay readable instead
+/// of clipping mid-sentence in an equal third.
+fn editable_col_weights(cols: &[EditableColumn], rows: &[(String, Vec<Value>)]) -> Vec<f32> {
+    cols.iter()
+        .enumerate()
+        .map(|(ci, col)| {
+            let ty = col.col_type.as_str();
             if ty.eq_ignore_ascii_case("select")
                 || ty.eq_ignore_ascii_case("number")
                 || ty.eq_ignore_ascii_case("date")
@@ -406,214 +409,295 @@ pub(super) fn render_editable_table<S: HostState + 'static>(
                 .unwrap_or(0);
             ((max_len as f32) / 28.0).clamp(1.0, 3.5)
         })
-        .collect();
+        .collect()
+}
+
+fn render_editable_header(
+    pal: &Palette,
+    key: &str,
+    cols: &[EditableColumn],
+    weights: &[f32],
+) -> El {
+    let mut hr = row().w_full().gap(8.0);
+    for (i, col_def) in cols.iter().enumerate() {
+        hr = hr.child(
+            col()
+                .key(format!("{key}/h#{i}"))
+                .grow(weights.get(i).copied().unwrap_or(1.0))
+                .shrink()
+                .min_w(0.0)
+                .child(txt(
+                    pal,
+                    col_def.header.clone(),
+                    type_::LABEL,
+                    pal.t.text_secondary,
+                )),
+        );
+    }
+    hr
+}
+
+struct EditableCellRef<'a> {
+    rid: &'a str,
+    ci: usize,
+    cellkey: &'a str,
+    col_type: &'a str,
+}
+
+fn render_editable_text_cell<S: HostState + 'static>(
+    ctx: &EditableTableCtx<'_>,
+    cell: &EditableCellRef<'_>,
+    seed: String,
+    edit: &TextEdit,
+    weight: f32,
+) -> El {
+    let fk = cell.cellkey.to_string();
+    let fk2 = cell.cellkey.to_string();
+    let tk = ctx.draft_key.to_string();
+    let nm = ctx.name.to_string();
+    let form_c = ctx.form.map(str::to_string);
+    let rid_c = cell.rid.to_string();
+    let ci = cell.ci;
+    let col_type2 = cell.col_type.to_string();
+    // String cells are multiline editors: long prose wraps and the box
+    // grows with estimated lines (capped), so the whole value is
+    // inspectable/editable in place instead of scrolling sideways under
+    // the caret. Number/date cells stay single-line.
+    let is_text_col = !(cell.col_type.eq_ignore_ascii_case("number")
+        || cell.col_type.eq_ignore_ascii_case("date")
+        || cell.col_type.eq_ignore_ascii_case("select"));
+    let est_lines = if is_text_col {
+        edit.text
+            .split('\n')
+            .map(|l| ((l.chars().count() as f32) / 30.0).ceil().max(1.0) as usize)
+            .sum::<usize>()
+            .clamp(1, 6)
+    } else {
+        1
+    };
+    let cell_h = if is_text_col {
+        (est_lines as f32 * EDITABLE_CELL_LINE + 2.0 * EDITABLE_CELL_PAD_Y).max(EDITABLE_CELL_H)
+    } else {
+        EDITABLE_CELL_H
+    };
+    let mut inp = text_input(edit, type_::BODY)
+        .key(cell.cellkey.to_string())
+        .label(format!("{} column {ci}", cell.rid))
+        .role("textbox")
+        .grow(weight)
+        .shrink()
+        .min_w(0.0)
+        .h(cell_h)
+        .py(EDITABLE_CELL_PAD_Y)
+        .px(6.0)
+        .radius(6.0)
+        .fill(ctx.pal.t.control_off)
+        .color(ctx.pal.t.text)
+        .on_edit(move |st: &mut S| {
+            st.openui()
+                .edits
+                .entry(fk.clone())
+                .or_insert_with(|| TextEdit::new(seed.clone()))
+        })
+        .on_input_change(move |st: &mut S, _tx: &mut rune::Tx| {
+            let text = st
+                .openui()
+                .edits
+                .get(&fk2)
+                .map(|e| e.text.clone())
+                .unwrap_or_default();
+            st.openui().on_table_cell_edited_typed(
+                form_c.as_deref(),
+                &nm,
+                &tk,
+                &fk2,
+                &rid_c,
+                ci,
+                &text,
+                &col_type2,
+            );
+        });
+    if !is_text_col {
+        inp = inp.single_line();
+    }
+    inp
+}
+
+fn render_editable_select_cell<S: HostState + 'static>(
+    ctx: &EditableTableCtx<'_>,
+    cell: &EditableCellRef<'_>,
+    cur: &str,
+    options: &[(String, String)],
+) -> El {
+    // Native select cell editor (mirrors `Select`): a trigger showing
+    // the current label toggles the option list; choosing one writes
+    // the value back through the same typed table write path as text
+    // edits, so bound runtime state and submissions carry it.
+    let cur_label = options
+        .iter()
+        .find(|(v, _)| v == cur)
+        .map(|(_, l)| l.clone())
+        .unwrap_or_else(|| cur.to_string());
+    let mut shell = col()
+        .key(format!("{}/shell", cell.cellkey))
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0);
+    let tk2 = cell.cellkey.to_string();
+    let is_open = ctx.ui.open_selects.contains(cell.cellkey);
+    let ci = cell.ci;
+    let trigger = rune_el()
+        .key(format!("{}/trigger", cell.cellkey))
+        .role("button")
+        .label(format!("{} column {ci} select", cell.rid))
+        .focusable(true)
+        .w_full()
+        .h(EDITABLE_CELL_H)
+        .px(8.0)
+        .center_y()
+        .radius(6.0)
+        .fill(ctx.pal.t.control_off)
+        .on_press(move |st: &mut S| {
+            let u = st.openui();
+            if !u.open_selects.remove(&tk2) {
+                u.open_selects.insert(tk2.clone());
+            }
+        })
+        .child(select_face(ctx.pal, cur_label, is_open));
+    shell = shell.child(trigger);
+    if is_open {
+        for (oi, (v, l)) in options.iter().enumerate() {
+            let vv = v.clone();
+            let fk3 = cell.cellkey.to_string();
+            let tk3 = ctx.draft_key.to_string();
+            let nm3 = ctx.name.to_string();
+            let fm3 = ctx.form.map(str::to_string);
+            let rid3 = cell.rid.to_string();
+            let ct3 = cell.col_type.to_string();
+            let opt = rune_el()
+                .key(format!("{}/option#{oi}", cell.cellkey))
+                .role("button")
+                .label(l.clone())
+                .focusable(true)
+                .w_full()
+                .px(8.0)
+                .py(5.0)
+                .radius(6.0)
+                .fill(if v == cur {
+                    ctx.pal.accent(0).alpha(0.25)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |st: &mut S| {
+                    st.openui()
+                        .edits
+                        .insert(fk3.clone(), TextEdit::new(vv.clone()));
+                    st.openui().on_table_cell_edited_typed(
+                        fm3.as_deref(),
+                        &nm3,
+                        &tk3,
+                        &fk3,
+                        &rid3,
+                        ci,
+                        &vv,
+                        &ct3,
+                    );
+                    st.openui().open_selects.remove(&fk3);
+                })
+                .child(txt(ctx.pal, l.clone(), type_::BODY, ctx.pal.t.text));
+            shell = shell.child(opt);
+        }
+    }
+    shell
+}
+
+fn render_editable_row<S: HostState + 'static>(
+    ctx: &EditableTableCtx<'_>,
+    cols: &[EditableColumn],
+    weights: &[f32],
+    rid: &str,
+    vals: &[Value],
+) -> El {
+    let mut r = row()
+        .key(format!("{}/row#{rid}", ctx.key))
+        .w_full()
+        .gap(8.0);
+    for (ci, v) in vals.iter().enumerate() {
+        let cellkey = format!("{}/{rid}/{ci}", ctx.key);
+        let seed = value_display(v);
+        let fallback = TextEdit::new(seed.clone());
+        let edit = ctx.ui.edits.get(&cellkey).unwrap_or(&fallback);
+        let col_type = cols.get(ci).map(|c| c.col_type.as_str()).unwrap_or("");
+        let options = cols.get(ci).map(|c| c.options.as_slice()).unwrap_or(&[]);
+        let cell_ref = EditableCellRef {
+            rid,
+            ci,
+            cellkey: &cellkey,
+            col_type,
+        };
+        let cell = if col_type.eq_ignore_ascii_case("select") && !options.is_empty() {
+            render_editable_select_cell::<S>(ctx, &cell_ref, &edit.text, options)
+        } else {
+            let weight = weights.get(ci).copied().unwrap_or(1.0);
+            render_editable_text_cell::<S>(ctx, &cell_ref, seed, edit, weight)
+        };
+        r = r.child(cell);
+    }
+    r
+}
+
+fn render_editable_footer(pal: &Palette, ui: &crate::OpenUiState, draft_key: &str) -> Option<El> {
+    ui.field_errors
+        .get(draft_key)
+        .map(|err| txt(pal, err.clone(), type_::LABEL, pal.accent(2)))
+}
+
+pub(super) fn render_editable_table<S: HostState + 'static>(
+    pal: &Palette,
+    ui: &crate::OpenUiState,
+    el: &Element,
+    key: &str,
+    vp: &mut Viewport,
+) -> El {
+    // Real write-back grid: cell drafts are retained per (table, row
+    // id, column), and every edit writes the full rows value into the
+    // runtime field store, so validation and submission payloads
+    // carry user edits (see OpenUiState::on_table_cell_edited).
+    let name = s(el, "name");
+    let form = vp.form.clone();
+    let cols = parse_editable_columns(el);
+    let rows: Vec<(String, Vec<Value>)> = match inst_for(vp, key) {
+        Some(inst) => ui.controller.editable_table_rows(inst),
+        None => match el.props.get("data") {
+            Some(v) => crate::parse_rows_value(v),
+            None => Vec::new(),
+        },
+    };
+    let draft_key = inst_for(vp, key)
+        .map(|i| i.draft_key.clone())
+        .unwrap_or_else(|| key.to_string());
+    let weights = editable_col_weights(&cols, &rows);
+    let ctx = EditableTableCtx {
+        pal,
+        ui,
+        key,
+        name: &name,
+        draft_key: &draft_key,
+        form: form.as_deref(),
+    };
     let mut c = col()
         .key(key.to_string())
         .role("table")
         .label(name.clone())
         .w_full()
-        .gap(4.0);
-    let mut hr = row().w_full().gap(8.0);
-    for (i, h) in headers.iter().enumerate() {
-        hr = hr.child(
-            col()
-                .key(format!("{key}/h#{i}"))
-                .grow(col_weights.get(i).copied().unwrap_or(1.0))
-                .shrink()
-                .min_w(0.0)
-                .child(txt(pal, h.clone(), type_::LABEL, pal.t.text_secondary)),
-        );
+        .gap(4.0)
+        .child(render_editable_header(pal, key, &cols, &weights));
+    for (rid, vals) in &rows {
+        c = c.child(render_editable_row::<S>(&ctx, &cols, &weights, rid, vals));
     }
-    c = c.child(hr);
-    for (ri, (rid, vals)) in rows.iter().enumerate() {
-        let mut r = row().key(format!("{key}/row#{rid}")).w_full().gap(8.0);
-        for (ci, v) in vals.iter().enumerate() {
-            let cellkey = format!("{key}/{rid}/{ci}");
-            let seed = value_display(v);
-            let fallback = TextEdit::new(seed.clone());
-            let edit = ui.edits.get(&cellkey).unwrap_or(&fallback);
-            let col_type = col_types.get(ci).cloned().unwrap_or_default();
-            let fk = cellkey.clone();
-            let fk2 = cellkey.clone();
-            let tk = draft_key.clone();
-            let nm = name.clone();
-            let form_c = form.clone();
-            let rid_c = rid.clone();
-            let seed2 = seed.clone();
-            let col_type2 = col_type.clone();
-            // String cells are multiline editors: long prose wraps
-            // and the box grows with estimated lines (capped), so
-            // the whole value is inspectable/editable in place
-            // instead of scrolling sideways under the caret.
-            // Number/date cells stay single-line.
-            let is_text_col = !(col_type.eq_ignore_ascii_case("number")
-                || col_type.eq_ignore_ascii_case("date")
-                || col_type.eq_ignore_ascii_case("select"));
-            let est_lines = if is_text_col {
-                edit.text
-                    .split('\n')
-                    .map(|l| ((l.chars().count() as f32) / 30.0).ceil().max(1.0) as usize)
-                    .sum::<usize>()
-                    .clamp(1, 6)
-            } else {
-                1
-            };
-            // One vertical rhythm for every cell kind: BODY text
-            // lays out at a 16pt line pitch (measured caret height
-            // and line pitch agree), so a single-line cell is
-            // 16 + 2*8 = 32pt tall with 8pt vertical padding and
-            // the caret sits centered, matching the select trigger.
-            // Padding insets the text_input's own glyphs (the
-            // standalone Input field does the same with .py(9));
-            // centering the element in its row would not move
-            // glyphs inside a fixed-height box. Multiline cells
-            // stay top-aligned multi-line editors: same 8pt inset,
-            // height grows per estimated line so the last line
-            // keeps its bottom padding instead of clipping.
-            const CELL_H: f32 = 32.0;
-            const CELL_PAD_Y: f32 = 8.0;
-            const CELL_LINE: f32 = 16.0;
-            let mut inp = text_input(edit, type_::BODY)
-                .key(cellkey.clone())
-                .label(format!("{rid} column {ci}"))
-                .role("textbox")
-                .grow(col_weights.get(ci).copied().unwrap_or(1.0))
-                .shrink()
-                .min_w(0.0)
-                .h(if is_text_col {
-                    (est_lines as f32 * CELL_LINE + 2.0 * CELL_PAD_Y).max(CELL_H)
-                } else {
-                    CELL_H
-                })
-                .py(CELL_PAD_Y)
-                .px(6.0)
-                .radius(6.0)
-                .fill(pal.t.control_off)
-                .color(pal.t.text)
-                .on_edit(move |st: &mut S| {
-                    st.openui()
-                        .edits
-                        .entry(fk.clone())
-                        .or_insert_with(|| TextEdit::new(seed2.clone()))
-                })
-                .on_input_change(move |st: &mut S, _tx: &mut rune::Tx| {
-                    let text = st
-                        .openui()
-                        .edits
-                        .get(&fk2)
-                        .map(|e| e.text.clone())
-                        .unwrap_or_default();
-                    st.openui().on_table_cell_edited_typed(
-                        form_c.as_deref(),
-                        &nm,
-                        &tk,
-                        &fk2,
-                        &rid_c,
-                        ci,
-                        &text,
-                        &col_type2,
-                    );
-                });
-            if !is_text_col {
-                inp = inp.single_line();
-            }
-            let _ = ri;
-            let options = col_options.get(ci).cloned().unwrap_or_default();
-            if col_type.eq_ignore_ascii_case("select") && !options.is_empty() {
-                // Native select cell editor (mirrors `Select`): a
-                // trigger showing the current label toggles the
-                // option list; choosing one writes the value back
-                // through the same typed table write path as text
-                // edits, so bound runtime state and submissions
-                // carry it.
-                let cur = edit.text.clone();
-                let cur_label = options
-                    .iter()
-                    .find(|(v, _)| *v == cur)
-                    .map(|(_, l)| l.clone())
-                    .unwrap_or_else(|| cur.clone());
-                let mut shell = col()
-                    .key(format!("{cellkey}/shell"))
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .gap(2.0);
-                let tk2 = cellkey.clone();
-                let trigger = rune_el()
-                    .key(format!("{cellkey}/trigger"))
-                    .role("button")
-                    .label(format!("{rid} column {ci} select"))
-                    .focusable(true)
-                    .w_full()
-                    .h(CELL_H)
-                    .px(8.0)
-                    .center_y()
-                    .radius(6.0)
-                    .fill(pal.t.control_off)
-                    .on_press(move |st: &mut S| {
-                        let u = st.openui();
-                        if !u.open_selects.remove(&tk2) {
-                            u.open_selects.insert(tk2.clone());
-                        }
-                    })
-                    .child(select_face(
-                        pal,
-                        cur_label,
-                        ui.open_selects.contains(&cellkey),
-                    ));
-                shell = shell.child(trigger);
-                if ui.open_selects.contains(&cellkey) {
-                    for (oi, (v, l)) in options.iter().enumerate() {
-                        let vv = v.clone();
-                        let fk3 = cellkey.clone();
-                        let tk3 = draft_key.clone();
-                        let nm3 = name.clone();
-                        let fm3 = form.clone();
-                        let rid3 = rid.clone();
-                        let ct3 = col_type.clone();
-                        let opt = rune_el()
-                            .key(format!("{cellkey}/option#{oi}"))
-                            .role("button")
-                            .label(l.clone())
-                            .focusable(true)
-                            .w_full()
-                            .px(8.0)
-                            .py(5.0)
-                            .radius(6.0)
-                            .fill(if *v == cur {
-                                pal.accent(0).alpha(0.25)
-                            } else {
-                                Color::TRANSPARENT
-                            })
-                            .on_press(move |st: &mut S| {
-                                st.openui()
-                                    .edits
-                                    .insert(fk3.clone(), TextEdit::new(vv.clone()));
-                                st.openui().on_table_cell_edited_typed(
-                                    fm3.as_deref(),
-                                    &nm3,
-                                    &tk3,
-                                    &fk3,
-                                    &rid3,
-                                    ci,
-                                    &vv,
-                                    &ct3,
-                                );
-                                st.openui().open_selects.remove(&fk3);
-                            })
-                            .child(txt(pal, l.clone(), type_::BODY, pal.t.text));
-                        shell = shell.child(opt);
-                    }
-                }
-                r = r.child(shell);
-            } else {
-                r = r.child(inp);
-            }
-        }
-        c = c.child(r);
-    }
-    if let Some(err) = ui.field_errors.get(&draft_key) {
-        c = c.child(txt(pal, err.clone(), type_::LABEL, pal.accent(2)));
+    if let Some(footer) = render_editable_footer(pal, ui, &draft_key) {
+        c = c.child(footer);
     }
     c
 }

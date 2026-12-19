@@ -108,27 +108,11 @@ pub fn param_order_warnings(lib: &Library) -> Vec<String> {
     out
 }
 
-/// Validates a compiled [`Library`] against prompt.md §2/§3 (upstream
-/// `validateChatLibrary` codes plus §3.1 name rules). Empty = valid.
-pub fn validate_library(lib: &Library) -> Vec<String> {
-    let mut errors = Vec::new();
-    let schema = lib.spec.get("schema").unwrap_or(&lib.spec);
-    let Some(defs) = schema.get("$defs").and_then(OJ::as_object) else {
-        return vec![
-            "invalid-shape: chatLibrary.schema must be an object with a $defs map of component schemas.".into(),
-        ];
-    };
-    if defs.is_empty() {
-        return vec![
-            "invalid-shape: chatLibrary.schema.$defs must be a non-empty object keyed by component name.".into(),
-        ];
-    }
-    let def_names: Vec<String> = defs.keys().cloned().collect();
-
+fn validate_root(spec: &OJ, def_names: &[String], errors: &mut Vec<String>) {
     // Raw root shape (upstream validateChatLibrary): the compiled
     // `Library.root` silently normalizes a non-string root to None,
     // so check `lib.spec` directly — `root: 123` must not pass.
-    match lib.spec.get("root") {
+    match spec.get("root") {
         Some(OJ::Str(root)) if !root.is_empty() => {
             if !def_names.contains(root) {
                 errors.push(format!(
@@ -144,7 +128,14 @@ pub fn validate_library(lib: &Library) -> Vec<String> {
         }
         None => {}
     }
+}
 
+fn validate_defs(
+    defs: &indexmap::IndexMap<String, OJ>,
+    def_names: &[String],
+    errors: &mut Vec<String>,
+) {
+    let empty = indexmap::IndexMap::new();
     for (name, def) in defs {
         let def_path = format!("$defs/{name}");
         if def.as_object().is_none() {
@@ -155,7 +146,6 @@ pub fn validate_library(lib: &Library) -> Vec<String> {
         }
         // Upstream checks `required` against properties (empty when
         // absent, e.g. a data shape naming required fields).
-        let empty = indexmap::IndexMap::new();
         let prop_map = match def.get("properties") {
             None => &empty,
             Some(props) => match props.as_object() {
@@ -168,36 +158,48 @@ pub fn validate_library(lib: &Library) -> Vec<String> {
                 }
             },
         };
-        if let Some(required) = def.get("required") {
-            match required.as_array() {
-                Some(items) if items.iter().all(|i| i.as_str().is_some()) => {
-                    for r in items.iter().filter_map(OJ::as_str) {
-                        if !prop_map.contains_key(r) {
-                            errors.push(format!(
-                                "invalid-required: {def_path} lists required property \"{r}\" that is not in properties."
-                            ));
-                        }
-                    }
-                }
-                _ => errors.push(format!(
-                    "invalid-required: {def_path}/required must be an array of property names."
-                )),
-            }
-        }
+        validate_def_required(def, &def_path, prop_map, errors);
         // Refs anywhere in the def (not only properties): a bad $ref in
         // items/additionalProperties/a sibling key is still unresolved.
-        collect_ref_issues(def, &def_path, &def_names, &mut errors);
+        collect_ref_issues(def, &def_path, def_names, errors);
     }
+}
 
+fn validate_def_required(
+    def: &OJ,
+    def_path: &str,
+    prop_map: &indexmap::IndexMap<String, OJ>,
+    errors: &mut Vec<String>,
+) {
+    let Some(required) = def.get("required") else {
+        return;
+    };
+    match required.as_array() {
+        Some(items) if items.iter().all(|i| i.as_str().is_some()) => {
+            for r in items.iter().filter_map(OJ::as_str) {
+                if !prop_map.contains_key(r) {
+                    errors.push(format!(
+                        "invalid-required: {def_path} lists required property \"{r}\" that is not in properties."
+                    ));
+                }
+            }
+        }
+        _ => errors.push(format!(
+            "invalid-required: {def_path}/required must be an array of property names."
+        )),
+    }
+}
+
+fn validate_component_groups(spec: &OJ, def_names: &[String], errors: &mut Vec<String>) {
     // Raw group shapes (upstream validateChatLibrary): a non-array
     // `componentGroups` must not be silently ignored.
-    match lib.spec.get("componentGroups") {
+    const SHAPE_ERR: &str = "invalid-shape: Each componentGroups entry must be {name: string, components: string[], notes?: string[]}.";
+    match spec.get("componentGroups") {
         None => {}
         Some(OJ::List(groups)) => {
             for g in groups {
-                let shape_err = "invalid-shape: Each componentGroups entry must be {name: string, components: string[], notes?: string[]}.";
                 let Some(gmap) = g.as_object() else {
-                    errors.push(shape_err.into());
+                    errors.push(SHAPE_ERR.into());
                     continue;
                 };
                 let gname = gmap.get("name").and_then(OJ::as_str);
@@ -208,11 +210,11 @@ pub fn validate_library(lib: &Library) -> Vec<String> {
                     Some(_) => false,
                 };
                 let (Some(gname), Some(members)) = (gname, members) else {
-                    errors.push(shape_err.into());
+                    errors.push(SHAPE_ERR.into());
                     continue;
                 };
                 if !notes_ok {
-                    errors.push(shape_err.into());
+                    errors.push(SHAPE_ERR.into());
                     continue;
                 }
                 for m in members {
@@ -233,37 +235,34 @@ pub fn validate_library(lib: &Library) -> Vec<String> {
             );
         }
     }
+}
 
-    // §3.1 name rules (definition-time in upstream tooling), checked
-    // on the RAW schema maps. Compiled `lib.calls` cannot detect a
-    // name declared as both function and action (the later insert
-    // overwrites the earlier), so intersections come from the spec.
-    let mut raw_names = |key: &str| -> Vec<String> {
-        match schema.get(key) {
-            None => Vec::new(),
-            Some(v) => match v.as_object() {
-                Some(map) => map.keys().cloned().collect(),
-                None => {
-                    errors.push(format!(
-                        "invalid-shape: schema.{key} must be an object keyed by name."
-                    ));
-                    Vec::new()
-                }
-            },
-        }
-    };
-    let component_names = {
-        let from_props = raw_names("properties");
-        if from_props.is_empty() && schema.get("properties").is_none() {
-            lib.components.keys().cloned().collect()
-        } else {
-            from_props
-        }
-    };
-    let function_names = raw_names("functions");
-    let action_names = raw_names("actions");
+fn raw_schema_names(schema: &OJ, key: &str, errors: &mut Vec<String>) -> Vec<String> {
+    match schema.get(key) {
+        None => Vec::new(),
+        Some(v) => match v.as_object() {
+            Some(map) => map.keys().cloned().collect(),
+            None => {
+                errors.push(format!(
+                    "invalid-shape: schema.{key} must be an object keyed by name."
+                ));
+                Vec::new()
+            }
+        },
+    }
+}
 
-    for name in &component_names {
+/// §3.1 name rules (definition-time in upstream tooling), checked on
+/// the raw schema maps. Compiled `lib.calls` cannot detect a name
+/// declared as both function and action (the later insert overwrites
+/// the earlier), so intersections come from the spec.
+fn validate_symbol_names(
+    component_names: &[String],
+    function_names: &[String],
+    action_names: &[String],
+    errors: &mut Vec<String>,
+) {
+    for name in component_names {
         if !is_uppercase_name(name) {
             errors.push(format!("invalid-name: component \"{name}\" must start with an uppercase letter and match the identifier rule (§3.1)"));
         }
@@ -278,7 +277,7 @@ pub fn validate_library(lib: &Library) -> Vec<String> {
             ));
         }
     }
-    for (kind, names) in [("function", &function_names), ("action", &action_names)] {
+    for (kind, names) in [("function", function_names), ("action", action_names)] {
         for name in names {
             if !is_uppercase_name(name) {
                 errors.push(format!("invalid-name: {kind} \"{name}\" must start with an uppercase letter and match the identifier rule (§3.1)"));
@@ -295,17 +294,26 @@ pub fn validate_library(lib: &Library) -> Vec<String> {
             }
         }
     }
-    for name in &function_names {
+    for name in function_names {
         if action_names.contains(name) {
             errors.push(format!(
                 "duplicate-name: \"{name}\" is declared as both a function and an action"
             ));
         }
     }
+}
 
-    // Function/action entry shapes + refs inside them (params/returns
-    // are schema too; a bad $ref there is unresolved like anywhere).
-    for (section, names) in [("functions", &function_names), ("actions", &action_names)] {
+/// Function/action entry shapes and `$ref` targets inside them
+/// (params/returns are schema too; a bad `$ref` there is unresolved
+/// like anywhere).
+fn validate_call_entries(
+    schema: &OJ,
+    function_names: &[String],
+    action_names: &[String],
+    def_names: &[String],
+    errors: &mut Vec<String>,
+) {
+    for (section, names) in [("functions", function_names), ("actions", action_names)] {
         let Some(map) = schema.get(section).and_then(OJ::as_object) else {
             continue;
         };
@@ -327,11 +335,58 @@ pub fn validate_library(lib: &Library) -> Vec<String> {
             collect_ref_issues(
                 entry,
                 &format!("schema.{section}.{name}"),
-                &def_names,
-                &mut errors,
+                def_names,
+                errors,
             );
         }
     }
+}
+
+/// Validates a compiled [`Library`] against prompt.md §2/§3 (upstream
+/// `validateChatLibrary` codes plus §3.1 name rules). Empty = valid.
+pub fn validate_library(lib: &Library) -> Vec<String> {
+    let mut errors = Vec::new();
+    let schema = lib.spec.get("schema").unwrap_or(&lib.spec);
+    let Some(defs) = schema.get("$defs").and_then(OJ::as_object) else {
+        return vec![
+            "invalid-shape: chatLibrary.schema must be an object with a $defs map of component schemas.".into(),
+        ];
+    };
+    if defs.is_empty() {
+        return vec![
+            "invalid-shape: chatLibrary.schema.$defs must be a non-empty object keyed by component name.".into(),
+        ];
+    }
+    let def_names: Vec<String> = defs.keys().cloned().collect();
+
+    validate_root(&lib.spec, &def_names, &mut errors);
+    validate_defs(defs, &def_names, &mut errors);
+    validate_component_groups(&lib.spec, &def_names, &mut errors);
+
+    let component_names = {
+        let from_props = raw_schema_names(schema, "properties", &mut errors);
+        if from_props.is_empty() && schema.get("properties").is_none() {
+            lib.components.keys().cloned().collect()
+        } else {
+            from_props
+        }
+    };
+    let function_names = raw_schema_names(schema, "functions", &mut errors);
+    let action_names = raw_schema_names(schema, "actions", &mut errors);
+
+    validate_symbol_names(
+        &component_names,
+        &function_names,
+        &action_names,
+        &mut errors,
+    );
+    validate_call_entries(
+        schema,
+        &function_names,
+        &action_names,
+        &def_names,
+        &mut errors,
+    );
 
     errors
 }

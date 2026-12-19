@@ -60,7 +60,7 @@ jobs:
         run: |
           mkdir -p dist/OpenUIRune-linux-x86_64
           cp target/release/travel-workbench dist/OpenUIRune-linux-x86_64/openui-rune
-          cp README.md THIRD_PARTY.md dist/OpenUIRune-linux-x86_64/
+          cp README.md THIRD_PARTY.md LICENSE dist/OpenUIRune-linux-x86_64/
           tar -C dist -czf dist/OpenUIRune-linux-x86_64.tar.gz OpenUIRune-linux-x86_64
       - uses: actions/upload-artifact@v4
         with:
@@ -85,7 +85,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/OpenUIRune-windows-x86_64 | Out-Null
           Copy-Item target/release/travel-workbench.exe dist/OpenUIRune-windows-x86_64/openui-rune.exe
-          Copy-Item README.md, THIRD_PARTY.md dist/OpenUIRune-windows-x86_64/
+          Copy-Item README.md, THIRD_PARTY.md, LICENSE dist/OpenUIRune-windows-x86_64/
           Compress-Archive -Path dist/OpenUIRune-windows-x86_64 -DestinationPath dist/OpenUIRune-windows-x86_64.zip -Force
       - uses: actions/upload-artifact@v4
         with:
