@@ -14,10 +14,14 @@ use openui_lang::library::Library;
 use openui_lang::parse::{Parsed, Statement};
 use openui_lang::value::{Call, Node};
 
+/// Data provenance traced for a single component prop.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PropSources {
+    /// Query statement ids transitively read by this prop.
     pub queries: Vec<String>,
+    /// Intermediate value statement ids (`via`) between queries/state and this prop.
     pub via: Vec<String>,
+    /// Reactive `$variable` names read by this prop.
     pub state: Vec<String>,
     /// The argument as written.
     pub expr: String,
@@ -25,16 +29,23 @@ pub struct PropSources {
     pub components: Vec<String>,
 }
 
+/// Aggregated data provenance for one component instance and its props.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ComponentSources {
+    /// Query statement ids read across all props of this component.
     pub queries: Vec<String>,
+    /// Intermediate value statement ids read across all props of this component.
     pub via: Vec<String>,
+    /// Reactive `$variable` names read across all props of this component.
     pub state: Vec<String>,
+    /// Per-prop provenance keyed by prop name.
     pub props: IndexMap<String, PropSources>,
 }
 
+/// Complete data-provenance graph for a parsed OpenUI Lang program.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProgramSources {
+    /// Per-component provenance keyed by positional component id.
     pub components: IndexMap<String, ComponentSources>,
     /// Statement text for each `via` name.
     pub formulas: IndexMap<String, String>,
@@ -82,6 +93,8 @@ struct Walker<'a> {
     depth: usize,
 }
 
+/// Computes data provenance for all components in `parsed` using `lib`'s
+/// parameter metadata. Returns `None` when `parsed` contains no statements.
 pub fn data_sources(parsed: &Parsed, lib: &Library) -> Option<ProgramSources> {
     if parsed.statements.is_empty() {
         return None;

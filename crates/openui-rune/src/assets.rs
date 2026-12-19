@@ -35,24 +35,31 @@ use rune::Pixels;
 
 use crate::Policy;
 
+/// Maximum encoded byte length accepted for a single fetched or embedded image.
 pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum width or height (in pixels) permitted when decoding an image.
 pub const MAX_IMAGE_DIMENSION: u32 = 8192;
+/// Maximum total decoded pixel count (`width * height`) permitted per image.
 pub const MAX_DECODED_PIXELS: u64 = 16_777_216;
+/// Maximum width or height (in pixels) after downscaling for cached display.
 pub const MAX_THUMB_DIMENSION: u32 = 1024;
 const MAX_REDIRECTS: usize = 3;
 const MAX_IN_FLIGHT: usize = 8;
 const WORKERS: usize = 2;
-/// Hard caps on the decoded cache: at most this many ready images and
-/// this many decoded RGBA bytes. Overflow evicts oldest-first into a
-/// Failed tombstone (visible diagnostic, no reload thrash).
+/// Maximum number of ready decoded images retained in the cache before
+/// oldest-first tombstone eviction.
 pub const MAX_CACHE_ENTRIES: usize = 16;
+/// Maximum total decoded RGBA bytes retained across cached images before
+/// oldest-first tombstone eviction.
 pub const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
 /// Cap on distinct image URLs one document may reference.
 pub const MAX_REFERENCED_URLS: usize = 32;
 
 /// A decoded raster image, capped in size for the cache.
 pub struct DecodedImage {
+    /// Decoded image width in pixels.
     pub width: u32,
+    /// Decoded image height in pixels.
     pub height: u32,
     pixels: Pixels,
 }

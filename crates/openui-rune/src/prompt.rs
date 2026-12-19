@@ -33,7 +33,9 @@ use serde_json::Value as J;
 /// d347e54 accepts but does not render these; we mirror that.
 #[derive(Clone, Debug, Default)]
 pub struct ToolAnnotations {
+    /// Hint indicating the tool only reads data and does not modify external state.
     pub read_only_hint: Option<bool>,
+    /// Hint indicating the tool may perform destructive side effects.
     pub destructive_hint: Option<bool>,
 }
 
@@ -42,10 +44,15 @@ pub struct ToolAnnotations {
 /// and annotations — every field but `name` may be absent.
 #[derive(Clone, Debug, Default)]
 pub struct ToolSpec {
+    /// Unique tool identifier invoked by `Query` or `Mutation`.
     pub name: String,
+    /// Optional one-line summary of what the tool does.
     pub description: Option<String>,
+    /// Optional JSON Schema describing the tool's input arguments.
     pub input_schema: Option<J>,
+    /// Optional JSON Schema describing the tool's return value.
     pub output_schema: Option<J>,
+    /// Optional safety annotations for the tool.
     pub annotations: Option<ToolAnnotations>,
 }
 
@@ -67,15 +74,25 @@ impl ToolSpec {
 /// tool calls are on, built-in functions listed when either is on.
 #[derive(Clone, Debug, Default)]
 pub struct PromptOptions {
+    /// Custom opening preamble replacing the default OpenUI Lang instructions.
     pub preamble: Option<String>,
+    /// Whether to include `Query`/`Mutation` tool-calling instructions.
     pub tool_calls: Option<bool>,
+    /// Whether to include `$binding` two-way state instructions and annotations.
     pub bindings: Option<bool>,
+    /// Whether to include the reference list of built-in `@` functions.
     pub builtin_functions: Option<bool>,
+    /// Whether to include incremental edit-mode patch instructions.
     pub edit_mode: bool,
+    /// Whether to include inline fenced-code mode instructions allowing prose.
     pub inline_mode: bool,
+    /// Host tools exposed to the model for `Query`/`Mutation` calls.
     pub tools: Vec<ToolSpec>,
+    /// Extra UI examples appended to the prompt.
     pub examples: Vec<String>,
+    /// Extra tool-usage examples appended when tool calls are enabled.
     pub tool_examples: Vec<String>,
+    /// Extra host-specific rules appended to the rules section.
     pub additional_rules: Vec<String>,
 }
 

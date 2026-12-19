@@ -21,8 +21,7 @@ impl HostState for App {
 
 fn view(state: &App, cx: &mut Cx<App>) -> El {
     let (win_w, _) = cx.window_size();
-    let (base, layer) =
-        openui_rune::render::render_root_layered_with_width::<App>(state, true, win_w);
+    let (base, layer) = openui_rune::render::render::<App>(state, true, win_w);
     root(
         col()
             .key("app")

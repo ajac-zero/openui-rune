@@ -370,22 +370,30 @@ pub(super) fn review(node: &Element, key: &str, width: f32, s: &State) -> El {
         string(node, "vendor")
     );
     let mut entries = col().gap(12.).w_full();
-    for (_, cells) in openui_rune::parse_rows_value(rows).into_iter().take(3) {
-        let [Value::Str(clause), Value::Str(risk), Value::Str(edit)] = cells.as_slice() else {
-            continue;
-        };
-        summary.push_str(&format!("\n{clause} ({risk})\n{edit}\n"));
-        entries = entries.child(
-            col()
-                .w_full()
-                .gap(4.)
-                .child(
-                    label(format!("{clause}   ·   {risk}"), 13., 650., ink)
-                        .w_full()
-                        .wrap_anywhere(),
-                )
-                .child(label(edit, 14., 500., fg).w_full().wrap_anywhere()),
-        );
+    if let Value::List(items) = rows {
+        for row in items.iter().take(3) {
+            let Value::Map(m) = row else {
+                continue;
+            };
+            let Some(Value::List(cells)) = m.get("values") else {
+                continue;
+            };
+            let [Value::Str(clause), Value::Str(risk), Value::Str(edit)] = cells.as_slice() else {
+                continue;
+            };
+            summary.push_str(&format!("\n{clause} ({risk})\n{edit}\n"));
+            entries = entries.child(
+                col()
+                    .w_full()
+                    .gap(4.)
+                    .child(
+                        label(format!("{clause}   ·   {risk}"), 13., 650., ink)
+                            .w_full()
+                            .wrap_anywhere(),
+                    )
+                    .child(label(edit, 14., 500., fg).w_full().wrap_anywhere()),
+            );
+        }
     }
     let mut head = row()
         .w_full()

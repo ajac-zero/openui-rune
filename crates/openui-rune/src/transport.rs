@@ -51,16 +51,21 @@ use std::sync::mpsc::SyncSender;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::Duration;
 
+/// Wire framing used by an HTTP OpenUI Lang stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamFormat {
+    /// Raw UTF-8 OpenUI Lang text streamed directly in the HTTP response body.
     Raw,
+    /// Server-Sent Events stream carrying `delta`, `edit`, `final`, and `done` events.
     Sse,
 }
 
+/// Configuration for a bounded background HTTP/SSE stream started with [`start_stream`].
 #[derive(Clone)]
 pub struct StreamConfig {
     /// Host-selected endpoint URL. Model output never chooses this.
     pub url: String,
+    /// Wire framing expected from the endpoint.
     pub format: StreamFormat,
     /// Optional pre-resolved `Authorization` header value (for example
     /// read by the host from its environment). Sent only to the first
@@ -73,6 +78,8 @@ pub struct StreamConfig {
 }
 
 impl StreamConfig {
+    /// Creates a [`StreamConfig`] with default 15-second timeout, 4 MiB cap,
+    /// and no authorization header.
     pub fn new(url: impl Into<String>, format: StreamFormat) -> Self {
         StreamConfig {
             url: url.into(),
@@ -100,6 +107,7 @@ impl StreamConfig {
     }
 }
 
+/// Events emitted by a background stream and polled via [`TransportHandle::poll`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum TransportEvent {
     /// Incremental OpenUI source text (raw mode chunks, SSE deltas).
@@ -115,6 +123,7 @@ pub enum TransportEvent {
     Failed(String),
 }
 
+/// Handle to an active background HTTP/SSE stream created by [`start_stream`].
 pub struct TransportHandle {
     generation: u64,
     cancel: Arc<AtomicBool>,
@@ -122,6 +131,7 @@ pub struct TransportHandle {
 }
 
 impl TransportHandle {
+    /// Returns the host-assigned generation tag fencing events from this stream.
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -133,6 +143,7 @@ impl TransportHandle {
         self.cancel.store(true, Ordering::SeqCst);
     }
 
+    /// Returns `true` if [`Self::cancel`] has been called on this handle.
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
     }
@@ -171,6 +182,9 @@ pub fn start_stream(_cfg: StreamConfig, generation: u64) -> TransportHandle {
     }
 }
 
+/// Start a streaming GET on a worker thread. `generation` tags every
+/// event; start a new generation (and cancel the old handle) to fence a
+/// superseded response.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn start_stream(cfg: StreamConfig, generation: u64) -> TransportHandle {
     let cancel = Arc::new(AtomicBool::new(false));
