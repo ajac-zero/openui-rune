@@ -181,6 +181,10 @@ impl std::fmt::Debug for Controller {
 impl Controller {
     /// Creates a new controller initialized with the bundled stock [`LIBRARY_JSON`]
     /// catalog and [`Policy::default`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the bundled [`LIBRARY_JSON`] asset fails to parse.
     pub fn new() -> Controller {
         let lib = Arc::new(Library::from_text(LIBRARY_JSON).expect("bundled library.json parses"));
         Self::with_library(lib)
@@ -258,6 +262,14 @@ impl Controller {
     /// validated against `prompt.md` §3 (`validate::library_from_text_checked`
     /// semantics on an already-compiled library): on any violation the
     /// constructor refuses and returns the §3 errors instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(errors)` containing all validation messages reported by
+    /// [`validate::validate_library`] when `lib` violates `prompt.md` §3 rules
+    /// (such as invalid schema shape, a missing root component, unresolved
+    /// `$ref` targets, unknown group components, invalid `required` lists, or
+    /// invalid, reserved, or duplicate symbol names).
     pub fn with_library_checked(lib: Arc<Library>) -> Result<Controller, Vec<String>> {
         let errors = validate::validate_library(&lib);
         if errors.is_empty() {
@@ -387,6 +399,13 @@ impl Controller {
     /// `Action`), component, action, and undeclared names are refused
     /// with the reason. Registrations are per-controller (isolated)
     /// and survive [`Controller::restart`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` with an explanatory message if `name` is not a valid
+    /// uppercase identifier (`prompt.md` §3.1), matches a reserved or built-in
+    /// call name, names a component or library action, or is not declared as a
+    /// function in this controller's [`Library`].
     pub fn register_function<F>(&mut self, name: &str, f: F) -> Result<(), String>
     where
         F: Fn(&Map) -> Result<Value, String> + Send + Sync + 'static,

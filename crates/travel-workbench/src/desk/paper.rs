@@ -7,6 +7,7 @@ use openui_lang::{Element, Value};
 use rune::Tx;
 use rune::{Color, El, Shape, Spring, canvas, col, el, row};
 use std::f32::consts::TAU;
+use std::fmt::Write as _;
 
 fn string<'a>(e: &'a Element, k: &str) -> &'a str {
     match e.props.get(k) {
@@ -381,7 +382,7 @@ pub(super) fn review(node: &Element, key: &str, width: f32, s: &State) -> El {
             let [Value::Str(clause), Value::Str(risk), Value::Str(edit)] = cells.as_slice() else {
                 continue;
             };
-            summary.push_str(&format!("\n{clause} ({risk})\n{edit}\n"));
+            let _ = writeln!(summary, "\n{clause} ({risk})\n{edit}");
             entries = entries.child(
                 col()
                     .w_full()

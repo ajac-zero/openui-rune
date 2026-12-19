@@ -5,7 +5,7 @@ use rune::tok::type_;
 use rune::{Color, El, col, el as rune_el, row};
 use rune_kit::ControlSize;
 
-use super::forms::{kit_button, submit};
+use super::forms::{ButtonSpec, kit_button, submit};
 use super::palette::{
     body, glyph_or_note, icon_name_prop, icon_size_of, icon_variant_color, inline_txt, muted,
     note_panel, token_mono, txt,
@@ -794,18 +794,18 @@ pub(super) fn render_list_item<S: HostState + 'static>(
         c = c.child(inner_row);
     }
     if !s(el, "actionLabel").is_empty() {
-        let lbl = s(el, "actionLabel");
-        let plan = plan_of(el);
-        let form = None::<String>;
+        let action_key = format!("{key}/action");
         c = c.child(kit_button::<S>(
             pal,
-            lbl.clone(),
-            "secondary",
-            false,
-            ControlSize::Regular,
-            &format!("{key}/action"),
-            form,
-            plan,
+            ButtonSpec {
+                label: s(el, "actionLabel"),
+                variant: "secondary",
+                destructive: false,
+                size: ControlSize::Regular,
+                key: &action_key,
+                form: None,
+                plan: plan_of(el),
+            },
         ));
     }
     c

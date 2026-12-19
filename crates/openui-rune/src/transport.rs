@@ -215,7 +215,7 @@ pub fn start_stream(cfg: StreamConfig, generation: u64) -> TransportHandle {
     let (tx, rx) = sync_channel::<(u64, TransportEvent)>(64);
     let worker_cancel = cancel.clone();
     std::thread::spawn(move || {
-        run(cfg, generation, worker_cancel, tx);
+        run(&cfg, generation, &worker_cancel, &tx);
     });
     TransportHandle {
         generation,
@@ -239,12 +239,12 @@ fn send(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run(
-    cfg: StreamConfig,
+    cfg: &StreamConfig,
     generation: u64,
-    cancel: Arc<AtomicBool>,
-    tx: SyncSender<(u64, TransportEvent)>,
+    cancel: &AtomicBool,
+    tx: &SyncSender<(u64, TransportEvent)>,
 ) {
-    match run_inner(&cfg, generation, &cancel, &tx) {
+    match run_inner(cfg, generation, cancel, tx) {
         Ok(()) => {}
         Err(msg) => {
             // Terminal events are delivered even for cancellation (the

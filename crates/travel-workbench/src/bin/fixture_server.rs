@@ -35,6 +35,7 @@
 //! Prints `fixture-server listening on 127.0.0.1:<port>` on startup.
 //! `--port N` pins the port (default: ephemeral).
 
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
@@ -82,13 +83,8 @@ fn main() {
     println!("fixture-server listening on {actual}");
     use std::io::Write as _;
     let _ = std::io::stdout().flush();
-    for stream in listener.incoming() {
-        match stream {
-            Ok(s) => {
-                thread::spawn(move || handle(s));
-            }
-            Err(_) => continue,
-        }
+    for s in listener.incoming().flatten() {
+        thread::spawn(move || handle(s));
     }
 }
 
@@ -228,7 +224,7 @@ fn handle(mut stream: TcpStream) {
             );
             let mut ev = String::from("event: final\n");
             for line in program::PROGRAM.lines() {
-                ev.push_str(&format!("data: {line}\n"));
+                let _ = writeln!(ev, "data: {line}");
             }
             ev.push('\n');
             let _ = chunk(&mut stream, ev.as_bytes());
@@ -347,7 +343,7 @@ fn sse_chunks(src: &str, edit_patch: &str, chunk_size: usize) -> Vec<String> {
     evs.push(": heartbeat\n\n".to_string());
     let mut edit_ev = String::from("event: edit\n");
     for line in edit_patch.trim_end().lines() {
-        edit_ev.push_str(&format!("data: {line}\n"));
+        let _ = writeln!(edit_ev, "data: {line}");
     }
     edit_ev.push('\n');
     evs.push(edit_ev);

@@ -44,6 +44,8 @@ pub struct ComponentInfo {
     pub notes: &'static str,
 }
 
+use std::fmt::Write as _;
+
 use Support::*;
 
 /// Audited support entries covering all 82 stock catalog components exactly once.
@@ -751,11 +753,12 @@ pub fn coverage_markdown_with_scenes(scenes: &[(&str, &str)]) -> String {
         ("Diagnostic", Support::Diagnostic),
         ("Via parent", Support::ViaParent),
     ] {
-        out.push_str(&format!(
-            "| {label} | {} | {} |\n",
+        let _ = writeln!(
+            out,
+            "| {label} | {} | {} |",
             count(support),
             cell_names(support, scenes)
-        ));
+        );
     }
     if !scenes.is_empty() {
         out.push_str(
@@ -766,7 +769,7 @@ pub fn coverage_markdown_with_scenes(scenes: &[(&str, &str)]) -> String {
     for name in CATALOG {
         let i = info(name).expect("catalog covered by INFO");
         if i.support == Support::Partial {
-            out.push_str(&format!("- {name}: {}\n", i.notes.replace('|', "\\|")));
+            let _ = writeln!(out, "- {name}: {}", i.notes.replace('|', "\\|"));
         }
     }
     out

@@ -394,6 +394,12 @@ pub fn validate_library(lib: &Library) -> Vec<String> {
 /// Checked LibrarySpec loading: parse (§2), then validate (§3).
 /// `Library::from_text` alone keeps its legacy unchecked behaviour
 /// for hosts that do not opt in.
+///
+/// # Errors
+///
+/// Returns `Err(errors)` if `text` fails to parse as a LibrarySpec JSON
+/// document (yielding an `invalid-shape` error) or if [`validate_library`]
+/// reports any `prompt.md` §3 validation violations.
 pub fn library_from_text_checked(text: &str) -> Result<Library, Vec<String>> {
     let lib = Library::from_text(text)
         .map_err(|e| vec![format!("invalid-shape: LibrarySpec does not parse: {e}")])?;

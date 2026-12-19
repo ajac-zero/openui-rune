@@ -155,35 +155,37 @@ pub(super) fn submit(
     ui.sync_edits_after_action();
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn kit_button<S: HostState + 'static>(
-    pal: &Palette,
-    label: String,
-    variant: &str,
-    destructive: bool,
-    size: ControlSize,
-    key: &str,
-    form: Option<String>,
-    plan: Option<Plan>,
-) -> El {
-    let v = if destructive {
+pub(super) struct ButtonSpec<'a> {
+    pub(super) label: String,
+    pub(super) variant: &'a str,
+    pub(super) destructive: bool,
+    pub(super) size: ControlSize,
+    pub(super) key: &'a str,
+    pub(super) form: Option<String>,
+    pub(super) plan: Option<Plan>,
+}
+
+pub(super) fn kit_button<S: HostState + 'static>(pal: &Palette, spec: ButtonSpec<'_>) -> El {
+    let v = if spec.destructive {
         ButtonVariant::Danger
     } else {
-        match variant {
+        match spec.variant {
             "primary" => ButtonVariant::Submit,
             "tertiary" | "ghost" => ButtonVariant::Ghost,
             _ => ButtonVariant::Neutral,
         }
     };
-    let lbl = label.clone();
-    Button::new(label)
+    let lbl = spec.label.clone();
+    let form = spec.form;
+    let plan = spec.plan;
+    Button::new(spec.label)
         .variant(v)
-        .control_size(size)
+        .control_size(spec.size)
         .on_press(move |st: &mut S| {
             submit(st.openui(), form.as_deref(), &lbl, plan.as_ref());
         })
         .build(&pal.kit)
-        .key(key.to_string())
+        .key(spec.key.to_string())
 }
 
 pub(super) fn render_form<S: HostState + 'static>(
@@ -251,16 +253,18 @@ pub(super) fn render_button<S: HostState + 'static>(
     key: &str,
     vp: &Viewport,
 ) -> El {
-    let lbl = s(el, "label");
+    let variant = s(el, "variant");
     kit_button::<S>(
         pal,
-        lbl,
-        &s(el, "variant"),
-        s(el, "type") == "destructive",
-        control_size_of(el),
-        key,
-        vp.form.clone(),
-        plan_of(el),
+        ButtonSpec {
+            label: s(el, "label"),
+            variant: &variant,
+            destructive: s(el, "type") == "destructive",
+            size: control_size_of(el),
+            key,
+            form: vp.form.clone(),
+            plan: plan_of(el),
+        },
     )
 }
 
@@ -316,17 +320,19 @@ pub(super) fn render_icon_button<S: HostState + 'static>(
         }
         None => kit_button::<S>(
             pal,
-            if icon_name.is_empty() {
-                name
-            } else {
-                format!("[unknown icon: {icon_name}]")
+            ButtonSpec {
+                label: if icon_name.is_empty() {
+                    name
+                } else {
+                    format!("[unknown icon: {icon_name}]")
+                },
+                variant: &variant,
+                destructive: false,
+                size: control_size_of(el),
+                key,
+                form: vp.form.clone(),
+                plan: plan_of(el),
             },
-            &variant,
-            false,
-            control_size_of(el),
-            key,
-            vp.form.clone(),
-            plan_of(el),
         ),
     }
 }

@@ -70,6 +70,10 @@ fn cache() -> &'static Mutex<HashMap<String, Option<OwnedIcon>>> {
 /// The pinned Lucide glyph for a model-supplied icon name, or `None`
 /// when the (normalized) name is not in the catalog or its body fails
 /// Rune's restricted-SVG admission.
+///
+/// # Panics
+///
+/// Panics if the internal icon cache mutex is poisoned.
 pub fn lucide(name: &str) -> Option<OwnedIcon> {
     let canonical = normalize(name);
     if canonical.is_empty() {

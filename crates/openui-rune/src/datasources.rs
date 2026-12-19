@@ -158,7 +158,7 @@ impl<'a> Walker<'a> {
                 "ToAssistant" | "OpenUrl" | "Set" | "Reset" | "Run"
             )
     }
-    fn is_each(&self, call: &Call) -> bool {
+    fn is_each(call: &Call) -> bool {
         call.name == "Each"
     }
 
@@ -233,7 +233,7 @@ impl<'a> Walker<'a> {
                 if self.is_action(call) {
                     return out;
                 }
-                if self.is_each(call) && call.args.len() >= 3 {
+                if Self::is_each(call) && call.args.len() >= 3 {
                     let var = match &call.args[1] {
                         Node::Ref(n) | Node::Str(n) => Some(n.clone()),
                         _ => None,

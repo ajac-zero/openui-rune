@@ -128,17 +128,14 @@ pub(crate) fn adoption_acceptable(c: &openui_rune::Controller, finished: bool) -
 /// Swap the staged controller into view if it has produced a usable
 /// tree. Returns true when adoption happened.
 fn adopt_staged(state: &mut State) -> bool {
-    let ready = state.staged.as_ref().is_some_and(|c| c.tree().is_some());
-    if ready {
-        let mut staged = state.staged.take().expect("staged present");
-        transplant_user_values(&state.ui.controller, &mut staged, &state.ui.edited_fields);
-        state.ui.controller = staged;
-        state.net_incomplete = false;
-        state.net_prior_retained = false;
-        true
-    } else {
-        false
-    }
+    let Some(mut staged) = state.staged.take_if(|c| c.tree().is_some()) else {
+        return false;
+    };
+    transplant_user_values(&state.ui.controller, &mut staged, &state.ui.edited_fields);
+    state.ui.controller = staged;
+    state.net_incomplete = false;
+    state.net_prior_retained = false;
+    true
 }
 
 /// Feed one text segment: into the staged controller while a new

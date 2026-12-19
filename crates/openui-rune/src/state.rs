@@ -115,7 +115,7 @@ impl OpenUiState {
     ///   which keeps the edit buffer's identity and clamps the caret;
     /// - a new field is seeded from its runtime/default value.
     pub fn sync_edits(&mut self) {
-        self.sync_edits_mode(SyncMode::Model);
+        self.sync_edits_mode(&SyncMode::Model);
     }
 
     /// Reconcile after an explicit user action (`@Set`/`@Reset`/button
@@ -125,7 +125,7 @@ impl OpenUiState {
     /// user-edited marker cleared. Fields the action did not change are
     /// untouched, so typing in one field survives actions on others.
     pub fn sync_edits_after_action(&mut self) {
-        self.sync_edits_mode(SyncMode::AfterAction);
+        self.sync_edits_mode(&SyncMode::AfterAction);
     }
 
     /// Reconcile after a user-originated field write (typing or choosing
@@ -136,7 +136,7 @@ impl OpenUiState {
     /// and selection stay per instance (`replace_text` clamps, it does
     /// not reset position), and dirty markers are kept.
     fn sync_edits_after_user_write(&mut self, bind: Option<&str>, form: Option<&str>, name: &str) {
-        self.sync_edits_mode(SyncMode::UserWrite {
+        self.sync_edits_mode(&SyncMode::UserWrite {
             bind: bind.map(str::to_string),
             form: form.map(str::to_string),
             name: name.to_string(),
@@ -292,14 +292,14 @@ impl OpenUiState {
             .retain(|k, _| !k.starts_with(&prefix) || valid_cells.contains(k));
     }
 
-    fn sync_edits_mode(&mut self, mode: SyncMode) {
+    fn sync_edits_mode(&mut self, mode: &SyncMode) {
         let instances = self.controller.field_instances();
         for inst in &instances {
             if inst.component == "DatePicker" {
-                self.sync_date_picker(inst, &mode);
+                self.sync_date_picker(inst, mode);
             }
             if inst.component == "EditableTable" {
-                self.sync_editable_table(inst, &mode);
+                self.sync_editable_table(inst, mode);
             }
         }
         for inst in &instances {
@@ -309,7 +309,7 @@ impl OpenUiState {
             let key = inst.draft_key.clone();
             let runtime_text = self.controller.field_text_for(inst);
             if self.edited_fields.contains(&key) {
-                let skip = match &mode {
+                let skip = match mode {
                     SyncMode::Model => true,
                     SyncMode::AfterAction => false,
                     SyncMode::UserWrite { bind, form, name } => {
