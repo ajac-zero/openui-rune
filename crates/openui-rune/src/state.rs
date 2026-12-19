@@ -10,6 +10,40 @@ use crate::{Controller, FieldInstance};
 
 /// Everything a host app keeps next to its own state: the controller plus
 /// retained per-field drafts and disclosure state, all keyed by stable keys.
+///
+/// # Examples
+///
+/// Stream a form, seed retained drafts with [`OpenUiState::sync_edits`],
+/// and keep user edits intact across later streaming chunks:
+///
+/// ```
+/// use openui_rune::OpenUiState;
+///
+/// let mut ui = OpenUiState::new();
+/// ui.controller.push_chunk(
+///     "$name = \"Ada\"\n\
+///      root = Stack([Form(\"profile\", btns, [field]), note])\n\
+///      btns = Buttons([Button(\"Save\", Action([@ToAssistant(\"save\")]), \"primary\")])\n\
+///      field = FormControl(\"Name\", Input(\"name\", \"Your name\", null, null, $name))\n",
+///     false,
+/// );
+/// ui.sync_edits();
+///
+/// let key = ui.edits.keys().next().unwrap().clone();
+/// assert_eq!(ui.edits[&key].text, "Ada");
+/// ui.edits.get_mut(&key).unwrap().replace_text("Grace");
+/// ui.on_field_typed(Some("profile"), "Input", "name", &key, Some("$name"));
+///
+/// ui.controller.push_chunk(
+///     "note = TextContent(\"Streaming complete\", \"small\")\n",
+///     true,
+/// );
+/// ui.sync_edits();
+///
+/// assert_eq!(ui.edits[&key].text, "Grace");
+/// assert!(ui.controller.reportable_problems().is_empty());
+/// assert_eq!(ui.controller.tree().unwrap().name, "Stack");
+/// ```
 #[derive(Default)]
 pub struct OpenUiState {
     /// Streaming OpenUI Lang parser, runtime, policy, and asset store.
@@ -46,6 +80,24 @@ pub struct OpenUiState {
     /// key): visible month, roving focus, range anchor. Seeded and
     /// reconciled in `sync_edits` alongside text drafts.
     pub date_pickers: HashMap<String, rune_kit::DatePickerState>,
+}
+
+impl std::fmt::Debug for OpenUiState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenUiState")
+            .field("controller", &self.controller)
+            .field("edits_count", &self.edits.len())
+            .field("tabs", &self.tabs)
+            .field("accordion_open", &self.accordion_open)
+            .field("field_errors", &self.field_errors)
+            .field("submissions_count", &self.submissions.len())
+            .field("focused_field", &self.focused_field)
+            .field("open_selects", &self.open_selects)
+            .field("carousel", &self.carousel)
+            .field("edited_fields", &self.edited_fields)
+            .field("date_pickers_count", &self.date_pickers.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl OpenUiState {

@@ -32,6 +32,7 @@ pub enum Support {
 
 /// One catalog entry: classification, the schema props with real
 /// behavior, and a short note on gaps or evidence.
+#[derive(Debug)]
 pub struct ComponentInfo {
     /// Stock OpenUI component name as declared in `library.json`.
     pub name: &'static str,
