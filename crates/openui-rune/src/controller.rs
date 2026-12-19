@@ -84,6 +84,26 @@ pub enum HostEvent {
 /// Owns the streaming parse + runtime for one page. Feed it chunks; read
 /// [`Controller::tree`] after every chunk. The last non-empty tree is
 /// retained, so a transient empty parse never replaces good UI.
+///
+/// # Examples
+///
+/// Stream OpenUI Lang chunks incrementally and inspect the evaluated tree
+/// and reportable diagnostics:
+///
+/// ```
+/// use openui_rune::Controller;
+///
+/// let mut ctrl = Controller::new();
+/// ctrl.push_chunk("root = Stack([hdr])\n", false);
+/// assert!(ctrl.tree().is_some());
+/// // Forward references to statements that have not arrived yet are transient.
+/// assert!(ctrl.reportable_problems().is_empty());
+///
+/// ctrl.push_chunk("hdr = TextContent(\"Hello\", \"large\")\n", true);
+/// assert!(ctrl.finished());
+/// assert!(ctrl.reportable_problems().is_empty());
+/// assert_eq!(ctrl.tree().unwrap().name, "Stack");
+/// ```
 pub struct Controller {
     lib: Arc<Library>,
     stream: Stream,
@@ -134,6 +154,27 @@ pub struct Controller {
 impl Default for Controller {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl std::fmt::Debug for Controller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Controller")
+            .field("generation", &self.generation)
+            .field("streaming", &self.streaming)
+            .field("finished", &self.finished)
+            .field("overflowed", &self.overflowed)
+            .field("chunks", &self.chunks)
+            .field("source_bytes", &self.source.len())
+            .field("has_tree", &self.retained.is_some())
+            .field("parse_incomplete", &self.parse_incomplete)
+            .field("statement_count", &self.statement_count)
+            .field("problems", &self.problems.len())
+            .field("events", &self.events.len())
+            .field("pending_fetches", &self.pending_fetches.len())
+            .field("functions", &self.functions.len())
+            .field("policy", &self.policy)
+            .finish_non_exhaustive()
     }
 }
 

@@ -77,6 +77,21 @@ pub struct StreamConfig {
     pub max_bytes: usize,
 }
 
+impl std::fmt::Debug for StreamConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamConfig")
+            .field("url", &self.url)
+            .field("format", &self.format)
+            .field(
+                "authorization",
+                &self.authorization.as_ref().map(|_| "<redacted>"),
+            )
+            .field("timeout", &self.timeout)
+            .field("max_bytes", &self.max_bytes)
+            .finish()
+    }
+}
+
 impl StreamConfig {
     /// Creates a [`StreamConfig`] with default 15-second timeout, 4 MiB cap,
     /// and no authorization header.
@@ -128,6 +143,15 @@ pub struct TransportHandle {
     generation: u64,
     cancel: Arc<AtomicBool>,
     rx: Receiver<(u64, TransportEvent)>,
+}
+
+impl std::fmt::Debug for TransportHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransportHandle")
+            .field("generation", &self.generation)
+            .field("cancelled", &self.cancelled())
+            .finish_non_exhaustive()
+    }
 }
 
 impl TransportHandle {
@@ -691,5 +715,15 @@ mod tests {
             Some("http://127.0.0.1:8765".into())
         );
         assert_eq!(StreamConfig::origin_of("noscheme"), None);
+    }
+
+    #[test]
+    fn stream_config_debug_redacts_authorization() {
+        let mut cfg = StreamConfig::new("https://example.com/sse", StreamFormat::Sse);
+        assert!(format!("{cfg:?}").contains("authorization: None"));
+        cfg.authorization = Some("Bearer super-secret-token".into());
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("super-secret-token"));
+        assert!(dbg.contains("<redacted>"));
     }
 }

@@ -105,8 +105,7 @@ fn validation_reports_each_rule_with_specific_errors() {
     );
     // The checked constructor refuses the same library.
     let refused = Controller::with_library_checked(Arc::new(Library::from_text(spec).unwrap()))
-        .err()
-        .expect("checked constructor must refuse");
+        .expect_err("checked constructor must refuse");
     assert_eq!(refused.len(), errors.len());
     // Sanity: the helper-built minimal spec validates (no false positives).
     assert!(library_from_text_checked(&spec_with(json!({}), json!({}))).is_ok());
