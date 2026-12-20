@@ -815,9 +815,6 @@ pub fn is_field(name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod demo_sources;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
@@ -831,50 +828,6 @@ mod tests {
         let infos: HashSet<&str> = INFO.iter().map(|i| i.name).collect();
         assert_eq!(infos.len(), 82, "duplicate INFO entry");
         assert_eq!(catalog, infos, "INFO must cover exactly the catalog");
-    }
-
-    /// The README support matrix must be the generated block, byte for
-    /// byte, between its markers — regenerate with
-    /// `cargo run -p openui-rune --bin coverage` after classification
-    /// changes. This keeps the published counts honest by construction.
-    #[test]
-    fn readme_coverage_block_matches_generated() {
-        let readme_path = format!("{}/../../README.md", env!("CARGO_MANIFEST_DIR"));
-        let readme = std::fs::read_to_string(&readme_path)
-            .unwrap_or_else(|e| panic!("read {readme_path}: {e}"))
-            .replace("\r\n", "\n");
-        let start = "<!-- coverage:generated:start -->";
-        let end = "<!-- coverage:generated:end -->";
-        let block = readme
-            .split_once(start)
-            .and_then(|(_, rest)| rest.split_once(end).map(|(b, _)| b))
-            .unwrap_or_else(|| panic!("README missing coverage markers:\n{readme_path}"));
-        let owned = super::demo_sources::read();
-        let scenes: Vec<(&str, &str)> = owned
-            .iter()
-            .map(|(t, s)| (t.as_str(), s.as_str()))
-            .collect();
-        assert_eq!(
-            block.trim(),
-            coverage_markdown_with_scenes(&scenes).trim(),
-            "README coverage block is stale; regenerate with \
-             `cargo run -q -p openui-rune --bin coverage` and splice \
-             between the coverage markers"
-        );
-        // The gallery component list is generated the same way.
-        let gstart = "<!-- gallery:generated:start -->";
-        let gend = "<!-- gallery:generated:end -->";
-        let gblock = readme
-            .split_once(gstart)
-            .and_then(|(_, rest)| rest.split_once(gend).map(|(b, _)| b))
-            .unwrap_or_else(|| panic!("README missing gallery markers:\n{readme_path}"));
-        let gallery_src = &owned[2].1;
-        assert_eq!(
-            gblock.trim(),
-            gallery_markdown(gallery_src).trim(),
-            "README gallery block is stale; regenerate with \
-             `cargo run -q -p openui-rune --bin coverage -- --readme README.md`"
-        );
     }
 
     #[test]

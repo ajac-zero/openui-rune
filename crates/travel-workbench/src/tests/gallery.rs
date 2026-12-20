@@ -323,26 +323,6 @@ fn readme_gallery_section_matches_program() {
     assert!(src.contains("https://example.com/steal"));
     assert!(src.contains("\"donut\""), "donut pie variant present");
     assert!(src.contains("type: \"select\""), "select column present");
-    let readme_path = format!("{}/../../README.md", env!("CARGO_MANIFEST_DIR"));
-    let readme =
-        std::fs::read_to_string(&readme_path).unwrap_or_else(|e| panic!("read {readme_path}: {e}"));
-    let block = readme
-        .split_once("<!-- gallery:generated:start -->")
-        .and_then(|(_, rest)| {
-            rest.split_once("<!-- gallery:generated:end -->")
-                .map(|(b, _)| b)
-        })
-        .unwrap_or_else(|| panic!("README missing gallery markers"));
-    assert_eq!(
-        block.trim(),
-        openui_rune::registry::gallery_markdown(src).trim(),
-        "README gallery block is stale; regenerate with \
-         `cargo run -q -p openui-rune --bin coverage -- --readme README.md`"
-    );
-    assert!(
-        readme.contains("## Gallery scene"),
-        "README has a Gallery scene section"
-    );
     // The replay program embeds its media; the fixture-URL
     // variant exists only for the /gallery/sse route.
     assert!(

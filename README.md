@@ -1,24 +1,46 @@
+<div align="center">
+
 # openui-rune
 
-A native Rust renderer for streaming [OpenUI Lang](https://github.com/thesysdev/openui) on [Rune](https://github.com/anomalyco/rune).
+**Native Rust + GPU-accelerated renderer for streaming [OpenUI Lang](https://github.com/thesysdev/openui) on [Rune](https://github.com/anomalyco/rune).**
 
-Every form control, chart, table, and layout element becomes interactive the moment its statement arrives. User edits live in host-owned drafts keyed by stable field identity, so streaming chunks and incremental model patches never clobber typing or focus.
+[![CI](https://github.com/ajac-zero/openui-rune/actions/workflows/ci.yml/badge.svg)](https://github.com/ajac-zero/openui-rune/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ajac-zero/openui-rune)](https://github.com/ajac-zero/openui-rune/releases/latest)
+[![Live Demo](https://img.shields.io/badge/demo-WebAssembly-654ff0)](https://ajac-zero.github.io/openui-rune/)
+[![OpenUI Catalog](https://img.shields.io/badge/OpenUI_catalog-82%2F82-2ea44f)](crates/openui-rune/src/registry.rs)
+[![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Live WASM Demo](https://ajac-zero.github.io/openui-rune/) | [Third-Party Notices](THIRD_PARTY.md)
+[**Live WASM Demo**](https://ajac-zero.github.io/openui-rune/) · [**Releases**](https://github.com/ajac-zero/openui-rune/releases/latest) · [**Quick Start**](#quick-start) · [**Architecture**](#architecture) · [**Third-Party Notices**](THIRD_PARTY.md)
 
-![Side A, the native record-sleeve studio](assets/side-a.jpg)
+</div>
 
-## Highlights
+<p align="center">
+  <img src="assets/side-a.jpg" alt="Side A, the native record-sleeve studio rendered in openui-rune" width="100%">
+  <br>
+  <em>Side A: a native record-sleeve studio rendered live from streamed OpenUI Lang with zero JS or WebView.</em>
+</p>
 
-- **Streaming Rust runtime**: Parses, evaluates, and renders partial OpenUI Lang programs incrementally in Rust with zero JS or WebView.
-- **Full 82-component stock catalog**: 63 native Rune renderers plus 19 parent-handled child components, verified against the pinned `library.json` schema.
-- **Focus-safe live editing**: `OpenUiState` keeps `rune::TextEdit` drafts separate from model values so mid-stream typing, carets, and selection survive incoming chunks and patches.
-- **Extensible by design**: Register custom native Rune components per view, custom host functions (`register_function`), and custom actions without global state.
-- **Safe by default**: `#![forbid(unsafe_code)]`, bounded source/chunk/event limits, host-allowlisted URLs and image fetching, off-thread raster/SVG decoding, and bounded HTTP/SSE transport.
+## Why `openui-rune`?
+
+Most generative UI runtimes ship a React bundle inside a WebView and re-mount component trees as tokens arrive. `openui-rune` parses, evaluates, and renders streaming OpenUI Lang directly into native GPU-accelerated [Rune](https://github.com/anomalyco/rune) elements in pure Rust.
+
+Every form control, chart, table, and layout element becomes interactive the moment its statement lands. User edits live in host-owned `rune::TextEdit` drafts keyed by stable field identity, so incoming chunks and incremental model patches never clobber typing, carets, or focus.
+
+| Capability | What you get |
+|---|---|
+| **Streaming-first runtime** | Incremental Rust parser and evaluator. Interactive before the stream finishes. |
+| **Complete 82/82 catalog** | 63 native Rune renderers + 19 parent-handled child components, verified against `library.json`. |
+| **Focus-safe live editing** | `OpenUiState` isolates user drafts from model state so mid-stream typing survives patches. |
+| **Native + WebAssembly** | One Rust codebase runs natively on macOS, Linux, and Windows, and compiles to WebGL2 WASM. |
+| **Extensible per view** | Register custom native Rune components, host functions (`register_function`), and deferred tools. |
+| **Safe by default** | `#![forbid(unsafe_code)]`, bounded HTTP/SSE transport, host-allowlisted URLs, off-thread image/SVG decoding. |
 
 ## Quick start
 
-`anomalyco/rune` is currently pre-release on git, so add `openui-rune` along with Rune's required `[patch.crates-io]` entries (see this repo's root [`Cargo.toml`](Cargo.toml)):
+### 1. Add dependencies
+
+`openui-rune` is reserved on [crates.io](https://crates.io/crates/openui-rune) and will publish full releases there once `anomalyco/rune` ships on crates.io. Until then, depend on the git repository alongside the pinned Rune rev (and the five `[patch.crates-io]` entries Cargo requires from Rune's workspace):
 
 ```toml
 [dependencies]
@@ -27,21 +49,46 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1", default-features = false, features = ["markdown"] }
 ```
 
-### Embed in a Rune view
+<details>
+<summary>Required <code>[patch.crates-io]</code> block (copy into your workspace root <code>Cargo.toml</code>)</summary>
+
+```toml
+[patch.crates-io]
+wgpu = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
+```
+
+</details>
+
+### 2. Stream and render in a Rune view
+
+Embed `OpenUiState` in your app state, implement `HostState`, feed OpenUI Lang chunks as they arrive, and render directly into your Rune element tree:
 
 ```rust
-use openui_rune::{OpenUiState, render::render};
+use openui_rune::{HostState, OpenUiState, render::render};
 
-// 1. Feed streamed OpenUI Lang chunks as they arrive
-state.ui.controller.push_chunk(chunk, is_last);
-state.ui.sync_edits();
+struct App {
+    ui: OpenUiState,
+}
 
-// 2. Render into a Rune element tree + overlay layer (modals, selects)
-let (body, overlays) = render(&state, dark, width);
+impl HostState for App {
+    fn openui(&mut self) -> &mut OpenUiState { &mut self.ui }
+    fn openui_ref(&self) -> &OpenUiState { &self.ui }
+}
+
+// Feed streamed OpenUI Lang chunks as they arrive from an LLM or SSE endpoint
+app.ui.controller.push_chunk(chunk, is_last);
+app.ui.sync_edits();
+
+// Render into a keyed Rune element tree + overlay layer (modals, selects)
+let (body, overlays) = render(&app, dark, width);
 let root = rune_kit::root(body, overlays);
 ```
 
-### Add a custom native component
+### 3. Add a custom native component
 
 Extend the stock `LIBRARY_JSON` schema with your component's positional props, build a `Controller::with_library(lib)`, and pass a leaf renderer to `render_with`:
 
@@ -49,17 +96,27 @@ Extend the stock `LIBRARY_JSON` schema with your component's positional props, b
 use openui_rune::render::{Palette, render_with};
 
 let (body, overlays) = render_with(
-    &state,
+    &app,
     width,
     &palette,
     &|node, key| match node.name.as_str() {
-        "RecordSleeve" => Some(render_sleeve(&state, node, key)),
+        "RecordSleeve" => Some(render_sleeve(&app, node, key)),
         _ => None,
     },
 );
 ```
 
-Stock components keep precedence, and returning `None` falls back to the standard unknown-component diagnostic. See [`crates/travel-workbench/src/studio/mod.rs`](crates/travel-workbench/src/studio/mod.rs) for a complete example.
+Stock components keep precedence, and returning `None` falls back to the standard unknown-component diagnostic. See [`crates/travel-workbench/src/studio/mod.rs`](crates/travel-workbench/src/studio/mod.rs) for a complete end-to-end example.
+
+### 4. Generate a system prompt for your model
+
+`openui_rune::prompt::generate_system_prompt` emits a schema-accurate OpenUI Lang system prompt directly from your active `Library` (including any custom components and host tools):
+
+```rust
+use openui_rune::prompt::{PromptOptions, generate_system_prompt};
+
+let system_prompt = generate_system_prompt(app.ui.controller.library(), &PromptOptions::default());
+```
 
 ### Host tools, transport, and safety
 
@@ -75,81 +132,26 @@ Stock components keep precedence, and returning `None` falls back to the standar
 model chunks -> openui-lang Stream -> Runtime (state, forms, queries, actions)
                      | effects: Fetch -> host tools, Event -> host allowlist
                      v evaluated Element tree
-             openui-rune::render -> keyed Rune El tree
+             openui-rune::render -> keyed Rune El tree + overlays
                      ^
        OpenUiState: retained TextEdit drafts, tabs, modals, field errors
 ```
 
-- `crates/openui-rune`: Reusable renderer library (`Controller`, `OpenUiState`, `render`, `transport`, `assets`, `icons`, `prompt`, `validate`, `registry`).
-- `crates/openui-lang`: Vendored MIT OpenUI Lang parser, streaming parser, evaluator, and runtime (see [THIRD_PARTY.md](THIRD_PARTY.md)).
-- `crates/travel-workbench`: Native showcase app (Side A record studio, Incident Desk, Travel plan, Gallery), localhost HTTP/SSE `fixture_server`, and `openui-replay` CLI.
+| Crate | Purpose |
+|---|---|
+| [`crates/openui-rune`](crates/openui-rune) | Reusable renderer library (`Controller`, `OpenUiState`, `render`, `transport`, `assets`, `icons`, `prompt`, `validate`, `registry`). |
+| [`crates/openui-lang`](crates/openui-lang) | Vendored MIT OpenUI Lang parser, streaming parser, evaluator, and runtime (see [THIRD_PARTY.md](THIRD_PARTY.md)). |
+| [`crates/travel-workbench`](crates/travel-workbench) | Native & WebAssembly demo app, localhost HTTP/SSE `fixture_server`, and `openui-replay` CLI. |
 
-## Showcase app
+## Development & testing
 
 Requires Rust **1.100.0** (pinned in `rust-toolchain.toml`):
-
-```sh
-rustup toolchain install 1.100.0 --profile minimal
-cargo run --locked --release -p travel-workbench --bin travel-workbench
-```
-
-All scenes replay real OpenUI Lang locally with no API keys or server required. To test live HTTP/SSE streaming against the local fixture server:
-
-```sh
-cargo run -p travel-workbench --bin fixture_server -- --port 18765
-cargo run -p travel-workbench --bin travel-workbench -- --url http://127.0.0.1:18765/studio/sse
-```
-
-| Key | Action |
-|---|---|
-| `0` to `5` | Switch scene: Side A, Triage, Refund, Vendor SLA, Travel, Gallery |
-| `Space` / `->` | Pause or resume replay, or step one chunk (when no text field has focus) |
-| `s` / `r` | Toggle source inspector / restart current scene |
-
-To bundle a standalone macOS `.app` (ad-hoc signed): `scripts/package-macos.sh` writes `dist/OpenUIRune.app`.
-
-## Gallery scene
-
-Press `5` (or pass `--program gallery`) for a single-page tour of the stock component catalog, including allowlisted vs. blocked Markdown links, `EditableTable` with select writeback, every chart type, embedded PNG/SVG media, and Lucide icons.
-
-<details>
-<summary>Components exercised by the Gallery scene (generated)</summary>
-
-<!-- gallery:generated:start -->
-Components exercised by the gallery scene (generated from `gallery_program.rs`): Card, CardHeader, TextContent, MarkDownRenderer, Callout, TextCallout, Image, ImageBlock, ImageGallery, CodeBlock, InlineHeader, EditableTable, LineChart, AreaChart, RadarChart, HorizontalBarChart, Series, PieChart, RadialChart, SingleStackedBarChart, Slice, ScatterChart, ScatterSeries, Point, Form, Label, TextArea, DatePicker, RadioGroup, RadioItem, ChipItem, Chips, OptionCard, OptionCards, Button, Buttons, IconButton, Stack, Tabs, TabItem, Accordion, AccordionItem, Steps, StepsItem, Carousel, Separator, TagBlock, Tag, Icon, EntityList, ListBlock, ListItem, Text, BoldText, IconText, ImageText, ImageTextLarge, SnippetCardItem, SnippetCardBlock, OverviewCardItem, OverviewCardBlock, ContextCardItem, ContextCardBlock, CompositeCardItem, CompositeCardBlock, VisualCardItem, VisualCardBlock, Modal.
-<!-- gallery:generated:end -->
-
-</details>
-
-## Component coverage
-
-All 82 upstream `openuiLibrary.tsx` component names are audited in [`crates/openui-rune/src/registry.rs`](crates/openui-rune/src/registry.rs) (63 Native, 19 Via parent, 0 Partial, 0 Diagnostic). Regenerate the matrix with `cargo run -q -p openui-rune --bin coverage -- --readme README.md`.
-
-<details>
-<summary>Full 82-component support matrix (generated)</summary>
-
-<!-- coverage:generated:start -->
-| Class | Count | Components |
-|---|---|---|
-| Native | 63 | Card(T/A/G/C/R/S), CardHeader(T/G), TextContent(T/A/G/C/R/S), MarkDownRenderer(G), Callout(T/A/G/C/R), TextCallout(G), Image(G), ImageBlock(G), ImageGallery(T/G), CodeBlock(G), InlineHeader(G), Table(T/A), EditableTable(G/C), BarChart(T/A), LineChart(G), AreaChart(G), RadarChart(G), HorizontalBarChart(G), PieChart(G), RadialChart(G), SingleStackedBarChart(G), ScatterChart(G), Form(T/A/G/C), FormControl(T/A/C/R/S), Label(G), Input(T/A/C/S), TextArea(G), Select(T/A/C/R), DatePicker(G), Slider(T/A/S), CheckBoxGroup(T/C), RadioGroup(G), SwitchGroup(T/R), Chips(G), OptionCards(G), Button(T/A/G/C/R/S), Buttons(T/A/G/C/R/S), IconButton(G), Stack(T/A/G/C/R/S), Tabs(A/G/C), Accordion(G/C), Steps(G), Carousel(G), Separator(G), TagBlock(G), Tag(G/C), Icon(G/C), EntityList(G), ListBlock(G), ListItem(G), Text(G), BoldText(G), IconText(G), ImageText(G), ImageTextLarge(G), MetricIndicatorInline(A), MetricIndicatorWithStrikethrough(A), SnippetCardBlock(G), OverviewCardBlock(G), ContextCardBlock(G), CompositeCardBlock(G), VisualCardBlock(G), Modal(T/G) |
-| Partial | 0 | — none |
-| Diagnostic | 0 | — none |
-| Via parent | 19 | Col(T/A), Series(T/A/G), Slice(G), ScatterSeries(G), Point(G), SelectItem(T/A/C/R), CheckBoxItem(T/C), RadioItem(G), SwitchItem(T/R), ChipItem(G), OptionCard(G), TabItem(A/G/C), AccordionItem(G/C), StepsItem(G), SnippetCardItem(G), OverviewCardItem(G), ContextCardItem(G), CompositeCardItem(G), VisualCardItem(G) |
-
-Scene suffixes (generated from demo sources): (S) Side A, (A) Analyst, (R) Refund, (C) Contract, (G) Gallery, (T) Travel. No suffix means no example uses this component. Host extensions are not counted in the stock catalog.
-
-Partial gaps (verbatim from `registry.rs` notes):
-<!-- coverage:generated:end -->
-
-</details>
-
-## Testing
 
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p openui-rune
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace
 ```
 
 ## License
