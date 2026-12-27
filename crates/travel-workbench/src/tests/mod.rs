@@ -16,7 +16,7 @@ fn travel_ui() -> OpenUiState {
     }
 }
 
-fn find_key(node: &serde_json::Value, frag: &str) -> Option<String> {
+fn find_key(node: &rune::rune_json::Value, frag: &str) -> Option<String> {
     if let Some(k) = node.get("key").and_then(|v| v.as_str())
         && k.contains(frag)
     {
@@ -31,7 +31,7 @@ fn find_key(node: &serde_json::Value, frag: &str) -> Option<String> {
 /// because the source pane's text always contains the program's
 /// strings; only an exact node label proves the widget itself shows.
 fn has_label(rt: &Runtime<State>, pred: impl Fn(&str) -> bool) -> bool {
-    fn walk(node: &serde_json::Value, pred: &dyn Fn(&str) -> bool) -> bool {
+    fn walk(node: &rune::rune_json::Value, pred: &dyn Fn(&str) -> bool) -> bool {
         if let Some(name) = node.get("name").and_then(|v| v.as_str())
             && pred(name)
         {
@@ -47,7 +47,7 @@ fn has_label(rt: &Runtime<State>, pred: impl Fn(&str) -> bool) -> bool {
 /// user-visible guidance line in the scene body), as opposed
 /// to controller state. Empty when the scene shows no hint.
 fn hint_text(rt: &Runtime<State>) -> String {
-    fn names(node: &serde_json::Value, out: &mut String) {
+    fn names(node: &rune::rune_json::Value, out: &mut String) {
         if let Some(n) = node.get("name").and_then(|v| v.as_str()) {
             out.push_str(n);
             out.push(' ');
@@ -301,7 +301,7 @@ fn complete_runtime(scene: DemoScene, size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
-fn node_bounds(node: &serde_json::Value) -> Option<[f64; 4]> {
+fn node_bounds(node: &rune::rune_json::Value) -> Option<[f64; 4]> {
     node.get("bounds")?.as_array().and_then(|a| {
         let v: Vec<f64> = a.iter().filter_map(|x| x.as_f64()).collect();
         if v.len() == 4 {
@@ -312,7 +312,10 @@ fn node_bounds(node: &serde_json::Value) -> Option<[f64; 4]> {
     })
 }
 
-fn find_by_key<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+fn find_by_key<'a>(
+    node: &'a rune::rune_json::Value,
+    key: &str,
+) -> Option<&'a rune::rune_json::Value> {
     if node.get("key").and_then(|v| v.as_str()) == Some(key) {
         return Some(node);
     }
@@ -322,15 +325,15 @@ fn find_by_key<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_j
         .find_map(|c| find_by_key(c, key))
 }
 
-fn bounds_by_key(root: &serde_json::Value, key: &str) -> [f64; 4] {
+fn bounds_by_key(root: &rune::rune_json::Value, key: &str) -> [f64; 4] {
     let node = find_by_key(root, key).unwrap_or_else(|| panic!("a11y node with key {key}"));
     node_bounds(node).unwrap_or_else(|| panic!("bounds for {key}"))
 }
 
 fn find_by_name<'a>(
-    node: &'a serde_json::Value,
+    node: &'a rune::rune_json::Value,
     pred: &dyn Fn(&str) -> bool,
-) -> Option<&'a serde_json::Value> {
+) -> Option<&'a rune::rune_json::Value> {
     if let Some(name) = node.get("name").and_then(|v| v.as_str())
         && pred(name)
     {

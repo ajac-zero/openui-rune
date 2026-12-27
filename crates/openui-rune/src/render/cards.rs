@@ -55,8 +55,9 @@ pub(super) fn render_card_block<S: HostState + 'static>(
                 let form_c = form.clone();
                 rune_el()
                     .key(format!("{}/press", ikeys[i]))
+                    // No label: Rune then keeps the card's content in the
+                    // accessibility tree and names the button from it.
                     .role("button")
-                    .label(format!("{} card", el.name))
                     .focusable(true)
                     .w_full()
                     .on_press(move |st: &mut S| {

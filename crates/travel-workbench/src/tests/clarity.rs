@@ -7,9 +7,9 @@
 use super::*;
 use openui_lang::Value;
 
-fn texts_under(node: &serde_json::Value) -> String {
+fn texts_under(node: &rune::rune_json::Value) -> String {
     let mut out = String::new();
-    fn walk(node: &serde_json::Value, out: &mut String) {
+    fn walk(node: &rune::rune_json::Value, out: &mut String) {
         if let Some(name) = node.get("name").and_then(|v| v.as_str()) {
             out.push_str(name);
             out.push(' ');
@@ -579,7 +579,7 @@ fn case_summary_stays_inside_panel_at_narrow_widths() {
         // Every descendant of the summary panel stays inside the
         // panel (and the window) horizontally.
         fn scan(
-            node: &serde_json::Value,
+            node: &rune::rune_json::Value,
             panel: [f64; 4],
             win_w: f64,
             label: &str,

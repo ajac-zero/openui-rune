@@ -3,11 +3,11 @@
 ## Rune (UI framework) — pinned git dependency
 
 - Repo: https://github.com/anomalyco/rune, branch `dev`, rev
-  `51207a2c311247898ce196c3492020029b8d1096` (2026-12-12).
-- Used via workspace `[patch.crates-io]` entries (`wgpu-hal`, `naga`,
-  `winit`, `sctk-adwaita`, `parley_engine`) on the same git URL/rev, exactly
-  as Rune's README and `scripts/check_rune_pins.py` require. `Cargo.lock`
-  is committed.
+  `1c5cbf6620dc243b6990add0b1ef0c2112ec8c6e` (2026-12-27).
+- Rune ships no vendored crates at this rev, so this workspace has no
+  `[patch.crates-io]` entries. `Cargo.lock` is committed.
+- The `rune` dependency keeps Rune's default features except `media`,
+  `macos-media`, `web-video` and `windows-media`.
 - License: MIT (see upstream repo).
 
 ## OpenUI Lang runtime — vendored wenod/openui-lang (MIT) + one patch
@@ -61,22 +61,20 @@
 - Fixture licence: `crates/openui-rune/tests/fixtures/openui-1.0/LICENSE`
   (MIT, Thesys).
 
-## SVG image decoding — resvg/usvg (pinned via Rune)
+## SVG image decoding — resvg/usvg
 
 - `crates/openui-rune` depends on `resvg 0.50` (Apache-2.0 OR MIT) with
-  `default-features = false`, the same pin and feature set Rune's own
-  `rune-image` crate uses. It was already in `Cargo.lock` transitively
-  through Rune; the direct dependency introduces no new crates.
+  `default-features = false`. Rune no longer uses it; this is the only
+  path that brings it into `Cargo.lock`.
   SVG `<text>` elements do not render (no font stack is loaded);
   external resources referenced from inside an SVG are never fetched.
 
-## Rune kit markdown feature
+## Rune kit features
 
-- The workspace `rune-kit` dependency enables its `markdown` feature
-  (same pinned Rune rev), which pulls `pulldown-cmark` (MIT/Apache-2.0)
-  into `Cargo.lock` for the kit Markdown widget used by
-  `MarkDownRenderer`. Link activation is not wired to any host
-  navigation.
+- The workspace `rune-kit` dependency enables `markdown` (Rune's own
+  `rune-markdown` parser) for the kit Markdown widget used by
+  `MarkDownRenderer`, and `extra-widgets` for the range slider. Link
+  activation is not wired to any host navigation.
 
 ## Demo fixture photo
 
@@ -85,11 +83,6 @@
   localhost image fixture/tests. It is project content, not a
   third-party photograph; no external attribution applies beyond this
   note, which travels with the packaged app.
-
-## Rune forks
-
-The five `[patch.crates-io]` entries point at the same Rune git rev
-(their vendored forks live inside the Rune repo). No other patches.
 
 ## Kyoto travel photography
 
