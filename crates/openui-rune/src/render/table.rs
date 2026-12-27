@@ -551,6 +551,7 @@ fn render_editable_select_cell<S: HostState + 'static>(
         .key(format!("{}/trigger", cell.cellkey))
         .role("button")
         .label(format!("{} column {ci} select", cell.rid))
+        .append_control_description(&cur_label)
         .focusable(true)
         .w_full()
         .h(EDITABLE_CELL_H)

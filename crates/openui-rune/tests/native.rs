@@ -43,7 +43,7 @@ fn app_with(prog: &str) -> Runtime<App> {
     rt
 }
 
-fn find_key(node: &serde_json::Value, frag: &str) -> Option<String> {
+fn find_key(node: &rune::rune_json::Value, frag: &str) -> Option<String> {
     if let Some(k) = node.get("key").and_then(|v| v.as_str())
         && k.contains(frag)
     {
@@ -86,7 +86,7 @@ fn press(rt: &mut Runtime<App>, key: Key) {
 }
 
 fn has_label(rt: &Runtime<App>, pred: impl Fn(&str) -> bool) -> bool {
-    fn walk(node: &serde_json::Value, pred: &dyn Fn(&str) -> bool) -> bool {
+    fn walk(node: &rune::rune_json::Value, pred: &dyn Fn(&str) -> bool) -> bool {
         if let Some(name) = node.get("name").and_then(|v| v.as_str())
             && pred(name)
         {
@@ -1434,7 +1434,7 @@ rc = RadialChart(["CPU", "RAM"], [70, 40])
     // Read the switch bounds [x, y, w, h] from the accessibility
     // tree (the knob itself has no a11y node).
     fn bounds_of(rt: &Runtime<App>, frag: &str) -> Vec<f64> {
-        fn walk(node: &serde_json::Value, frag: &str) -> Option<Vec<f64>> {
+        fn walk(node: &rune::rune_json::Value, frag: &str) -> Option<Vec<f64>> {
             if let Some(k) = node.get("key").and_then(|v| v.as_str())
                 && k.contains(frag)
             {
@@ -1474,7 +1474,7 @@ rc = RadialChart(["CPU", "RAM"], [70, 40])
 }
 
 fn a11y_bounds(rt: &Runtime<App>, frag: &str) -> Vec<f64> {
-    fn walk(node: &serde_json::Value, frag: &str) -> Option<Vec<f64>> {
+    fn walk(node: &rune::rune_json::Value, frag: &str) -> Option<Vec<f64>> {
         if let Some(k) = node.get("key").and_then(|v| v.as_str())
             && k.contains(frag)
         {
@@ -1587,9 +1587,18 @@ li2 = ListItem("Plain item")
         has_label(&rt, |n| n.contains("Open details")),
         "title rendered"
     );
+    // Inside a button, so it is drawn but not in the accessibility tree.
     assert!(
-        has_label(&rt, |n| n == "\u{203a}"),
+        rt.find("root/Form@f1#0/ListBlock@lb#0/ListItem@li1#0/chevron")
+            .is_some(),
         "chevron affordance rendered"
+    );
+    // The subtitle is inside the button too, so it is its description.
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains(r#""description":"tap me""#),
+        "subtitle stays readable"
     );
     tap(&mut rt, "/press");
     assert_eq!(

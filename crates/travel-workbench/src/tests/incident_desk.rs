@@ -387,7 +387,7 @@ fn acts_fit_two_columns_wide_and_stack_narrow() {
     }
     fn escapes(rt: &Runtime<State>, label: &str) -> Vec<String> {
         fn scan(
-            node: &serde_json::Value,
+            node: &rune::rune_json::Value,
             pane: Option<[f64; 4]>,
             label: &str,
             out: &mut Vec<String>,

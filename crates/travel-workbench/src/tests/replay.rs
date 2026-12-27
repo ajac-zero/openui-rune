@@ -225,7 +225,7 @@ fn scene_shortcuts_switch_midstream_and_never_eat_typed_keys() {
 #[test]
 fn narrow_window_stacks_source_below_generated() {
     fn bounds_of(rt: &Runtime<State>, frag: &str) -> Vec<f64> {
-        fn walk(node: &serde_json::Value, frag: &str) -> Option<Vec<f64>> {
+        fn walk(node: &rune::rune_json::Value, frag: &str) -> Option<Vec<f64>> {
             if let Some(k) = node.get("key").and_then(|v| v.as_str())
                 && k.contains(frag)
             {
@@ -1145,7 +1145,7 @@ fn source_pane_viewport_sits_below_header_and_sticks_to_bottom() {
             // and the last line renders flush at the viewport
             // bottom (stick_bottom), inside the pane.
             let mut lines: Vec<(usize, [f64; 4])> = Vec::new();
-            fn collect(node: &serde_json::Value, out: &mut Vec<(usize, [f64; 4])>) {
+            fn collect(node: &rune::rune_json::Value, out: &mut Vec<(usize, [f64; 4])>) {
                 if let Some(key) = node.get("key").and_then(|v| v.as_str())
                     && let Some(idx) = key
                         .strip_prefix("source-line#")
@@ -1211,7 +1211,12 @@ fn source_pane_viewport_sits_below_header_and_sticks_to_bottom() {
 /// three scenes.
 #[test]
 fn generated_content_fits_pane_horizontally_wide_and_narrow() {
-    fn scan(node: &serde_json::Value, pane: Option<[f64; 4]>, label: &str, out: &mut Vec<String>) {
+    fn scan(
+        node: &rune::rune_json::Value,
+        pane: Option<[f64; 4]>,
+        label: &str,
+        out: &mut Vec<String>,
+    ) {
         let key = node.get("key").and_then(|v| v.as_str()).unwrap_or("");
         let name = node.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let b = node_bounds(node);
@@ -1294,7 +1299,7 @@ fn task_hint_names_active_scene_save_button() {
             "task-hint"
         };
         let footer = find_by_key(&tree, seek_key).unwrap_or_else(|| panic!("{seek_key} {scene:?}"));
-        fn names(node: &serde_json::Value, out: &mut String) {
+        fn names(node: &rune::rune_json::Value, out: &mut String) {
             if let Some(n) = node.get("name").and_then(|v| v.as_str()) {
                 out.push_str(n);
                 out.push(' ');

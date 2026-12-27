@@ -32,7 +32,7 @@ Every form control, chart, table, and layout element becomes interactive the mom
 | **Streaming-first runtime** | Incremental Rust parser and evaluator. Interactive before the stream finishes. |
 | **Complete 82/82 catalog** | 63 native Rune renderers + 19 parent-handled child components, verified against `library.json`. |
 | **Focus-safe live editing** | `OpenUiState` isolates user drafts from model state so mid-stream typing survives patches. |
-| **Native + WebAssembly** | One Rust codebase runs natively on macOS, Linux, and Windows, and compiles to WebGL2 WASM. |
+| **Native + WebAssembly** | One Rust codebase runs natively on macOS, Linux, and Windows, and compiles to WebAssembly (WebGPU, with a CPU renderer where WebGPU is unavailable). |
 | **Extensible per view** | Register custom native Rune components, host functions (`register_function`), and deferred tools. |
 | **Safe by default** | `#![forbid(unsafe_code)]`, bounded HTTP/SSE transport, host-allowlisted URLs, off-thread image/SVG decoding. |
 
@@ -40,28 +40,16 @@ Every form control, chart, table, and layout element becomes interactive the mom
 
 ### 1. Add dependencies
 
-`openui-rune` is reserved on [crates.io](https://crates.io/crates/openui-rune) and will publish full releases there once `anomalyco/rune` ships on crates.io. Until then, depend on the git repository alongside the pinned Rune rev (and the five `[patch.crates-io]` entries Cargo requires from Rune's workspace):
+`openui-rune` is reserved on [crates.io](https://crates.io/crates/openui-rune) and will publish full releases there once `anomalyco/rune` ships on crates.io. Until then, depend on the git repository alongside the pinned Rune rev. No `[patch.crates-io]` entries are needed:
 
 ```toml
 [dependencies]
 openui-rune = { git = "https://github.com/ajac-zero/openui-rune" }
-rune = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1", default-features = false, features = ["markdown"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "1c5cbf6620dc243b6990add0b1ef0c2112ec8c6e" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "1c5cbf6620dc243b6990add0b1ef0c2112ec8c6e", default-features = false, features = ["markdown"] }
 ```
 
-<details>
-<summary>Required <code>[patch.crates-io]</code> block (copy into your workspace root <code>Cargo.toml</code>)</summary>
-
-```toml
-[patch.crates-io]
-wgpu = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "f87a4cbd047cde3236153e33b93d801495948cd1" }
-```
-
-</details>
+At this rev, Rune's video and audio crate does not compile on Linux. If your app builds for Linux, copy the `rune` line from this repo's [`Cargo.toml`](Cargo.toml), which keeps Rune's default features except the media ones.
 
 ### 2. Stream and render in a Rune view
 

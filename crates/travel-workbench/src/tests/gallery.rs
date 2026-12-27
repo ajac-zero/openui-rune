@@ -220,7 +220,7 @@ fn gallery_table_select_writes_back_and_list_item_shows_result() {
     rt.frame(0.0);
     // Unlabeled ListItem: tap the row's press target, callout appears.
     let tree = rt.accessibility_json();
-    fn find_press_key(node: &serde_json::Value) -> Option<String> {
+    fn find_press_key(node: &rune::rune_json::Value) -> Option<String> {
         if let Some(k) = node.get("key").and_then(|v| v.as_str())
             && k.contains("pickItem")
             && k.contains("press")
@@ -351,7 +351,7 @@ fn readme_gallery_section_matches_program() {
 #[test]
 fn gallery_pie_plots_are_square_at_wide_and_narrow_widths() {
     fn bounds_with_suffix(
-        node: &serde_json::Value,
+        node: &rune::rune_json::Value,
         needle: &str,
         suffix: &str,
     ) -> Option<[f64; 4]> {

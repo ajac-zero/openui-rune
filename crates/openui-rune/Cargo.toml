@@ -19,8 +19,7 @@ indexmap = "2"
 regex = "1"
 # Raster decode for model-referenced images on worker threads.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-# SVG decode, same pin and feature set Rune's own rune-image uses
-# (already in Cargo.lock transitively; no new crates are introduced).
+# SVG decode for model-referenced images. No system fonts or external resources.
 resvg = { version = "0.50", default-features = false }
 url = "2"
 

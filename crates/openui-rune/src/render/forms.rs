@@ -636,6 +636,7 @@ pub(super) fn render_select<S: HostState + 'static>(
         .key(format!("{key}/trigger"))
         .role("button")
         .label(format!("Select {name}"))
+        .append_control_description(&shown)
         .focusable(true)
         .w_full()
         .h(trigger_h)
@@ -1144,7 +1145,9 @@ pub(super) fn render_chips<S: HostState + 'static>(
                 cc = cc.on_press(press);
             }
             if !s(item, "subtitle").is_empty() {
-                cc = cc.child(muted(pal, s(item, "subtitle")));
+                cc = cc
+                    .append_control_description(s(item, "subtitle"))
+                    .child(muted(pal, s(item, "subtitle")));
             }
             colwrap = colwrap.child(cc);
         } else {

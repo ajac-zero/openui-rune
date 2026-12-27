@@ -783,6 +783,9 @@ pub(super) fn render_list_item<S: HostState + 'static>(
                 .key(format!("{key}/press"))
                 .role("button")
                 .label(title)
+                // Rune hides a button's children from assistive technology.
+                .append_control_description(s(el, "subtitle"))
+                .append_control_description(&img_alt)
                 .focusable(true)
                 .w_full()
                 .on_press(move |st: &mut S| {

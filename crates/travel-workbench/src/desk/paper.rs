@@ -418,7 +418,7 @@ pub(super) fn review(node: &Element, key: &str, width: f32, s: &State) -> El {
                 .center_y()
                 .role("button")
                 .focusable(true)
-                .label("Copy review")
+                .label(caption)
                 .key(format!("{key}/copy-review"))
                 .fill(hex(0x303136))
                 .hover_fill(hex(0x3b3c42))

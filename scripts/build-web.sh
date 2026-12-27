@@ -18,6 +18,11 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 wasm-bindgen --target web --out-dir "$OUT" --out-name app --no-typescript "$WASM"
 
+# Rune embeds a subset of Inter and fetches the full faces from beside app.js.
+RUNE_FONTS="$(cargo metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown |
+  python3 -c 'import json,os,sys; print(next(os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"]=="rune-text-fonts"))')/assets"
+cp "$RUNE_FONTS"/web/Inter-{Regular,Medium,SemiBold}.ttf "$RUNE_FONTS/Inter-LICENSE.txt" "$OUT/"
+
 if command -v wasm-opt >/dev/null 2>&1; then
   wasm-opt -Oz -o "$OUT/app_bg.wasm.opt" "$OUT/app_bg.wasm"
   mv "$OUT/app_bg.wasm.opt" "$OUT/app_bg.wasm"
